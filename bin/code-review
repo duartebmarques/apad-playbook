@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""Scripted code review of a git range: project mechanical checks plus a headless, read-only model reviewer.
+
+usage: code-review <range> [--prompt FILE] [--checks CMD] [--focus TEXT] [--level quick|deep]
+                   [--repo DIR] [--out DIR] [--model M] [--budget USD] [--no-model] [--allow-api-key]
+
+<range>    A..B, A...B (from the merge base of A and B), or one commit X (X alone; a root commit works);
+           only letters, digits and . _ / - ~ ^ @ {{ }} : (anything else is refused before any shell sees it).
+--checks   run as `CMD <range>` by the shell in the repository; stdout lines
+           `FINDING <high|med|low> <file>:<line> <msg>`, `NOTE <msg>` or `SKIP <msg>`.
+           Exit != 0 with no such lines = ERROR. Default: agent/review/checks.py in the repository, when it
+           exists, run with this Python as `checks.py <range>`.
+--prompt   reviewer prompt (Markdown). Default: agent/review/REVIEW_PROMPT.md in the repository, else the
+           playbook's templates/project/agent/review/REVIEW_PROMPT.md. Not needed with --no-model.
+           Optional section `## Deep passes` with `- <name>: <focus>` lines (default: correctness,
+           concurrency, resources).
+--level    quick = one pass over the whole prompt; deep = one pass per deep pass, then a verify pass that
+           tries to refute every candidate finding.
+--budget   spending cap in USD per reviewer call (default 1 quick, 2 deep; 0 is honoured).
+--model    reviewer model; default {model_env} (quick) or {deep_env} (deep), else the program's own default.
+--allow-api-key  keep API-key variables in the reviewer's environment (default: removed, so the
+           reviewer runs on the logged-in account and an API key is never billed by accident).
+Environment: {bin_env} = reviewer program (default `{bin_default}`), {model_env}, {deep_env}.
+
+Prints one line: `REVIEW: PASS`, `REVIEW: FINDINGS <n> (high <h>)` or `REVIEW: ERROR <why>`, then
+` -> <report file> (<cost>)` when a report was written. Report: <out>/<date>-<time>-<sha8>-<level>.md
+(default out: agent/review/runs in the repository, kept out of git by its own .gitignore).
+--no-model with no checks reviews nothing: `REVIEW: ERROR nothing reviewed`, exit 2. A --no-model pass
+prints `REVIEW: PASS (checks only)`: no model reviewed it, so it never passes a merge or release gate.
+What the caller does:
+  exit 0  PASS: the review gate is passed (`PASS (checks only)`: only the mechanical checks passed).
+  exit 1  FINDINGS: read the report; fix each high finding and run again, or refute it with file:line and
+          the reason; fix each med finding or record why not. Findings marked unverified are candidates.
+  exit 2  ERROR: no review happened (bad arguments, empty range, nothing reviewed, failed checks, reviewer
+          failure or a crash);
+          never treat it as a pass or merge without it: fix the cause and run again.
+"""
+import argparse, datetime, json, os, re, shutil, subprocess, sys, tempfile, time, traceback
+from shlex import quote as shlex_quote
+
+# playbook-lint: vendor names begin
+# The only place that names the reviewer program and its account variables.
+BIN_ENV, BIN_DEFAULT = "CLAUDE_BIN", "claude"
+API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+# playbook-lint: vendor names end
+# Model defaults by role; set them per machine or project, never in this file.
+MODEL_ENV, DEEP_MODEL_ENV = "REVIEW_MODEL", "REVIEW_DEEP_MODEL"   # cheaper model / stronger model
+
+SEVS = ("high", "med", "low")
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "findings": {"type": "array", "items": {"type": "object", "properties": {
+            "severity": {"type": "string", "enum": list(SEVS)},
+            "file": {"type": "string"}, "line": {"type": "integer"},
+            "title": {"type": "string"}, "scenario": {"type": "string"},
+            "evidence": {"type": "string"}},
+            "required": ["severity", "file", "line", "title", "scenario", "evidence"]}},
+        "summary": {"type": "string"}},
+    "required": ["findings", "summary"]}
+VERIFY_SCHEMA = {
+    "type": "object",
+    "properties": {"verdicts": {"type": "array", "items": {"type": "object", "properties": {
+        "id": {"type": "integer"}, "status": {"type": "string", "enum": ["confirmed", "refuted"]},
+        "severity": {"type": "string", "enum": list(SEVS)}, "reason": {"type": "string"}},
+        "required": ["id", "status", "severity", "reason"]}}},
+    "required": ["verdicts"]}
+DEFAULT_PASSES = [("correctness", "logic errors, edge cases, error handling, broken invariants"),
+                  ("concurrency", "data races, lock order, hand-offs between threads or processes"),
+                  ("resources", "leaks, lifetime and ownership, cleanup on error paths")]
+# Added to every pass, whatever the project prompt says, so even a weak reviewer gets the contract.
+FIND_RULES = (
+    "Rules for this pass:\n"
+    "- An empty list of findings is a valid and common answer. Do not invent findings to look useful.\n"
+    "- Report only a defect you verified by reading the code. Each finding needs file and line, a failure "
+    "scenario (the input or state, then the wrong result), the evidence (what the code does there) and a "
+    "severity: high = wrong result, crash, data loss or security hole in normal use; med = the same on a "
+    "rare path, or a broken checklist rule; low = minor but real.\n"
+    "- Not a finding: style, naming, formatting, a missing comment, or a guess you could not confirm.\n")
+REFUTE_RULES = (
+    "Pass: **verify**. Try to REFUTE each candidate finding below by reading the code yourself. Mark it "
+    "refuted when any of these holds, and give the reason with file:line:\n"
+    "1. the scenario cannot happen: another check, a caller or a type already prevents it;\n"
+    "2. the file or line is wrong, or the code there does not do what the finding says;\n"
+    "3. the finding misreads the code: a function, flag or library call behaves differently;\n"
+    "4. it is style, naming or a preference presented as a bug;\n"
+    "5. it repeats another finding: keep one, refute the others as duplicates.\n"
+    "Otherwise mark it confirmed, with the severity it deserves under the scale above. Refuting all of "
+    "them is a valid answer.\n")
+TOOLS = ["Read", "Grep", "Glob", "Bash(git show *)", "Bash(git diff *)", "Bash(git log *)",
+         "Bash(git blame *)", "Bash(git grep *)"]
+MAX_INLINE_DIFF = 60_000
+HERE = os.path.dirname(os.path.abspath(__file__))
+TEMPLATE_PROMPT = os.path.join(HERE, os.pardir, "templates", "project", "agent", "review", "REVIEW_PROMPT.md")
+
+
+class Fail(Exception):
+    """An expected failure: printed as `REVIEW: ERROR <message>`."""
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", **kw)
+
+
+def git(repo, *a, check=True):
+    r = run(["git", "-C", repo, *a])
+    if check and r.returncode:
+        raise Fail(f"git {' '.join(a)}: {r.stderr.strip()[-200:]}")
+    return r.stdout
+
+
+def one_line(text):
+    return " ".join(str(text).split())
+
+
+def read(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+RANGE_CHARS = "letters, digits and . _ / - ~ ^ @ { } :"
+RANGE_RE = re.compile(r"[A-Za-z0-9._/~^@{}:-]+")
+
+
+def resolve_range(repo, text):
+    """-> (base for diff, end commit, git log arguments, range as shown and passed to --checks)"""
+    # the range reaches a shell (--checks): only what a git revision range needs, on every system, so no shell
+    # character (& | < > ( ) % ! " ' ; $ ` space) is ever there to be read, and no leading - reads as an option
+    if not RANGE_RE.fullmatch(text) or any(end.startswith("-") for end in re.split(r"\.\.\.?", text)):
+        raise Fail(f"the range may hold only {RANGE_CHARS}, and neither end may start with -")
+    if "..." in text:
+        left, right = text.split("...", 1)
+        end = git(repo, "rev-parse", "--verify", (right or "HEAD") + "^{commit}").strip()
+        base = git(repo, "merge-base", left or "HEAD", end).strip()
+        return base, end, [f"{base}..{end}"], text
+    if ".." in text:
+        left, right = text.split("..", 1)
+        base = git(repo, "rev-parse", "--verify", (left or "HEAD") + "^{commit}").strip()
+        end = git(repo, "rev-parse", "--verify", (right or "HEAD") + "^{commit}").strip()
+        return base, end, [f"{base}..{end}"], text
+    end = git(repo, "rev-parse", "--verify", text + "^{commit}").strip()
+    parent = git(repo, "rev-parse", "--verify", "-q", end + "^", check=False).strip()
+    if parent:
+        return parent, end, [f"{parent}..{end}"], f"{text}^..{text}"
+    empty_tree = run(["git", "-C", repo, "hash-object", "-t", "tree", "--stdin"], input="").stdout.strip()
+    return empty_tree, end, ["-1", end], text   # root commit: diff against the empty tree
+
+
+def passes_from(prompt):
+    m = re.search(r"^## Deep passes\s*\n(.*?)(?=^## |\Z)", prompt, re.M | re.S)
+    if not m:
+        return DEFAULT_PASSES
+    p = re.findall(r"^- *([\w-]+): *(.+)$", m.group(1), re.M)
+    return p or DEFAULT_PASSES
+
+
+def reviewer(cwd, prompt, schema, model, budget, cost, allow_key):
+    name = os.environ.get(BIN_ENV) or BIN_DEFAULT
+    exe = shutil.which(name)
+    if not exe:
+        raise Fail(f"reviewer program not found: {name} (set {BIN_ENV})")
+    cmd = [exe, "-p", "--restricted", "--tools", "Read,Grep,Glob,Bash", "--allowedTools", *TOOLS,
+           "--permission-prompts", "none", "--strict-mcp-config", "--no-session-persistence",
+           "--output-format", "json", "--json-schema", json.dumps(schema),
+           "--max-budget-usd", str(budget)]
+    if model:
+        cmd[2:2] = ["--model", model]
+    env = dict(os.environ) if allow_key else {k: v for k, v in os.environ.items() if k not in API_KEY_VARS}
+    t = time.time()
+    r = run(cmd, cwd=cwd, input=prompt, env=env)
+    cost["s"] += time.time() - t
+    try:
+        j = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        raise Fail(f"reviewer rc={r.returncode}: {(r.stderr or r.stdout)[-300:].strip()}")
+    if not isinstance(j, dict):
+        raise Fail(f"reviewer rc={r.returncode}: unexpected output")
+    u = j.get("usage") or {}
+    cost["usd"] += j.get("total_cost_usd", 0) or 0
+    cost["tok_in"] += sum(u.get(k, 0) or 0 for k in
+                          ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    cost["tok_out"] += u.get("output_tokens", 0) or 0
+    cost["turns"] += j.get("num_turns", 0) or 0
+    out = j.get("structured_output")
+    if j.get("is_error") or not isinstance(out, dict):
+        raise Fail(f"reviewer {j.get('subtype')}: {str(j.get('result'))[:300]}")
+    return out
+
+
+def find_prompt(repo, given):
+    if given:
+        if not os.path.isfile(given):
+            raise Fail(f"prompt file not found: {given}")
+        return given
+    for p in (os.path.join(repo, "agent", "review", "REVIEW_PROMPT.md"), TEMPLATE_PROMPT):
+        if os.path.isfile(p):
+            return os.path.normpath(p)
+    raise Fail("no reviewer prompt: create agent/review/REVIEW_PROMPT.md or pass --prompt")
+
+
+def shown(path):
+    try:
+        return os.path.relpath(path)
+    except ValueError:   # another drive on Windows
+        return path
+
+
+def review(a):
+    repo = git(a.repo, "rev-parse", "--show-toplevel").strip()
+    base, end, log_args, rng = resolve_range(repo, a.range)
+    short = end[:8]
+    outdir = a.out or os.path.join(repo, "agent", "review", "runs")
+    os.makedirs(outdir, exist_ok=True)
+    ignore = os.path.join(outdir, ".gitignore")
+    if not a.out and not os.path.exists(ignore):   # reports never make the tree dirty (the stamp has its own)
+        with open(ignore, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("*\n")
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    report = os.path.join(outdir, f"{stamp}-{short}-{a.level}.md")
+    n = 2
+    while os.path.exists(report):   # a rerun in the same second keeps the earlier report
+        report = os.path.join(outdir, f"{stamp}-{short}-{a.level}-{n}.md")
+        n += 1
+    model = a.model or os.environ.get(DEEP_MODEL_ENV if a.level == "deep" else MODEL_ENV, "")
+    budget = a.budget if a.budget is not None else (1.0 if a.level == "quick" else 2.0)
+    cost = {"usd": 0.0, "s": 0.0, "tok_in": 0, "tok_out": 0, "turns": 0}
+    mech, notes, errors, model_findings, refuted = [], [], [], [], []
+    t0 = time.time()
+    log = git(repo, "log", "--format=%h %s", *log_args)
+    files = [f for f in git(repo, "diff", "-z", "--name-only", base, end).split("\0") if f]
+    if not files:
+        errors.append("empty range")
+
+    default_checks = os.path.join(repo, "agent", "review", "checks.py")
+    checks = a.checks or ""
+    if not checks and os.path.isfile(default_checks):
+        argv = [sys.executable, default_checks]
+        checks = subprocess.list2cmdline(argv) if os.name == "nt" else " ".join(map(shlex_quote, argv))
+    if a.no_model and not checks and not errors:
+        errors.append("nothing reviewed: --no-model needs checks (agent/review/checks.py or --checks)")
+    if checks and not errors:
+        notes.append(f"NOTE checks: {checks}")
+        quoted = f'"{rng}"' if os.name == "nt" else shlex_quote(rng)   # cmd.exe: ^ is literal only in quotes
+        r = run(f"{checks} {quoted}", shell=True, cwd=repo)
+        lines = r.stdout.splitlines()
+        for ln in lines:
+            m = re.match(r"FINDING (high|med|low) (\S+?):(\d+) (.*)", ln)
+            if m:
+                mech.append({"severity": m[1], "file": m[2], "line": int(m[3]), "title": m[4],
+                             "source": "mechanical"})
+            elif ln.startswith(("NOTE ", "SKIP ")):
+                notes.append(ln)
+        if r.returncode and not lines:
+            errors.append(f"checks rc={r.returncode}: {r.stderr.strip()[-200:]}")
+
+    wt = None
+    if not a.no_model and not errors:
+        prompt_file = find_prompt(repo, a.prompt)
+        prompt = read(prompt_file)
+        notes.append(f"NOTE prompt: {shown(prompt_file)}; model: {model or 'reviewer default'}")
+        same = len(files) <= 200 and run(["git", "-C", repo, "diff", "--quiet", end, "--", *files]).returncode == 0
+        cwd = repo
+        try:
+            if not same:
+                wt = tempfile.mkdtemp(prefix="code-review-")
+                git(repo, "worktree", "add", "-q", "--detach", wt, end)
+                cwd = wt
+            diff = git(repo, "diff", "--stat", base, end) + "\n"
+            full = git(repo, "diff", base, end)
+            diff += full if len(full) <= MAX_INLINE_DIFF else \
+                f"(diff {len(full)} bytes: too large to inline, read it with `git diff {base} {end} -- <file>`)\n"
+            mtxt = "\n".join(f"- {f['severity']} {f['file']}:{f['line']} {f['title']}" for f in mech) or "none"
+            ctx = (f"\n\n## This review\nRange: `{rng}` (end {short}). Working directory = the code at the "
+                   f"range end; use Read/Grep/Glob and read-only git (show/diff/log/blame/grep).\n"
+                   f"Commits:\n{log}\nUser focus: {a.focus or 'none'}\n"
+                   f"Mechanical findings already reported (do not repeat): \n{mtxt}\n\n## Diff\n```diff\n"
+                   f"{diff}```\n\n{FIND_RULES}")
+            passes = [("full", "the whole checklist")] if a.level == "quick" else passes_from(prompt)
+            for name, focus in passes:
+                p = prompt + ctx + f"\nPass: **{name}**: {focus}.\n"
+                out = reviewer(cwd, p, SCHEMA, model, budget, cost, a.allow_api_key)
+                for f in out.get("findings", []):
+                    f["source"] = f"model:{name}"
+                    model_findings.append(f)
+                notes.append(f"NOTE pass {name}: {str(out.get('summary', '')).strip()}")
+            if a.level == "deep" and model_findings:
+                listing = json.dumps([dict(id=i, **f) for i, f in enumerate(model_findings)], indent=1)
+                p = prompt + ctx + "\n" + REFUTE_RULES + f"```json\n{listing}\n```\n"
+                v = {d.get("id"): d for d in reviewer(cwd, p, VERIFY_SCHEMA, model, budget, cost,
+                                                      a.allow_api_key).get("verdicts", [])}
+                kept = []
+                for i, f in enumerate(model_findings):
+                    d = v.get(i)
+                    if d and d.get("status") == "refuted":
+                        refuted.append({**f, "refuted": d.get("reason", "")})
+                    elif d:
+                        f["severity"] = d.get("severity", f["severity"])
+                        f["verified"] = d.get("reason", "")
+                        kept.append(f)
+                    else:
+                        f["verified"] = "unverified: the verify pass returned no verdict for it"
+                        kept.append(f)
+                model_findings = kept
+            else:
+                for f in model_findings:
+                    f["verified"] = "unverified: quick level has no verify pass"
+        except Fail as e:
+            errors.append(str(e))
+        finally:
+            if wt:
+                git(repo, "worktree", "remove", "--force", wt, check=False)
+                shutil.rmtree(wt, ignore_errors=True)
+
+    findings = mech + model_findings
+    high = sum(f.get("severity") == "high" for f in findings)
+    if errors:
+        verdict = f"REVIEW: ERROR {one_line(errors[0])[:120]}"
+    elif findings:
+        verdict = f"REVIEW: FINDINGS {len(findings)} (high {high})"
+    else:
+        verdict = "REVIEW: PASS (checks only)" if a.no_model else "REVIEW: PASS"
+    wall = time.time() - t0
+    cstr = (f"estimated cost ${cost['usd']:.2f} (charged only with an API key), {wall:.0f}s, "
+            f"tok in {cost['tok_in']} out {cost['tok_out']}, turns {cost['turns']}, "
+            f"model {'none' if a.no_model else model or 'reviewer default'}")
+    order = {s: i for i, s in enumerate(SEVS)}
+    findings.sort(key=lambda f: order.get(f.get("severity"), len(SEVS)))
+    md = [f"# Review {rng} ({a.level})", "", verdict, "", f"Cost: {cstr}", f"Focus: {a.focus or 'none'}",
+          "", "Commits:", "```", log.strip(), "```", "", "## Findings"]
+    md += [f"- **{f.get('severity')}** `{f.get('file')}:{f.get('line')}` {f.get('title')} ({f['source']})"
+           + (f"\n  - scenario: {f['scenario']}" if f.get("scenario") else "")
+           + (f"\n  - evidence: {f['evidence']}" if f.get("evidence") else "")
+           + (f"\n  - verify: {f['verified']}" if f.get("verified") else "") for f in findings] or ["none"]
+    if refuted:
+        md += ["", "## Refuted by verify pass"] + [f"- `{f.get('file')}:{f.get('line')}` {f.get('title')}: "
+                                                   f"{f['refuted']}" for f in refuted]
+    md += ["", "## Notes"] + ([f"- {n}" for n in notes + errors] or ["- none"])
+    md += ["", "```json", json.dumps({"verdict": verdict, "range": rng, "level": a.level,
+                                      "findings": findings, "refuted": refuted, "errors": errors,
+                                      "cost": {**cost, "wall_s": round(wall)}}, indent=1), "```", ""]
+    with open(report, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(md))
+    print(f"{verdict} -> {shown(report)} ({cstr})", flush=True)
+    return 2 if errors else 1 if findings else 0
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    doc = __doc__.format(bin_env=BIN_ENV, bin_default=BIN_DEFAULT, model_env=MODEL_ENV, deep_env=DEEP_MODEL_ENV)
+    parts = doc.split("\n\n")
+    ap = argparse.ArgumentParser(prog="code-review", usage=parts[1][len("usage: "):],
+                                 description="\n\n".join(parts[:1] + parts[2:]), formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("range")
+    ap.add_argument("--prompt")
+    ap.add_argument("--checks")
+    ap.add_argument("--focus", default="")
+    ap.add_argument("--level", choices=["quick", "deep"], default="quick")
+    ap.add_argument("--repo", default=".")
+    ap.add_argument("--out")
+    ap.add_argument("--model")
+    ap.add_argument("--budget", type=float)
+    ap.add_argument("--no-model", action="store_true")
+    ap.add_argument("--allow-api-key", action="store_true")
+    a = ap.parse_args(argv)   # usage errors exit 2 here
+    try:
+        return review(a)
+    except Fail as e:
+        print(f"REVIEW: ERROR {one_line(e)[:120]}", flush=True)
+    except KeyboardInterrupt:
+        print("REVIEW: ERROR KeyboardInterrupt: interrupted", flush=True)
+    except Exception as e:   # a crash must never look like findings
+        traceback.print_exc(file=sys.stderr)
+        msg = one_line(e) or "no message"
+        print(f"REVIEW: ERROR {type(e).__name__}: {msg[:200]}", flush=True)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

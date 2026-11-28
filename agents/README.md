@@ -1,0 +1,15 @@
+# agents — role profiles
+Use when: you start, brief or act as a helper of a role. A role reads its PROFILE.md first, then only the files it names; `skills/` are how-tos read on demand, `workflows/` are procedures that end in a verdict line, `rules.md` holds rules only that role needs (shared rules stay in patterns/ and are named by id).
+Brief: the profile's path plus what its `Gets` line asks for, nothing it already says (DL1). The host maps `Tier` to a model and `Tools` to permissions; a project overrides either in agent/RULES.md.
+Which review stages a change is due for is computed, not judged: PIPELINE.md and `python3 <playbook>/bin/stages <base>..HEAD`.
+
+## Roles: name -> profile — starts when; default tier; place in the pipeline
+- coordinator -> coordinator/PROFILE.md — the session the user talks to; the session's own model; runs every stage.
+- architect -> architect/PROFILE.md — a change has no settled design; large; before the gate.
+- docs -> docs/PROFILE.md — a decision or a user-visible behaviour changed; small; stage docs.
+- backend -> backend/PROFILE.md — a design step changes server, tool or data code; large; author of the change.
+- frontend -> frontend/PROFILE.md — a design step changes screens; large; author of the change.
+- reviewer -> reviewer/PROFILE.md — code changed; medium; stage reviewer.
+- qa -> qa/PROFILE.md — behaviour changed; medium; stage qa.
+- ux -> ux/PROFILE.md — a screen changed; medium; stage ux.
+- release -> release/PROFILE.md — a version ships or CI changed; small; stage release.

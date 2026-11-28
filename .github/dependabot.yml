@@ -1,0 +1,7 @@
+# Action version bumps arrive as pull requests on their own.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

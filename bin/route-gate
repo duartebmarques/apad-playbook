@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""route-gate — a pre-tool hook that names the route file a step belongs to.
+
+usage: python3 route-gate          (the pending tool call as JSON on standard input)
+       python3 route-gate --list   (print the table: route file, what triggers it)
+
+An agent that read README.md often acts from the core rules alone and never opens the file its next step routes to.
+This hook is keyed on the step itself (the tool call), not on how the task was worded: the first time a session is
+about to do a routed kind of step without having opened that route file, the step is held back ONCE with one line
+naming the file; the repeat goes through. A route file counts as opened when a tool call names it (read, cat, grep).
+
+Input (the harness's hook protocol): `tool_name`, `tool_input` (`command` for a shell call, `file_path` for an
+edit), `session_id`. Exit 0 = go on; exit 2 = held back, the reason on standard error. A failure of the hook
+itself allows the call. State: one small file per session in a folder of this user only: route-gate in the folder
+agentic-pipeline-playbook of the user's local data folder (%LOCALAPPDATA% on Windows, else $XDG_STATE_HOME, else
+.local/state in the home folder); files older than 14 days are removed.
+Run it as the project's pre-tool hook command, in git-ignored settings.
+"""
+import json
+import os
+import re
+import sys
+import time
+
+PLAYBOOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# (route file stem, what triggers it, pattern on a shell command)
+SHELL = [
+    ("testing-and-evidence", "running tests",
+     r"\b(pytest|unittest|(npm|bun|cargo|go|make)\s+(run\s+)?(test|check)\b|self-?test\S*|run-?tests?\S*)"),
+    ("code-review", "merging, tagging, picking commits",
+     r"\bgit\s+(merge|tag|cherry-pick)\b"),
+    ("autonomy-and-approval", "rewriting published history",
+     r"\bgit\s+push\b.*(--force\S*|\s-f\b)"),
+    ("deploy-pipeline", "building a release, packaging, installing",
+     r"\b(make\s+(all|install|release|dist)|\./(build|rebuild|deploy|install)\S*|docker\s+build)\b"),
+    ("concurrency-and-safety-guards", "starting or stopping a process",
+     r"\b(kill|pkill|killall|nohup)\b|&\s*$"),
+    ("benchmarks", "measuring speed",
+     r"\b(hyperfine|perf\s+stat)\b|^\s*time\s+\S"),
+    ("adopting-a-project", "bringing a project under the playbook",
+     r"\b(adoption-check|new-project\b.*--adopt)\b"),
+]
+# (route file stem, what triggers it, pattern on the path of a file about to be written)
+FILES = [
+    ("state-files", "recording a task, lesson, idea or defect",
+     r"/agent/(tasks/|LEARNINGS|IDEAS|EXPERIMENTS|KNOWN_ISSUES)"),
+    ("code-quality-and-change-hygiene", "changing code",
+     r"\.(py|js|ts|tsx|jsx|c|h|cc|cpp|rs|go|sh|rb|java|kt|swift|php|lua)$"),
+]
+HELPERS = ("delegation-and-advisers", "starting a helper")
+OWN = ("CONTRIBUTING", "changing the playbook")
+
+
+def path_of(stem):
+    return os.path.join(PLAYBOOK, "CONTRIBUTING.md" if stem == "CONTRIBUTING" else os.path.join("patterns", stem + ".md"))
+
+
+def routes_for(tool, inp):
+    want = []
+    cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
+    if cmd:
+        want += [stem for stem, _, rx in SHELL if re.search(rx, cmd)]
+    path = inp.get("file_path") if isinstance(inp.get("file_path"), str) else ""
+    if path and not cmd and not re.match(r"(?i)(read|view|open|grep|glob|search|list|ls)", tool):  # a tool that writes the file
+        rel = path.replace("\\", "/")
+        if rel.startswith(PLAYBOOK.replace("\\", "/") + "/"):
+            want.append(OWN[0])
+        else:
+            for stem, _, rx in FILES:
+                if re.search(rx, rel):
+                    want.append(stem)
+                    break
+    if tool in ("Agent", "Task"):
+        want.append(HELPERS[0])
+    return want
+
+
+def state_dir():
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    else:
+        base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    d = os.path.join(base, "agentic-pipeline-playbook", "route-gate")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
+
+
+def prune(d, keep_s=14 * 86400):
+    now = time.time()
+    for n in os.listdir(d):
+        f = os.path.join(d, n)
+        try:
+            if n.endswith(".json") and now - os.lstat(f).st_mtime > keep_s:
+                os.remove(f)
+        except OSError:
+            pass
+
+
+def main():
+    if "--list" in sys.argv[1:]:
+        for stem, what, _ in SHELL + FILES + [HELPERS + ("",), OWN + ("",)]:
+            print(f"{stem}: {what}")
+        return 0
+    call = json.load(sys.stdin)
+    tool, inp = str(call.get("tool_name", "")), call.get("tool_input") or {}
+    sid = re.sub(r"[^A-Za-z0-9_-]", "", str(call.get("session_id", "session")))[:60] or "session"
+    d = state_dir()
+    state_file = os.path.join(d, f"{sid}.json")
+    new = not os.path.exists(state_file)
+    try:
+        with open(state_file) as f:
+            st = json.load(f)
+    except Exception:
+        st = {"read": [], "told": []}
+    blob = json.dumps(inp).replace("\\\\", "/")  # a path with backslashes counts like one with slashes
+    for m in re.finditer(r"patterns/([a-z-]+)\.md|(CONTRIBUTING)\.md", blob):
+        stem = m.group(1) or m.group(2)
+        if stem not in st["read"]:
+            st["read"].append(stem)
+    todo = [s for s in routes_for(tool, inp) if s not in st["read"] and s not in st["told"] and os.path.exists(path_of(s))]
+    st["told"] += todo
+    tmp = f"{state_file}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f)
+    os.replace(tmp, state_file)
+    if new:
+        prune(d)  # a new session: drop the state of sessions long gone
+    if not todo:
+        return 0
+    print(f"Playbook route for this step: read {', '.join(path_of(s) for s in todo)} first (once per session), "
+          "then repeat the step.", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as e:  # a broken hook must not stop all work
+        print(f"route-gate: could not decide ({type(e).__name__}); allowed", file=sys.stderr)
+        sys.exit(0)

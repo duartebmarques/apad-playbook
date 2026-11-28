@@ -1,0 +1,49 @@
+# Runs on each pull request and each push to master, and by hand: the rule lint and the tool self-test, on Linux and on Windows
+# (the same checks run locally before each commit). Read-only token, no secrets, never pull_request_target.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      # Templates and tools are compared byte for byte: keep LF line endings on Windows too.
+      - name: Keep line endings unchanged
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # The self-test makes commits in temporary repositories.
+      - name: Git identity for test commits
+        run: |
+          git config --global user.name "ci"
+          git config --global user.email "ci"
+      - name: Rule lint (warnings are errors)
+        run: python bin/playbook-lint --strict
+      - name: Tool self-test
+        run: python bin/selftest

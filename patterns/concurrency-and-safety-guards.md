@@ -1,0 +1,20 @@
+# concurrency-and-safety-guards (SG)
+- SG1 WHEN an operation must not run twice at once -> start it only through one guard script that refuses while a pending-restore marker exists and runs it under `python3 <playbook>/bin/lock take <name> --limit <seconds> -- <command>`. Why: double launches corrupt shared state.
+  Check: `grep -rn '<launch command>' .` finds only the guard.
+- SG2 WHEN you temporarily swap live files or settings -> first write a pending-restore marker and provide `status` and `restore` commands; restore in a cleanup block too; delete the marker only after the restore worked. Why: kills and reboots skip cleanup blocks.
+- SG3 WHEN you are about to change live user data -> back it up to a persistent folder, list it, write the marker, then change it; try an edited tool that moves or deletes data on throwaway folders first. Why: unchecked backups and typos destroy live data.
+- SG4 WHEN you restore user data -> compare the restored files with the backup (`diff -r <backup> <live>`) and keep the backup if they differ. Why: a broken restore destroys the only copy.
+- SG6 WHEN a project handles user data -> give it a one-line data integrity check in agent/TOOLS.md, run at session start (CO1) and end. Why: damage is caught while fixable.
+- SG7 WHEN you take a lock or the hold -> use `<playbook>/bin/lock` with `--owner <label>` (stale only past its limit with its PID dead); release only a lock you took. Why: a bare `flock` file names no owner.
+- SG8 WHEN you wait for a process, device or command -> see it start within 10 s, then wait on its PID, output or completion notice under `timeout 300 <command>`, report the state then; cap boot-script retries. Why: blind waits hang the session.
+  Check: a test waiting on another process has that process announce its state instead of probing by changing what is under test.
+- SG10 WHEN you stop a process -> stop one you started by its saved PID (`$!`) instead of by name (`pkill`); find by name with `pgrep -f '[f]oo'`. Why: name matches hit the user's programs.
+- SG11 WHEN a heavy job is about to start -> run one heavy job at a time; while `<playbook>/bin/idle-check user` is not OK, send builds after the first to CI. Why: parallel heavy jobs stall the machine and void timings.
+- SG12 WHEN idle-check prints BUSY -> wait with `--wait <seconds>` or run the step headless (`env -i`, an empty `XDG_RUNTIME_DIR`: toolkits need no display variables); on UNSUPPORTED or ERROR, headless or postpone; report it. Why: only exit 0 proves it is safe.
+- SG13 WHEN a project needs busy signals idle-check lacks -> pass them via a thin wrapper (`--busy-proc <regex>`; quiet mode `--also <command>`), not new idle detection. Why: one shared tool is fixed once.
+- SG14 WHEN a test may change the machine -> list every place it may write (autostart, services, shortcuts, ports) before and after, and undo every difference. Why: leftovers outlive the test.
+- SG15 WHEN you test on a real desktop -> use a scratch copy with stand-in tools and a temporary browser profile, not the user's installation or default profile; delete screenshots of the user's windows. Why: tests must not touch real use.
+  Check: stand-ins time like the real one (an instant dialog reads as closed; an in-process server needs async child calls).
+- SG16 WHEN a device or system is failing -> capture its state first, then apply only documented recovery steps, one change at a time. Why: untried commands worsen it; stacked changes hide what helped.
+- SG17 WHEN agents here run benchmarks and their harness has pre-tool hooks -> set `python3 <playbook>/bin/lock hook` as the pre-tool hook of shell and helper-launch tools in git-ignored settings (CO10) to block them during the hold; `HOLD_OVERRIDE=1 <command>` only to stop or repair, reported. Why: voluntary pauses fail.
+- SG18 WHEN a process shows a window while it runs -> keep one window for its life: no action re-shows it, it opens nothing by itself, it ends with the process. Why: re-shown in front with focus, each Enter repeats it.

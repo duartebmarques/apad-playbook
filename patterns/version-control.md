@@ -1,0 +1,10 @@
+# version-control (VC)
+- VC1 WHEN a folder first goes under version control or gains new folders -> add .gitignore entries for secrets, credentials, large, generated and the user's scratch files, then confirm `git status` lists none. Why: history keeps whatever is committed.
+- VC2 WHEN you bump the version -> add the changelog entry in the same commit. Why: version and notes then cannot disagree.
+- VC3 WHEN you edit a working tool that is not under version control -> copy it first (`cp <tool> <tool>.bak`). Why: you can return to the working version.
+- VC4 WHEN a session starts in a fork (your copy of another repository, its upstream) -> run the Check for every upstream; if it fails, sync now, updating the synced-up-to commit in agent/STATUS.md only once merged. Why: a stale fork piles up conflicts.
+  Check: `git fetch upstream`, then `git rev-list --count <synced commit>..upstream/<branch>` prints 0.
+- VC5 WHEN you sync a fork -> cherry-pick the upstream commits in order (`git cherry-pick -x <commit>`) onto a dedicated sync branch. Why: small ordered picks give clear conflicts.
+- VC6 WHEN you use the hosting command-line tool in a fork -> name the repository on every call (`gh -R <owner>/<repo> …`). Why: the default may resolve to the upstream.
+- VC7 WHEN you set up a repository -> install git hooks: pre-commit runs the project's fast lint if it has one, pre-push runs the self-test. Why: hooks enforce what notes only ask.
+  Not when: adopting a project; ask first (AD7).

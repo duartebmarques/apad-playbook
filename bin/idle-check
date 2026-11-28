@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""idle-check — one standard answer to "may an agent use this machine now?"
+
+  idle-check user  [-s SECS] [--busy-proc REGEX]...
+        nobody at the screen?  Gate for every on-screen step (a window, dialog or
+        browser, sound, keyboard or mouse input).
+  idle-check quiet [-s SECS] [-m PCT] [--also CMD]... [--busy-proc REGEX]...
+        machine free of load?  Gate for benchmarks and timing-sensitive runs.
+  idle-check all   [...]
+        both; -s applies to the user check, the quiet check then uses 5 s samples.
+  common:  --wait MAX   retry a BUSY verdict until OK, at most MAX seconds (default 0 = one try)
+           --log FILE   append the verdict line with a timestamp     --who LABEL  tag for the log line
+
+Exactly one line on standard output, and what the caller does with it:
+  idle-check: OK — <mode> [<details>]                    exit 0: go ahead, now.
+  idle-check: BUSY — <reasons> [<details>]               exit 1: do not go ahead; wait or run headless.
+  idle-check: UNSUPPORTED — <system>: <mode> cannot be checked here; use headless tests
+                                                         exit 1: no probe for this system.
+  idle-check: ERROR — <type>: <message>                  exit 1: the check itself failed.
+  usage error                                            exit 2.
+Only exit 0 proves it is safe. Run it right before EVERY such step; an OK goes stale in seconds.
+
+user  = no input event on any readable input device for SECS (default 30) and no sound
+        playing (someone watching a video sends no input). A locked session counts as
+        away: input and sound are not checked.
+quiet = two consecutive SECS-second samples (default 5) with less than PCT % (default 10)
+        of all CPUs busy, no virtual machine, no compiler or build tool running, and every
+        --also CMD exits 0 (project-specific extra checks, run by the shell).
+every mode: a process whose command line matches a --busy-proc REGEX makes the verdict BUSY.
+
+Machine-specific additions live outside any repository, in the file named by the
+environment variable IDLE_CHECK_CONF, else idle-check.conf in the folder
+agentic-pipeline-playbook of the user's configuration folder (%APPDATA% on Windows,
+else $XDG_CONFIG_HOME, else .config in the home folder). UTF-8, '#' starts a comment:
+  busy-proc <regex>    like --busy-proc: a matching command line means BUSY in every mode
+  builder <name>       one more compiler or build-tool process name for the quiet check
+A bad line in that file gives the ERROR verdict.
+
+Probes: one function per operating system; only Linux ships one. Linux needs read access
+to the input devices (usually membership of the group that owns them); loginctl and
+pactl are used when present.
+"""
+import argparse, glob, os, platform, re, select, subprocess, sys, time
+
+USER_SECS, QUIET_SECS = 30.0, 5.0
+VM_PREFIXES = ("qemu", "kvm", "VBoxHeadless", "vmware-vmx")
+BUILDERS = {"make", "gmake", "ninja", "cmake", "meson", "bazel", "scons",
+            "cc", "cc1", "cc1plus", "gcc", "g++", "clang", "clang++", "ld", "ld.lld", "lld", "mold",
+            "rustc", "cargo", "go", "javac", "gradle", "mvn", "msbuild", "cl.exe", "link.exe"}
+BUILDER_PREFIXES = ("clang-", "clang++-")
+
+
+class Unsupported(Exception):
+    pass
+
+
+class ConfigError(Exception):
+    pass
+
+
+def sh(*cmd, timeout=5):
+    """stdout of a helper command, or "" when it is missing or fails."""
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def read(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+# ---- configuration ---------------------------------------------------------
+
+def conf_path():
+    named = os.environ.get("IDLE_CHECK_CONF")
+    if named:
+        return named, True
+    if os.name == "nt":
+        base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "agentic-pipeline-playbook", "idle-check.conf"), False
+
+
+def load_conf():
+    """-> (busy_proc regex list, extra builder names). Missing default file = no additions."""
+    path, named = conf_path()
+    if not os.path.isfile(path):
+        if named:
+            raise ConfigError(f"IDLE_CHECK_CONF names {path}, which is not a file")
+        return [], set()
+    busy, builders = [], set()
+    for n, raw in enumerate(read(path).splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        key, _, val = line.partition(" ")
+        val = val.strip()
+        if key == "busy-proc" and val:
+            busy.append(compile_re(val, f"{path}:{n}"))
+        elif key == "builder" and val:
+            builders.add(val)
+        else:
+            raise ConfigError(f"{path}:{n}: expected 'busy-proc <regex>' or 'builder <name>'")
+    return busy, builders
+
+
+def compile_re(text, where):
+    try:
+        return re.compile(text)
+    except re.error as e:
+        raise ConfigError(f"{where}: bad regex {text!r}: {e}")
+
+
+# ---- Linux probe -----------------------------------------------------------
+
+def linux_procs():
+    """-> [(pid, name, command line)] of every other process (own and parent excluded)."""
+    me = {os.getpid(), os.getppid()}
+    out = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) in me:
+            continue
+        try:
+            name = read(f"/proc/{d}/comm").strip()
+            with open(f"/proc/{d}/cmdline", "rb") as f:
+                args = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+        except OSError:
+            continue  # the process ended while we looked
+        out.append((int(d), name, args or name))
+    return out
+
+
+def busy_procs(ps, patterns):
+    why = []
+    for rx in patterns:
+        hits = sorted({str(pid) for pid, _, args in ps if rx.search(args)}, key=int)
+        if hits:
+            why.append(f"busy process: {rx.pattern} (pid {','.join(hits[:5])})")
+    return why
+
+
+def session_locked():
+    for s in sh("loginctl", "list-sessions", "--no-legend").splitlines():
+        sid = s.split()[0] if s.split() else ""
+        if sid and "LockedHint=yes" in sh("loginctl", "show-session", sid, "-p", "LockedHint"):
+            return True
+    return False
+
+
+def linux_user(secs, ps, patterns):
+    """-> (reasons busy, details)"""
+    why = busy_procs(ps, patterns)
+    if session_locked():
+        return why, "user: session locked, input and sound not checked"
+    # a sink in state RUNNING = sound really goes to a device (open but silent streams stay IDLE/SUSPENDED)
+    if any(l.split()[-1] == "RUNNING" for l in sh("pactl", "list", "short", "sinks").splitlines() if l.split()):
+        why.append("audio is playing")
+    fds, unreadable = {}, 0
+    for dev in sorted(glob.glob("/dev/input/event*")):
+        try:
+            fds[os.open(dev, os.O_RDONLY | os.O_NONBLOCK)] = dev
+        except OSError:
+            unreadable += 1
+    try:
+        if not fds:
+            why.append("no readable input device (needs read access to the input devices): cannot tell")
+        for fd in fds:  # drain what was queued before the window
+            try:
+                while os.read(fd, 65536):
+                    pass
+            except OSError:
+                pass
+        hit = None
+        end = time.time() + secs
+        while fds and not why and hit is None and time.time() < end:
+            ready, _, _ = select.select(list(fds), [], [], max(0.0, end - time.time()))
+            for fd in ready:
+                try:
+                    if os.read(fd, 65536):
+                        hit = fds[fd]
+                        break
+                except OSError:
+                    pass
+    finally:
+        for fd in fds:
+            os.close(fd)
+    if hit:
+        try:
+            name = read(f"/sys/class/input/{os.path.basename(hit)}/device/name").strip()
+        except OSError:
+            name = os.path.basename(hit)
+        why.append(f"input on {name}")
+    return why, f"user: no input {secs:.0f}s, {len(fds)} devices ({unreadable} unreadable)"
+
+
+def linux_cpu_busy(secs):
+    def snap():
+        with open("/proc/stat", encoding="ascii") as f:
+            v = [int(x) for x in f.readline().split()[1:9]]
+        return v[0] + v[1] + v[2] + v[5] + v[6] + v[7], sum(v)
+    b0, t0 = snap()
+    time.sleep(secs)
+    b1, t1 = snap()
+    return 100.0 * (b1 - b0) / max(1, t1 - t0)
+
+
+def linux_quiet(secs, pct, also, ps, patterns, extra_builders):
+    why = busy_procs(ps, patterns)
+    vm = sorted({n for _, n, _ in ps if n.startswith(VM_PREFIXES)})
+    if vm:
+        why.append("VM running: " + ",".join(vm))
+    builders = BUILDERS | extra_builders
+    bld = sorted({n for _, n, _ in ps if n in builders or n.startswith(BUILDER_PREFIXES)})
+    if bld:
+        why.append("build running: " + ",".join(bld))
+    for cmd in also:
+        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if r.returncode != 0:
+            out = (r.stdout or r.stderr).strip()
+            why.append(f"`{cmd}` → {out.splitlines()[0][:80] if out else 'exit ' + str(r.returncode)}")
+    b1 = linux_cpu_busy(secs)
+    b2 = linux_cpu_busy(secs)
+    if b1 >= pct or b2 >= pct:
+        why.append(f"CPU busy {b1:.1f}%,{b2:.1f}% (max {pct:g}%)")
+    load = read("/proc/loadavg").split()[0]
+    return why, f"quiet: busy {b1:.1f}%,{b2:.1f}% load {load}"
+
+
+def linux_probe(a, patterns, extra_builders):
+    why, info = [], []
+    if a.mode in ("user", "all"):
+        w, i = linux_user(a.secs if a.secs is not None else USER_SECS, linux_procs(), patterns)
+        why += w
+        info.append(i)
+    if a.mode in ("quiet", "all") and not why:
+        secs = a.secs if (a.secs is not None and a.mode == "quiet") else QUIET_SECS
+        # in "all" the busy-proc patterns were already checked by the user part
+        w, i = linux_quiet(secs, a.busy_max, a.also, linux_procs(),
+                           patterns if a.mode == "quiet" else [], extra_builders)
+        why += w
+        info.append(i)
+    return why, info
+
+
+# One probe per operating system; add a function here to support another system.
+PROBES = {"linux": linux_probe}
+
+
+def system_key():
+    return "linux" if sys.platform.startswith("linux") else sys.platform
+
+
+# ---- main ------------------------------------------------------------------
+
+def parse_args(argv):
+    ap = argparse.ArgumentParser(prog="idle-check", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("mode", choices=["user", "quiet", "all"])
+    ap.add_argument("-s", "--secs", type=float, help="user: seconds without input (default 30); quiet: sample length (default 5)")
+    ap.add_argument("-m", "--busy-max", type=float, default=10.0, help="quiet: highest allowed CPU busy percent (default 10)")
+    ap.add_argument("--also", action="append", default=[], metavar="CMD", help="quiet: extra shell command that must exit 0 (repeatable)")
+    ap.add_argument("--busy-proc", action="append", default=[], metavar="REGEX",
+                    help="a process whose command line matches REGEX means BUSY (repeatable)")
+    ap.add_argument("--wait", type=float, default=0.0, metavar="MAX", help="retry BUSY until OK, at most MAX seconds")
+    ap.add_argument("--log", metavar="FILE", help="append the verdict line with a timestamp")
+    ap.add_argument("--who", default="", metavar="LABEL", help="tag for the log line")
+    return ap.parse_args(argv)
+
+
+def verdict(a):
+    """-> (line, exit code)"""
+    probe = PROBES.get(system_key())
+    if probe is None:
+        raise Unsupported(platform.system() or sys.platform)
+    conf_busy, extra_builders = load_conf()
+    patterns = [compile_re(p, "--busy-proc") for p in a.busy_proc] + conf_busy
+    t0 = time.time()
+    while True:
+        why, info = probe(a, patterns, extra_builders)
+        if not why or time.time() - t0 >= a.wait:
+            break
+        time.sleep(min(5.0, max(0.5, a.wait - (time.time() - t0))))
+    waited = f", waited {time.time() - t0:.0f}s" if a.wait else ""
+    if why:
+        return f"idle-check: BUSY — {'; '.join(why)} [{'; '.join(info)}{waited}]", 1
+    return f"idle-check: OK — {a.mode} [{'; '.join(info)}{waited}]", 0
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    a = parse_args(argv)  # usage errors exit 2 here
+    try:
+        line, code = verdict(a)
+    except Unsupported as e:
+        line, code = f"idle-check: UNSUPPORTED — {e}: {a.mode} cannot be checked here; use headless tests", 1
+    except KeyboardInterrupt:
+        line, code = "idle-check: ERROR — KeyboardInterrupt: interrupted", 1
+    except Exception as e:  # any failure of the check itself: fail closed, one line
+        msg = " ".join(str(e).split()) or "no message"
+        line, code = f"idle-check: ERROR — {type(e).__name__}: {msg}", 1
+    print(line, flush=True)
+    if a.log:
+        try:
+            with open(a.log, "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d_%H:%M:%S')} {a.who or '-'}: {line}\n")
+        except OSError as e:
+            print(f"idle-check: could not write log {a.log}: {e}", file=sys.stderr)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

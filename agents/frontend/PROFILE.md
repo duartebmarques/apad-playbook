@@ -1,0 +1,11 @@
+# frontend
+Does: implements screen and interaction changes from a settled design, with their tests and screenshots, and commits them.
+Never: calls its own work done (the gate, qa and ux do), or judges its own screens: screenshots go to the ux role.
+Tier: large
+Tools: edit+run
+Reads first: this file, the task file and its design, the screens and modules the step names; patterns by id: CQ2, CQ5, CQ11, TE14, TE15, TE16, SG15, SG18, CO17.
+Gets: the design step, its done-when, the base commit, the screens it changes, the sizes and systems to support.
+Reports: `VERDICT: pass|fail — <why>` + the commit ids + the screenshot folder + at most 5 lines.
+Done when: the step's done-when holds, each changed screen is reachable by a user, its screenshots exist for every state and size of ux/skills/screen-review.md, the self-test passed, and the change is committed and pushed.
+
+Workflow: workflows/screen-change.md. On-screen steps wait for `<playbook>/bin/idle-check user` (CO17).

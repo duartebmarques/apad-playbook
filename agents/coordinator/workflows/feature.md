@@ -1,0 +1,10 @@
+# feature — coordinator workflow
+Use when: the user asks for a change that needs more than one role.
+1. Create or open the task file (BF1); write the goal and the done-when.
+2. No design note and the change spans more than one module: start the architect before any code (CD3); put its open questions to the user in one message and go on with the unblocked steps.
+3. For each design step start its author (backend or frontend) with the profile's `Gets` only (DL1), one at a time (DL3), at its profile's tier (DL2).
+4. When the steps are committed: if a step records a decision or changes what a user sees, start docs. Then run `python3 <playbook>/bin/stages <base>..HEAD` once on the finished change (DL12) and log its output (CD2).
+5. Run its due stages from the gate on, in its order (an `architect` line is logged, not run; a `docs` line starts docs first only if it has not run): the gate yourself (scripts only), each other stage by its role; after each, log the verdict line and report path (CD4).
+6. A fail line: triage qa and ux findings first (skills/finding-triage.md), send the real ones to the author, restart at the gate (CD1).
+7. When every due stage passed, update the state files (CO15), clean the tree, reply to the user (CO19).
+Verdict: last line `VERDICT: pass — <stages passed>` or `VERDICT: fail — <stage>: <what is open>`.

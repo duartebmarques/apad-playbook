@@ -1,0 +1,8 @@
+# screen-review — ux workflow
+Use when: the ux stage is due for the screens a change touched.
+1. Read the journey text, then skills/screen-review.md.
+2. List the screenshots of the changed screens; for each state and size the skill requires, note whether its file exists.
+3. Judge each existing screenshot against the skill's checklist, one item at a time.
+4. Write one row per finding in the skill's table, ranked by severity.
+5. Put each missing state or size, and each absence sample data could explain, under `Missing screens or states`.
+Verdict: last line exactly as the skill gives it: `VERDICT: pass` or `VERDICT: fail — <n> high, <m> medium open`.

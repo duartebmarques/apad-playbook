@@ -1,0 +1,14 @@
+# Contributing to this playbook
+Use when: you add, change or remove a rule, template or tool here (lessons too). Clone it into a folder named `agentic-pipeline-playbook` (stamped projects look for it).
+Admission: a rule enters only for an observed failure or a measured gain, written as the generic failure it prevents; work from the real file, log or record, not a summary.
+1. Generalise. Remove every person, project, product, machine, host path, date, quote, event count, ticket or finding id, vendor model name and where the lesson came from; name roles (the user, a helper, a cheaper model, a reviewer). Holds for one project or machine only: write it to that project's agent/ files instead.
+2. Search. Run `python3 bin/playbook-lint --list-rules`; search it for two key words. Same WHEN or same failure: sharpen that rule, keep its id. Add a rule only when none fits.
+3. Place. Use the file whose README.md route fits the trigger; README.md core only if the rule applies to every task and breaking it does damage. A new file only when 4+ rules fit no file and the practice worked in 2+ projects; add its route line.
+4. Write. `- XX9 WHEN <observable situation> -> <one action>. Why: <mechanism>.` with at most two lines under it (`  Not when:`, `  Check:`, `  Ex:`). Give the command, path or number a weaker model could not guess; the lint states every other limit. New id = highest in the file + 1, never a Retired one.
+5. Resolve. On a conflict with another rule, change one so the text says which applies when.
+6. Budget. On `BUDGET`, merge or delete a weaker rule in that file, same commit. Remove a rule a tool enforces, another covers or no scenario in tests/scenarios.md needs; list its id under Retired. Raise a cap (bin/playbook-lint) only when no merge pays for a needed fix, in its own commit, with a scenario run.
+7. Lint. `python3 bin/playbook-lint --strict --private-terms <file>` must print `playbook-lint: OK` (as in CI; the terms file lies outside the repository). Fix the text, not the lint (budgets: step 6). After a change in bin/ or templates/ also run `python3 bin/selftest`. If the lint cannot run, commit nothing and report it.
+8. Commit. Subject `docs(<file stem>): <what agents now do>` (tools: `fix(<tool>): …`); a body line `Prevents: <generic failure>` or `Gain: <measured gain>`. After `git add`, check with `python3 bin/playbook-lint --commit-msg <file>`, then push.
+Other tools copy templates/ and bin/new-project byte for byte: change them in their own commit, saying so in its body. Keep tool options, verdict lines and exit codes stable.
+Retired ids (never reuse): AD13 CQ8 CR5 SG5 SG9 TE1.
+No licence has been chosen yet. You may read the code, fork it on GitHub and use the playbook for your own projects; passing it on, changed or unchanged, is not permitted until a licence is chosen. By opening a pull request you allow the maintainer to use and distribute your contribution as part of this project.

@@ -1,0 +1,13 @@
+# deploy-pipeline (DP)
+- DP1 WHEN a file exists in several copies -> edit only its canonical source (the copy the others are generated from), then regenerate them. Why: hand-edited copies diverge.
+- DP2 WHEN you deploy -> use one script that runs the tests, stops on failure, copies from the canonical source and installs on the target; list each artifact and target path in agent/TOOLS.md. Why: unnamed copy steps waste hours.
+- DP3 WHEN the user starts the target the same way each time (app launch, virtual machine start) -> trigger the deploy from that start. Why: the user always runs the latest copy.
+- DP4 WHEN you deployed, packaged or released, or are about to say a fix is ready -> on the installed or shipped copy check its version, `diff` it with the source, run a smoke test and a real end-to-end test. Why: users run the installed copy.
+- DP5 WHEN the installed version is new but the behaviour is old -> check the other deployed pieces (launch settings, startup files, caches) before the binary. Why: a stale side file overrides the binary.
+- DP6 WHEN you tag a release -> tag only a commit whose CI run you opened and saw pass; on a failed or missing status, open the run: it may still be running. Why: a tag is permanent; a bad one burns the version.
+- DP7 WHEN you write CI configuration -> pin runner images to a version (`ubuntu-24.04`) instead of `-latest`. Why: image updates break builds overnight.
+- DP8 WHEN CI refuses a run for quota or billing -> stop all CI work and report it; change no billing setting. Why: continuing can cost money.
+- DP9 WHEN you install third-party code that runs unattended on a target (service, scheduled job) -> test it with its input empty or failing; keep any fix as a versioned patch in the repository. Why: unhandled failures become busy loops.
+- DP10 WHEN you push while earlier CI runs of the branch are queued or running -> cancel them, and keep CI use within the minutes budget agent/RULES.md names. Why: obsolete runs burn the budget.
+- DP11 WHEN you push a change -> count it done only when its hosted run is green with no warning annotation; let a tool, not a person, compare action majors and runner images with their latest releases. Why: deprecations and red runs that nobody reads pile up.
+- DP12 WHEN a hosted check fails after the same check passed locally -> first make the local run reproduce it (fresh clone, runner environment, load), then fix the product; push once, when it passes there. Why: patching by push turns CI into the experiment.

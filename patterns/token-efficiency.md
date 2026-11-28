@@ -1,0 +1,7 @@
+# token-efficiency (TK)
+- TK1 WHEN you write a script or tool that agents run -> print one verdict line that starts with the tool's name (`<tool>: OK — <why>`), exit 0 only on success and non-zero on any error, with details in a file it names. Why: tool output fills the reader's context.
+- TK2 WHEN you optimise cost or speed -> measure the whole task before and after (tokens with tool schemas and retries; cold and warm cache); cut tokens first, then wall time, then CPU; stop once the bottleneck is fixed. Why: unmeasured optimisation is guesswork.
+- TK3 WHEN you add a cache -> key it on every input that changes the result, define when it is invalidated, and revalidate before reporting cached state as current. Why: stale caches give confident wrong answers.
+- TK4 WHEN a question can be settled by a script (test, lint, count, diff, file check) -> run the script and start a model only for what no script decides. Why: script answers cost no tokens and cannot drift.
+- TK5 WHEN a job drives machinery (test suites, virtual machines, hosted checks) -> run it as one command printing a short result table (TK1) instead of through a helper that watches it. Why: a watching helper spends tokens on waiting.
+- TK6 WHEN you brief a review or check of a change -> give it the range and its diff (`git diff <base>..HEAD`) instead of the tree; it opens other code only where a finding leads. Why: the tree costs every token the diff saves.

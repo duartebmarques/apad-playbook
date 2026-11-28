@@ -1,0 +1,1298 @@
+#!/usr/bin/env python3
+"""playbook-lint: check this playbook's rule files, budgets and leaks, then print one verdict line.
+
+usage: python3 bin/playbook-lint [--root DIR] [--private-terms FILE] [--require-private-terms] [--strict]
+                                 [--list-rules | --commit-msg FILE | --commits RANGE | --selftest]
+Each problem is one line: `<file>:<line> <CODE> <what is wrong and how to fix it>`. The last line is always one of:
+  playbook-lint: OK — <n> rules, <b> of <cap> B agent-read, <w> warnings, private terms: <n>|not checked   (exit 0)
+  playbook-lint: FAIL — <e> errors, <w> warnings; first: <file>:<line> <CODE>                            (exit 1)
+  playbook-lint: ERROR — <why>      (exit 2: bad usage, bad configuration such as a terms file inside the
+                                     repository, or any crash; an ERROR is never a pass)
+--root DIR              the playbook folder (default: the folder above this script's folder).
+--private-terms FILE    list of private words to reject; else $PLAYBOOK_PRIVATE_TERMS; else private-terms.txt
+                        in the folder agentic-pipeline-playbook of the user's configuration directory
+                        (%APPDATA% on Windows, $XDG_CONFIG_HOME or .config in the home folder elsewhere).
+                        UTF-8, one term per line, `#` starts a comment line, whole words, any case,
+                        `re:<regex>` for a pattern. The file must lie outside the repository. A hit prints
+                        `private term #<line number in that file>`, never the term.
+--require-private-terms a missing terms file is an error (sessions that copy lessons in set this).
+--strict                warnings count as errors (lesson-copying sessions and CI use it).
+--list-rules            print `id<TAB>file<TAB>rule` for every rule and stop.
+--commit-msg FILE       check one commit message: subject form, and leaks in the subject and in lines that
+                        start with `Prevents:` or `Gain:` (required when the staged change touches README.md
+                        or patterns/; works as a commit-msg hook). Trailers and other body lines are never read.
+--commits RANGE         the same for each commit of a git range; a commit that touches README.md or
+                        patterns/ must also have a `Prevents:` or `Gain:` line.
+--selftest              prove every check: each must flag its bad sample and pass its good one.
+Role files (agents/<role>/): PROFILE.md opens with the fixed header (`# <role>`, then Does, Never, Tier, Tools,
+Reads first, Gets, Reports, Done when; Tier small|medium|large, Tools read|read+run|edit+run) and is capped at
+1,500 B; rules.md (`# <role> rules (XX)`), each skills/*.md and workflows/*.md at 4,096 B; all outside the
+agent-read sum. Rule ids are unique across patterns/ and agents/; no vendor or model name anywhere under agents/.
+Files checked: what git lists under the root (tracked plus untracked files that are not ignored), or every
+file when the root is not a git repository. Standard library only; Linux and Windows.
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT_DEFAULT = Path(__file__).resolve().parent.parent
+SELF_REL = "bin/playbook-lint"
+ALIAS_REL = "bin/code-review"
+SELF_BEGIN = "# playbook-lint: pattern table begin"
+SELF_END = "# playbook-lint: pattern table end"
+VENDOR_BEGIN = "# playbook-lint: vendor names begin"   # in ALIAS_REL only: the reviewer program's names
+VENDOR_END = "# playbook-lint: vendor names end"
+
+# ---- budgets: capped where reading costs; raise one only in its own commit, with a scenario run ----
+BUDGETS = {  # path: (max lines or None, max bytes or None); files every session loads, and other fixed files
+    "README.md": (66, 9000),
+    "CONTRIBUTING.md": (16, 2950),
+    "CLAUDE.md": (4, 300),
+    "templates/README.md": (16, None),
+    "templates/project/CLAUDE.md": (4, None),
+    "tests/scenarios.md": (None, 6100),
+}
+PATTERN_FILES = ("adopting-a-project autonomy-and-approval benchmarks code-quality-and-change-hygiene code-review "
+                 "concurrency-and-safety-guards delegation-and-advisers deploy-pipeline scope-and-authority "
+                 "self-tooling-and-journaling state-files testing-and-evidence token-efficiency version-control").split()
+SESSION_READ = ("README.md", "CLAUDE.md")   # loaded by every session
+SESSION_CAP = 9300        # those together: each byte here costs in every session
+PATTERN_CAP = 4096        # each patterns/*.md: read only when its route matches
+BRIEF_CAP = 4096          # agents/README.md and agents/PIPELINE.md: read by the session that starts roles
+PROFILE_CAP = 1500        # each agents/<role>/PROFILE.md: read by its role only, outside the agent-read sum
+ROLE_FILE_CAP = 4096      # each agents/<role>/rules.md, skills/*.md, workflows/*.md: read by its role only
+ROLE_TOP = ("README.md", "PIPELINE.md")   # the only files directly under agents/
+ROLE_HEADER = ("Does", "Never", "Tier", "Tools", "Reads first", "Gets", "Reports", "Done when")
+ROLE_SETS = {"Tier": ("small", "medium", "large"), "Tools": ("read", "read+run", "edit+run")}
+TEMPLATES_CAP = 4900      # templates/README.md + templates/project/** together (copied into every project)
+AGENT_READ_CAP = 65536    # loose backstop: README + patterns + CONTRIBUTING + CLAUDE.md + templates + agents
+MAX_CORE_RULES = 20
+MAX_WORDS = 9
+MAX_HARD = 4
+MAX_RULE_WORDS = 45
+MAX_WHY_WORDS = 12
+MAX_CONT_WORDS = 30
+DUP_WARN, DUP_ERROR = 0.60, 0.75
+
+LINT_CODES = ("FMT ID LEN NEG HARD EXMODAL BUDGET ROUTE LINK TERM PATH EMAIL IP MAC DATE SRC TICKET VENDOR "
+              "PRIVATE QUOTE STORY TPL BIN DUP SELF ROLE").split()
+BUILTIN_CAPS = set(("CI OS UI CLI PID CPU RAM URL API JSON CSV UTF LF HARD WHEN READ "
+                    "OK FAIL ERROR BUSY PASS FINDINGS TODO BLOCKED SKIP REVIEW "
+                    "POSIX GPU HTTP HTTPS SSH VM ID IDE PR SQL HTML CSS XML YAML TOML PDF PNG SVG CRLF NUL "
+                    "ASCII SHA GUI TCP DNS TLS EOF").split()) | set(LINT_CODES)
+COINED = ("selftest", "brain", "sim", "bench", "stamp", "canary", "repro", "goldens")
+STOP = set(("a an and any are as at be been before by can do does each every for from has have if in into is it "
+            "its no not of on one only or so that the their them then there these this those to was were what "
+            "when where which while who with without you your yours than all also other others").split())
+
+# playbook-lint: pattern table begin
+# Everything between these two marker lines is skipped by every check except PRIVATE, so the patterns and
+# the selftest samples below do not flag themselves. Leak samples are still built from fragments.
+RULE_RE = re.compile(r"^- ([A-Z]{2})(\d{1,2})( HARD)? WHEN (.+?) -> (.+)\. Why: (.+)\.$")
+CONT_RE = re.compile(r"^  (Not when|Check|Ex): (.+)\.$")
+HEAD_RE = re.compile(r"^# ([a-z0-9-]+) \(([A-Z]{2})\)$")
+ROLE_RULES_HEAD_RE = re.compile(r"^# ([a-z0-9-]+) rules \(([A-Z]{2})\)$")
+ROLE_PATH_RE = re.compile(r"^agents/([a-z0-9-]+)/(PROFILE\.md|rules\.md|(?:skills|workflows)/[a-z0-9-]+\.md)$")
+ROUTE_RE = re.compile(r"^- (.+) -> patterns/([A-Za-z0-9_.-]+)\.md \(([A-Z]{2})\)$")
+ID_CITE_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Z]{2})(\d{1,2})(?![A-Za-z0-9_])")
+NEG_RE = re.compile(r"\b(never|do not|don't)\b", re.I)
+MODAL_RE = re.compile(r"\b(must|never|only|always)\b", re.I)
+BACKTICK_RE = re.compile(r"`[^`]*`")
+PLACEHOLDER_RE = re.compile(r"\{\{([^{}]*)\}\}")
+CAPS_RE = re.compile(r"(?<![\w./$%-])([A-Z]{2,8})(?![\w/-]|\.\w)")
+PATHISH_RE = re.compile(r"\S*/\S*|\S+\.[A-Za-z]{1,5}\b")
+LINK_RE = re.compile(r"(?<![\w./<>{}-])((?:agents|bin|patterns|templates|tests)/[\w.*/-]*)")
+QUOTE_SPAN_RE = re.compile(r"[\"“]([^\"“”]+)[\"”]")
+QUOTE_VERB_RE = re.compile(r"\b(user|owner)('s)?\s+(said|wrote|told|stated|replied|complained|insisted|"
+                           r"remarked|exclaimed|quipped)\b", re.I)
+STORY_RE = re.compile(r"\b(last time|turned out|we found|we saw|we learned|it happened)\b", re.I)
+SUBJECT_RE = re.compile(r"^(feat|fix|docs|refactor|test|chore|ci)(\([a-z0-9./-]+\))?!?: \S.{4,70}$")
+
+_MON = ("January|February|March|April|May|June|July|August|September|October|November|December|"
+        "Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec")
+_MD = r"(0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\d|3[01])"
+LEAK_PATTERNS = [  # (code, error?, regex, what to do)
+    ("PATH", True, re.compile(r"(?<![\w.-])/(?:var/)?home/\w|(?<![\w.-])/Users/\w|(?<![\w.-])/root/\w|"
+                              r"(?<![\w.-])/run/media/\w|\b[A-Za-z]:[\\/]+(?:Users|Documents and Settings)\b|"
+                              r"(?<![\w])~[\\/]|(?<![\w])~[a-z][\w-]*/"),
+     "home or user folder path: write `<path>`, a role, or a path relative to the project"),
+    ("EMAIL", True, re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"),
+     "e-mail address: remove it or name a role"),
+    ("IP", True, re.compile(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\w]|\.\d)"),
+     "IP address: write `<address>` or a role"),
+    ("MAC", True, re.compile(r"(?<![\w:-])[0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\1){4}[0-9A-Fa-f]{2}(?![\w:-])"),
+     "hardware address: remove it"),
+    ("DATE", True, re.compile(r"\b(?:19|20)\d\d[-/](?:0[1-9]|1[0-2])(?:[-/](?:0[1-9]|[12]\d|3[01]))?(?![\d-])|"
+                              r"\b(?:" + _MON + r")\.? \d{1,2}(?:st|nd|rd|th)?(?!\d)|"
+                              r"\b\d{1,2}(?:st|nd|rd|th)? (?:of )?(?:" + _MON + r")\b|"
+                              r"\b(?:" + _MON + r")\.? (?:19|20)\d\d\b|"
+                              r"\b(?:since|on|as of)\s+" + _MD + r"(?![\w/-]|\.\d)|"
+                              r"^\s*(?:[-*]\s+)?" + _MD + r"\s*:|"
+                              r"\(\s*" + _MD + r"\s*\)"),
+     "date of an event: remove it (only `{{TODAY}}`, `YYYY-MM-DD` and `<date>` may stand for a date)"),
+    ("DATE", False, re.compile(r"(?<![\w./-])(?:(?:0?[1-9]|1[0-2])-(?:[12]\d|3[01]|0[1-9])|"
+                               r"(?:0[1-9]|1[0-2])-(?:0?[1-9])|"
+                               r"(?:0[1-9]|1[0-2])/(?:0[1-9]|[12]\d|3[01]))(?![\w/-]|\.\d)"),
+     "looks like a month-day date: remove it, or write a range as `3 to 10`"),
+    ("SRC", True, re.compile(r"(?<![\w-])(?:Src|SRC|src|Source|Sources|Proven|Provenance|Origin)\s?:(?!:)"),
+     "provenance tag: delete it; where a lesson came from is never recorded here"),
+    ("TICKET", True, re.compile(r"(?<![\w-])(?!(?:UTF|SHA)-)[A-Z]{2,}-\d+(?![\w-]|\.\d)|(?<![&\w#])#\d{2,}\b|"
+                                r"(?<![\w-])(?=[0-9a-fA-F]*\d)(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]{7,40}(?![\w-])"),
+     "ticket, finding or commit id: describe the failure generically instead"),
+]
+_V = ["cla" + "ude", "anth" + "ropic", "open" + "ai", "chat" + "gpt", "gp" + r"t-?\d[\w.]*", "gem" + "ini",
+      "son" + "net", "op" + "us", "hai" + "ku", "co" + "pilot", "mis" + "tral", "lla" + "ma", "deep" + "seek",
+      "qw" + "en", "co" + "dex", "wind" + "surf", "cli" + "ne", "ba" + "rd"]
+VENDOR_RE = re.compile(r"(?<![\w])(?:" + "|".join(_V) + r")(?![\w])", re.I)
+VENDOR_FILE_RE = re.compile(r"[\w-]*\.[A-Za-z]{1,5}\b|[/\\]")  # a file or folder name: CLAUDE.md, .x/
+
+# Every check gets a bad sample that must raise its code and a good sample that must leave the tree clean.
+BASE_TREE = {
+    "README.md": (
+        "# agentic-pipeline-playbook\n"
+        "Default rules for a coding agent. Read this file at every session start.\n"
+        "\n"
+        "## Precedence\n"
+        "The user's current instruction wins over this playbook.\n"
+        "\n"
+        "## Words\n"
+        "- agent/: the project's state files.\n"
+        "- self-test: the project's fast test command.\n"
+        "\n"
+        "## Routes: WHEN you are about to …, READ …\n"
+        "- design what a tool prints, or add a cache -> patterns/token-efficiency.md (TK)\n"
+        "- rename or move a file -> patterns/state-files.md (BF)\n"
+        "- add or change anything in this playbook -> CONTRIBUTING.md\n"
+        "\n"
+        "## Core rules (CO): every task\n"
+        "- CO1 WHEN a session starts -> read agent/STATUS.md and run `git status`. Why: a new session knows "
+        "only these files.\n"
+        "- CO2 HARD WHEN an action destroys data without a verified backup -> ask the user first and continue "
+        "other work. Why: it cannot be undone.\n"
+        "- CO3 WHEN a test fails -> fix the cause instead of silencing the error. Why: a forced pass ships the "
+        "bug.\n"
+        "  Not when: the failing test was removed on purpose.\n"
+        "\n"
+        "## Before you finish\n"
+        "1. The self-test passed (CO3) and CI is green.\n"),
+    "patterns/token-efficiency.md": (
+        "# token-efficiency (TK)\n"
+        "- TK1 WHEN you design what a tool prints -> print one verdict line and write details to a file. "
+        "Why: long output fills the context.\n"
+        "  Ex: `ok: 12 checks`.\n"
+        "- TK2 WHEN a result is slow to compute and reused -> cache it under a key naming every input. "
+        "Why: stale caches give wrong answers.\n"),
+    "patterns/state-files.md": (
+        "# state-files (BF)\n"
+        "- BF1 WHEN you rename or move a file -> fix every reference that `git grep` finds. "
+        "Why: stale references mislead the next reader.\n"),
+    "CONTRIBUTING.md": (
+        "# Contributing to this playbook\n"
+        "Use when: you change a rule; see TK1 and patterns/token-efficiency.md.\n"
+        "Retired ids (never reuse): TK9.\n"),
+    "CLAUDE.md": "# CLAUDE.md\nThis repository is the playbook.\n",
+    "templates/README.md": "# templates — the project stamp\nChange the stamp under project/; "
+                           "placeholders {{PLAYBOOK}} and {{TODAY}}.\n",
+    "templates/project/CLAUDE.md": "# CLAUDE.md\nPlaybook (defaults): {{PLAYBOOK}} — read its README.md.\n"
+                                   "Playbook state: agent/ is this project's memory.\n",
+    "templates/project/agent/README.md": "# agent/ (layout: {{PLAYBOOK}}/patterns/state-files.md)\n",
+    "templates/project/agent/STATUS.md": "# STATUS — read at session start\nState ({{TODAY}}): <what works now>\n",
+    "tests/scenarios.md": "| S01 | cold start | CO1, TK2 |\n",
+    "bin/tool": "#!/bin/sh\necho ok\n",
+    "agents/README.md": "# roles\n- qa: black-box tester -> qa/PROFILE.md\n",
+    "agents/qa/PROFILE.md": ("# qa\nDoes: tests the built product as a user.\nNever: reads source.\nTier: medium\n"
+                             "Tools: read+run\nReads first: this file.\nGets: the journey.\nReports: a verdict line.\n"
+                             "Done when: every step ran.\n"),
+}
+_H = "/ho" + "me/"
+_AT = "@"
+
+
+def _samples():
+    """(name, code or None for good, path, text to append, whole-file replacement?)."""
+    pat = "patterns/token-efficiency.md"
+    long_rule = "- TK3 WHEN you " + " ".join(["write"] * 44) + " -> stop. Why: too long.\n"
+    many_core = "".join(f"- CO{i} WHEN signal {w} appears -> handle {w} promptly. Why: {w} waits.\n"
+                        for i, w in zip(range(4, 22), ["amber", "basil", "cedar", "delta", "ember", "fjord",
+                                                       "glade", "heron", "iris", "jade", "kelp", "lumen", "maple",
+                                                       "nectar", "onyx", "prism", "quartz", "rivet"]))
+    vendor = "We use " + "son" + "net here.\n"
+    prof = "agents/qa/PROFILE.md"
+    return [
+        ("FMT prose line in a pattern file", "FMT", pat, "Some prose here.\n", False),
+        ("FMT broken heading", "FMT", pat, "# tokens (TK)\n" + BASE_TREE[pat].split("\n", 1)[1], True),
+        ("FMT two Ex lines", "FMT", pat, "  Ex: `one`.\n  Ex: `two`.\n", False),
+        ("FMT continuation without a rule", "FMT", "README.md",
+         BASE_TREE["README.md"].replace("## Core rules (CO): every task\n",
+                                        "## Core rules (CO): every task\n  Check: nothing.\n"), True),
+        ("FMT good: Check line", None, pat, "  Check: `wc -c` stays small.\n", False),
+        ("ID wrong prefix", "ID", pat, "- CO9 WHEN a cache grows -> trim it. Why: disks fill.\n", False),
+        ("ID duplicate", "ID", pat, "- TK1 WHEN a log grows -> rotate it. Why: disks fill.\n", False),
+        ("ID retired", "ID", pat, "- TK9 WHEN a log grows -> rotate it. Why: disks fill.\n", False),
+        ("ID cited but missing", "ID", "tests/scenarios.md", "| S02 | x | TK7 |\n", False),
+        ("ID good: new id", None, pat, "- TK3 WHEN a log grows -> rotate it. Why: disks fill.\n", False),
+        ("LEN rule too long", "LEN", pat, long_rule, False),
+        ("LEN reason too long", "LEN", pat, "- TK3 WHEN a log grows -> rotate it. Why: one two three four five "
+         "six seven eight nine ten eleven twelve thirteen.\n", False),
+        ("LEN continuation too long", "LEN", pat, "  Check: " + " ".join(["word"] * 31) + ".\n", False),
+        ("NEG without instead", "NEG", pat, "- TK3 WHEN a log grows -> never delete it. Why: evidence.\n", False),
+        ("NEG good: with instead", None, pat, "- TK3 WHEN a log grows -> never delete it; rotate it instead. "
+         "Why: evidence.\n", False),
+        ("NEG good: HARD rules are exempt", None, "README.md", BASE_TREE["README.md"].replace(
+            "  Not when: the failing test was removed on purpose.\n",
+            "- CO4 HARD WHEN a key could reach a log -> never write it. Why: it cannot be recalled.\n"), True),
+        ("HARD outside README", "HARD", pat, "- TK3 HARD WHEN a log grows -> rotate it. Why: disks fill.\n", False),
+        ("HARD more than four", "HARD", "README.md", BASE_TREE["README.md"].replace(
+            "  Not when: the failing test was removed on purpose.\n",
+            "".join(f"- CO{i} HARD WHEN event {w} happens -> ask about {w} first. Why: {w} is final.\n"
+                    for i, w in zip(range(4, 8), ["north", "south", "east", "west"]))), True),
+        ("EXMODAL duty word in Ex", "EXMODAL", pat, "- TK3 WHEN a log grows -> rotate it. Why: disks fill.\n"
+         "  Ex: you must keep 3 files.\n", False),
+        ("BUDGET lines", "BUDGET", "CLAUDE.md", "Line.\n" * 3, False),
+        ("BUDGET bytes every session loads", "BUDGET", "README.md", "  Not when: " + "wide " * 1900 + "end.\n",
+         False),
+        ("BUDGET pattern file over its cap", "BUDGET", pat, "".join(
+            f"- TK{i} WHEN item {w} changes -> keep {w} as {' '.join([w] * 28)}. Why: {w} counts.\n"
+            for i, w in zip(range(3, 23), ["oak", "elm", "ash", "yew", "fir", "bay", "box", "fig", "gum", "lime",
+                                           "palm", "pine", "teak", "aspen", "alder", "birch", "cedar", "hazel",
+                                           "larch", "maple"])), False),
+        ("BUDGET good: a long pattern file under its cap", None, pat,
+         "- TK3 WHEN a log grows -> rotate it. Why: disks fill.\n"
+         "- TK4 WHEN a helper waits on a network call -> set a timeout. Why: hung calls stall work.\n"
+         "- TK5 WHEN you report a number -> name its unit. Why: bare numbers get misread.\n", False),
+        ("BUDGET index over its cap", "BUDGET", "agents/PIPELINE.md", "# stages\n" + "Judge the screen.\n" * 260, True),
+        ("BUDGET good: an index under its cap", None, "agents/PIPELINE.md", "# stages\nJudge the screen.\n", True),
+        ("BUDGET profile over its cap", "BUDGET", prof, "Judge the screen.\n" * 90, False),
+        ("BUDGET workflow over its cap", "BUDGET", "agents/qa/workflows/pass.md", "1. Judge the screen.\n" * 210,
+         True),
+        ("BUDGET good: a workflow over the profile cap, under its own", None, "agents/qa/workflows/pass.md",
+         "1. Judge the screen.\n" * 150, True),
+        ("ROLE stray file directly under agents/", "ROLE", "agents/helper.md", "# helper\n", True),
+        ("ROLE stray file in a role folder", "ROLE", "agents/qa/notes.txt", "notes\n", True),
+        ("ROLE folder without a profile", "ROLE", "agents/ops/skills/deploy.md", "# deploy\n", True),
+        ("ROLE role missing from the index", "ROLE", "agents/README.md", "# roles\n", True),
+        ("ROLE header line missing", "ROLE", prof, BASE_TREE[prof].replace("Gets: the journey.\n", ""), True),
+        ("ROLE header out of order", "ROLE", prof, BASE_TREE[prof].replace(
+            "Tier: medium\nTools: read+run\n", "Tools: read+run\nTier: medium\n"), True),
+        ("ROLE wrong title", "ROLE", prof, BASE_TREE[prof].replace("# qa\n", "# tester\n"), True),
+        ("ROLE tier outside the set", "ROLE", prof, BASE_TREE[prof].replace("Tier: medium", "Tier: huge"), True),
+        ("ROLE tools outside the set", "ROLE", prof, BASE_TREE[prof].replace("Tools: read+run", "Tools: all"),
+         True),
+        ("ROLE good: a note after the tier", None, prof, BASE_TREE[prof].replace(
+            "Tier: medium", "Tier: medium (the host maps it)"), True),
+        ("ID role rule reuses a pattern id", "ID", "agents/qa/rules.md",
+         "# qa rules (QA)\n- TK1 WHEN a step fails -> report it. Why: hidden failures ship.\n", True),
+        ("ID role prefix used by a pattern file", "ID", "agents/qa/rules.md",
+         "# qa rules (TK)\n- TK3 WHEN a step fails -> report it. Why: hidden failures ship.\n", True),
+        ("FMT role rules heading", "FMT", "agents/qa/rules.md",
+         "# qa (QA)\n- QA1 WHEN a step fails -> report it. Why: hidden failures ship.\n", True),
+        ("ID cited in a role file but missing", "ID", "agents/qa/workflows/pass.md", "1. Follow TK7.\n", True),
+        ("ID good: role rules with their own prefix", None, "agents/qa/rules.md",
+         "# qa rules (QA)\n- QA1 WHEN a step fails -> report it. Why: hidden failures ship.\n", True),
+        ("VENDOR file name under agents/", "VENDOR", "agents/qa/skills/notes.md",
+         "Read " + "CLA" + "UDE.md first.\n", True),
+        ("VENDOR good: file name outside agents/", None, "CLAUDE.md", "Read " + "CLA" + "UDE.md first.\n", False),
+        ("BUDGET unknown pattern file", "BUDGET", "patterns/extra-things.md", "# extra-things (XT)\n", True),
+        ("ROUTE pattern file without route", "ROUTE", "patterns/benchmarks.md", "# benchmarks (BM)\n", True),
+        ("ROUTE too many core rules", "ROUTE", "README.md", BASE_TREE["README.md"].replace(
+            "  Not when: the failing test was removed on purpose.\n", many_core), True),
+        ("ROUTE too many words", "ROUTE", "README.md", BASE_TREE["README.md"].replace(
+            "- self-test: the project's fast test command.\n",
+            "".join(f"- w{i}: word {i}.\n" for i in range(9))), True),
+        ("LINK missing path", "LINK", "CLAUDE.md", "Run bin/no-such-tool first.\n", False),
+        ("LINK good: existing path", None, "CLAUDE.md", "Run `<playbook>/bin/tool` and read tests/scenarios.md.\n",
+         False),
+        ("TERM unknown capitals", "TERM", "CLAUDE.md", "Then ZQX the result.\n", False),
+        ("TERM coined word", "TERM", "CLAUDE.md", "Write it to the brain.\n", False),
+        ("TERM good: known words", None, "CLAUDE.md", "CI checks STATUS.md, `ZQX` and (TK) per the state-files "
+         "layout in patterns/token-efficiency.md.\n", False),
+        ("QUOTE speech verb", "QUOTE", pat, "- TK3 WHEN the owner said so -> rotate the log. Why: disks fill.\n",
+         False),
+        ("QUOTE long quotation", "QUOTE", pat, "- TK3 WHEN a log grows -> rotate it. Why: disks fill.\n"
+         "  Check: \"keep the newest three files and delete all of the rest\".\n", False),
+        ("STORY", "STORY", pat, "- TK3 WHEN a log grows -> rotate it. Why: it turned out to fill disks.\n", False),
+        ("TPL unknown placeholder", "TPL", "templates/project/agent/STATUS.md", "Owner: {{OWNER}}\n", False),
+        ("TPL block line", "TPL", "templates/project/CLAUDE.md", "Other line.\n", False),
+        ("TPL layout line", "TPL", "templates/project/agent/README.md", "# agent/ state\n", True),
+        ("BIN compiled file", "BIN", "bin/__pycache__/tool.cpython.pyc", "x", True),
+        ("BIN NUL bytes", "BIN", "bin/blob", "a\0b", True),
+        ("DUP near copy", "DUP", pat, "- TK3 WHEN you design what a tool prints -> print one verdict line and "
+         "write details to a log. Why: long output fills the context.\n", False),
+        ("DUP warning for a close rule", "DUP", pat, "- TK3 WHEN you design what a tool prints -> print one "
+         "summary line and write details to a log. Why: long output fills the context.\n", False),
+        ("SELF good: own pattern table is skipped", None, SELF_REL,
+         SELF_BEGIN + "\nX = '" + _H + "someone'\n" + SELF_END + "\n", True),
+        ("SELF bad: outside the table", "PATH", SELF_REL,
+         SELF_BEGIN + "\n" + SELF_END + "\nX = '" + _H + "someone'\n", True),
+        ("VENDOR good: marked block of the review tool", None, ALIAS_REL,
+         VENDOR_BEGIN + "\nM = '" + "son" + "net'\n" + VENDOR_END + "\n", True),
+        ("VENDOR bad: outside the marked block", "VENDOR", ALIAS_REL,
+         VENDOR_BEGIN + "\n" + VENDOR_END + "\nM = '" + "son" + "net'\n", True),
+    ]
+
+
+# One leak corpus: each bad line must raise its code, no clean line may raise a leak code. Invented values only.
+LEAK_CORPUS = [
+    ("PATH", "Logs live in " + _H + "someone/logs/app.log."), ("PATH", "Logs: /Us" + "ers/someone/Library/Logs."),
+    ("PATH", "Open C:" + "\\Users\\someone\\AppData first."), ("PATH", "cat ~" + "/notes.txt"),
+    ("PATH", "The disk is /run/" + "media/someone/usb."), ("PATH", "Its config is in /var" + _H + "someone/.config."),
+    ("EMAIL", "Mail someone" + _AT + "example.org."), ("EMAIL", "Write to first.last" + _AT + "mail.example.com."),
+    ("IP", "The server is 192.0." + "2.20."), ("IP", "Connect to 10.0." + "0.7:8080."),
+    ("MAC", "Card 00:1a:" + "2b:3c:4d:5e."), ("MAC", "Adapter 00-1A-2B-" + "3C-4D-5E."),
+    ("DATE", "Changed on 20" + "01-02-03."), ("DATE", "Valid from 20" + "01-02."), ("DATE", "Seen " + "Mar" + "ch 4."),
+    ("DATE", "Seen 4 " + "Mar" + "ch."), ("DATE", "Broken since " + "3/4."), ("DATE", "3-" + "4: build broke."),
+    ("DATE", "A lesson (2-" + "3) about waits."), ("DATE", "Works as of 3/" + "4."),
+    ("DATE", "Decided in Mar" + "ch 2001."), ("DATE", "Lessons 4-" + "17 apply."),
+    ("SRC", "Sr" + "c: project notes."), ("SRC", "Sour" + "ce: the review run."), ("SRC", "Prov" + "en: in a run."),
+    ("TICKET", "Fixes XY" + "-9."), ("TICKET", "Closes ZZ" + "-99."), ("TICKET", "See finding #" + "34."),
+    ("TICKET", "Since commit 9f8e" + "7d6 it works."), ("TICKET", "Reverted in abc1" + "234."),
+    ("VENDOR", "We use " + "son" + "net here."), ("VENDOR", "Use op" + "us for depth."),
+    ("VENDOR", "A gp" + "t-4o run."), ("VENDOR", "Gem" + "ini pro said so."),
+    ("VENDOR", "The anth" + "ropic account."), ("VENDOR", "Run cla" + "ude in the terminal."),
+    (None, "Use $HOME, /usr/bin and the project folder."), (None, "Mail the owner."),
+    (None, "Use 127.0.0.1, 0.0.0.0 or version 1.2.3."), (None, "Read the source code of the parser."),
+    (None, "Dates: {{TODAY}}, YYYY-MM-DD, <date>; p = 1/10 and 1-2 lines; keep 3 to 10 files."),
+    (None, "Files are UTF-8; hashes use SHA-256."),
+    (None, "Read AGENTS.md, " + "GEM" + "INI.md or ." + "cla" + "ude/ first."),
+    (None, "Ask the user before publishing; a helper may use a cheaper model."),
+]
+
+
+# playbook-lint: pattern table end
+
+LEAK_CODES = ("PATH", "EMAIL", "IP", "MAC", "DATE", "SRC", "TICKET", "VENDOR", "PRIVATE")
+
+
+class LintError(Exception):
+    """Configuration or usage problem: verdict ERROR, exit 2."""
+
+
+class Finding:
+    def __init__(self, rel, line, code, msg, warn=False):
+        self.rel, self.line, self.code, self.msg, self.warn = rel, line, code, msg, warn
+
+    def where(self):
+        return f"{self.rel}:{self.line}"
+
+
+class Rule:
+    def __init__(self, rel, line, m, text):
+        self.rel, self.line, self.text = rel, line, text
+        self.prefix, self.num, self.hard = m.group(1), int(m.group(2)), bool(m.group(3))
+        self.when, self.action, self.why = m.group(4), m.group(5), m.group(6)
+        self.rid = f"{self.prefix}{self.num}"
+        self.conts = []  # (line, kind, text)
+
+
+# ---------------------------------------------------------------- private terms
+def config_dir():
+    if os.name == "nt":
+        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "agentic-pipeline-playbook"
+
+
+def find_terms_file(explicit):
+    """(path or None, explicit?) — the first configured location."""
+    if explicit:
+        return Path(explicit), True
+    env = os.environ.get("PLAYBOOK_PRIVATE_TERMS")
+    if env:
+        return Path(env), False
+    return config_dir() / "private-terms.txt", False
+
+
+def inside(path, root):
+    try:
+        Path(os.path.realpath(path)).relative_to(Path(os.path.realpath(root)))
+        return True
+    except ValueError:
+        return False
+
+
+def load_terms(path, root):
+    """List of (line number, compiled regex). Raises LintError on a file inside the repository."""
+    if inside(path, root):
+        raise LintError("the private-terms file lies inside the repository; move it outside it "
+                        "(a private list in the repository is itself a leak)")
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        raise LintError(f"cannot read the private-terms file: {type(e).__name__}")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise LintError("the private-terms file is not UTF-8 text")
+    terms = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("re:"):
+            try:
+                rx = re.compile(s[3:], re.I)
+            except re.error:
+                raise LintError(f"private-terms line {n}: invalid regex")
+        else:
+            rx = re.compile(r"(?<!\w)" + re.escape(s) + r"(?!\w)", re.I)
+        terms.append((n, rx))
+    return terms
+
+
+# ---------------------------------------------------------------- helpers
+def words(s):
+    return BACKTICK_RE.sub("X", s).split()
+
+
+def count_words(s):
+    return len([w for w in words(s) if w not in ("->", "-", "—", "–")])
+
+
+def content_words(s):
+    s = BACKTICK_RE.sub(" ", s).lower()
+    return {w for w in re.findall(r"[a-z][a-z'-]+", s) if w not in STOP and len(w) > 2}
+
+
+def list_files(root):
+    """Relative posix paths: git's tracked + untracked-not-ignored files, or a full walk."""
+    try:
+        r = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"], capture_output=True)
+        if r.returncode == 0:
+            r = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others",
+                                "--exclude-standard"], capture_output=True)
+            if r.returncode == 0:
+                out = sorted({p for p in r.stdout.decode("utf-8", "replace").split("\0") if p})
+                return [p for p in out if (root / p).is_file()], "git"
+    except OSError:
+        pass
+    out = []
+    for d, dirs, files in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if x != ".git")
+        for f in files:
+            out.append((Path(d) / f).relative_to(root).as_posix())
+    return sorted(out), "walk"
+
+
+def is_agent_read(rel):
+    return (rel in ("README.md", "CONTRIBUTING.md", "CLAUDE.md") or
+            (rel.startswith("patterns/") and rel.endswith(".md")) or rel.startswith("templates/"))
+
+
+def is_brief(rel):
+    """agents/README.md and agents/PIPELINE.md: in the agent-read sum."""
+    return rel.startswith("agents/") and rel.count("/") == 1 and rel.endswith(".md")
+
+
+def is_role_file(rel):
+    """A file under agents/<role>/: capped per file, outside the agent-read sum."""
+    return rel.startswith("agents/") and rel.count("/") >= 2
+
+
+def sections(lines):
+    """{heading text: [(line number, text), ...]} for `## ` headings of a markdown file."""
+    out, cur = {}, None
+    for n, ln in enumerate(lines, 1):
+        if ln.startswith("## "):
+            cur = ln[3:].strip()
+            out[cur] = []
+        elif cur is not None:
+            out[cur].append((n, ln))
+    return out
+
+
+def find_section(secs, start):
+    for k, v in secs.items():
+        if k.startswith(start):
+            return k, v
+    return None, None
+
+
+class Lint:
+    def __init__(self, root, terms=None, strict=False):
+        self.root = Path(root)
+        self.terms = terms
+        self.strict = strict
+        self.findings = []
+        self.rules = []
+        self.texts = {}
+
+    def add(self, rel, line, code, msg, warn=False):
+        self.findings.append(Finding(rel, line, code, msg, warn))
+
+    # -------------------------------------------------- reading
+    def read(self, files):
+        for rel in files:
+            parts = rel.split("/")
+            if "__pycache__" in parts or rel.endswith((".pyc", ".pyo")):
+                self.add(rel, 1, "BIN", "compiled file in the repository: delete it and list it in .gitignore")
+                continue
+            try:
+                data = (self.root / rel).read_bytes()
+            except OSError as e:
+                self.add(rel, 1, "BIN", f"cannot read the file ({type(e).__name__})")
+                continue
+            if b"\0" in data:
+                self.add(rel, 1, "BIN", "file holds NUL bytes: only text files belong here")
+                continue
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                self.add(rel, 1, "BIN", "file is not UTF-8 text: save it as UTF-8")
+                continue
+            self.texts[rel] = text.lstrip("﻿").replace("\r\n", "\n")
+
+    def lines(self, rel):
+        t = self.texts.get(rel)
+        return t.split("\n")[:-1] if t is not None and t.endswith("\n") else (t.split("\n") if t else [])
+
+    # -------------------------------------------------- rule files
+    def parse_rules(self, rel, numbered, is_pattern):
+        cur = None
+        for n, ln in numbered:
+            m = RULE_RE.match(ln)
+            if m:
+                cur = Rule(rel, n, m, ln)
+                self.rules.append(cur)
+                if ln.count(" -> ") != 1:
+                    self.add(rel, n, "FMT", "a rule has exactly one ` -> `: split it into two rules or reword")
+                continue
+            c = CONT_RE.match(ln)
+            if c:
+                if cur is None:
+                    self.add(rel, n, "FMT", "continuation line without a rule line above it")
+                    continue
+                kinds = [k for _, k, _ in cur.conts]
+                if c.group(1) in kinds:
+                    self.add(rel, n, "FMT", f"second `{c.group(1)}:` line under {cur.rid}: keep one")
+                elif len(kinds) >= 2:
+                    self.add(rel, n, "FMT", f"{cur.rid} has more than two lines under it: keep at most two")
+                cur.conts.append((n, c.group(1), c.group(2)))
+                continue
+            if not is_pattern and not ln.strip():
+                cur = None
+                continue
+            if ln.startswith("- ") and " WHEN " in ln:
+                hint = "expected `- XX9 WHEN <situation> -> <one action>. Why: <mechanism>.`"
+            elif ln.startswith("  "):
+                hint = "a line under a rule starts with `  Not when: `, `  Check: ` or `  Ex: ` and ends with `.`"
+            else:
+                hint = "only rule lines and their continuation lines belong here"
+            self.add(rel, n, "FMT", f"not a rule line: {hint}")
+
+    def check_rule_files(self):
+        readme = self.lines("README.md")
+        self.prefix_of = {}
+        if not readme:
+            self.add("README.md", 1, "ROUTE", "README.md is missing or empty")
+        secs = sections(readme)
+        _, core = find_section(secs, "Core rules")
+        if readme and core is None:
+            self.add("README.md", 1, "ROUTE", "README.md needs a `## Core rules (CO): every task` section")
+        self.parse_rules("README.md", core or [], False)
+        for r in self.rules:
+            self.prefix_of[r.rid] = "CO"
+        for rel in sorted(p for p in self.texts if p.startswith("patterns/") and p.endswith(".md")):
+            lines = self.lines(rel)
+            stem = rel[len("patterns/"):-3]
+            m = HEAD_RE.match(lines[0]) if lines else None
+            if not m or m.group(1) != stem:
+                self.add(rel, 1, "FMT", f"line 1 must be `# {stem} (XX)` with the file's two-letter prefix")
+                prefix = None
+            else:
+                prefix = m.group(2)
+            self.prefix_of[rel] = prefix
+            self.parse_rules(rel, list(enumerate(lines, 1))[1:], True)
+        for rel in sorted(p for p in self.texts if ROLE_PATH_RE.match(p) and p.endswith("/rules.md")):
+            lines = self.lines(rel)
+            role = rel.split("/")[1]
+            m = ROLE_RULES_HEAD_RE.match(lines[0]) if lines else None
+            if not m or m.group(1) != role:
+                self.add(rel, 1, "FMT", f"line 1 must be `# {role} rules (XX)` with the role's two-letter prefix")
+                prefix = None
+            else:
+                prefix = m.group(2)
+            self.prefix_of[rel] = prefix
+            self.parse_rules(rel, list(enumerate(lines, 1))[1:], True)
+        file_prefix = {"README.md": "CO", **{k: v for k, v in self.prefix_of.items()
+                                              if k.startswith(("patterns/", "agents/"))}}
+        seen = {}
+        hard = []
+        for r in self.rules:
+            want = file_prefix.get(r.rel)
+            if want and r.prefix != want:
+                self.add(r.rel, r.line, "ID", f"{r.rid}: ids in this file start with {want}")
+            if r.rid in seen:
+                self.add(r.rel, r.line, "ID", f"{r.rid} already used at {seen[r.rid]}: take the highest id + 1")
+            else:
+                seen[r.rid] = f"{r.rel}:{r.line}"
+            if r.rid in self.retired:
+                self.add(r.rel, r.line, "ID", f"{r.rid} is retired (CONTRIBUTING.md): take the highest id + 1")
+            body = r.text.split(" WHEN ", 1)[1]
+            if count_words(body) > MAX_RULE_WORDS:
+                self.add(r.rel, r.line, "LEN", f"{r.rid} has {count_words(body)} words, limit {MAX_RULE_WORDS}: "
+                         "cut words or move a detail to a `Check:` line")
+            if count_words(r.why) > MAX_WHY_WORDS:
+                self.add(r.rel, r.line, "LEN", f"{r.rid} reason has {count_words(r.why)} words, limit "
+                         f"{MAX_WHY_WORDS}: state the mechanism only")
+            for n, kind, text in r.conts:
+                if count_words(text) > MAX_CONT_WORDS:
+                    self.add(r.rel, n, "LEN", f"`{kind}:` line has {count_words(text)} words, limit {MAX_CONT_WORDS}")
+                if kind == "Ex" and MODAL_RE.search(BACKTICK_RE.sub(" ", text)):
+                    self.add(r.rel, n, "EXMODAL", "a duty word (must, never, only, always) in an `Ex:` line: "
+                             "move the duty into the rule", warn=True)
+            neg_text = r.text + " " + " ".join(t for _, k, t in r.conts if k == "Check")
+            if not r.hard and NEG_RE.search(BACKTICK_RE.sub(" ", neg_text)) and \
+                    "instead" not in neg_text.lower():
+                self.add(r.rel, r.line, "NEG", f"{r.rid} forbids something: also say what to do instead "
+                         "(the word `instead`)")
+            if r.hard:
+                hard.append(r)
+                if r.rel != "README.md":
+                    self.add(r.rel, r.line, "HARD", f"{r.rid}: HARD rules live only in README.md")
+            for n, ln in [(r.line, r.text)] + [(n, t) for n, _, t in r.conts]:
+                plain = BACKTICK_RE.sub(" ", ln)
+                if QUOTE_VERB_RE.search(plain) or any(len(q.split()) >= 8 for q in QUOTE_SPAN_RE.findall(plain)):
+                    self.add(r.rel, n, "QUOTE", "reported speech or a long quotation: state the generic duty",
+                             warn=True)
+                if STORY_RE.search(plain):
+                    self.add(r.rel, n, "STORY", "story wording: state the mechanism, not what happened",
+                             warn=True)
+        if len(hard) > MAX_HARD:
+            self.add(hard[MAX_HARD].rel, hard[MAX_HARD].line, "HARD",
+                     f"{len(hard)} HARD rules, limit {MAX_HARD}: make one an ordinary rule")
+        core = [r for r in self.rules if r.rel == "README.md"]
+        if len(core) > MAX_CORE_RULES:
+            self.add("README.md", core[MAX_CORE_RULES].line, "ROUTE",
+                     f"{len(core)} core rules, limit {MAX_CORE_RULES}: move one to a routed file")
+        self.check_dups()
+
+    def check_dups(self):
+        sets = [(r, content_words(r.when + " " + r.action)) for r in self.rules]
+        for i, (a, sa) in enumerate(sets):
+            for b, sb in sets[i + 1:]:
+                if not sa or not sb:
+                    continue
+                j = len(sa & sb) / len(sa | sb)
+                if j >= DUP_WARN:
+                    self.add(b.rel, b.line, "DUP", f"{b.rid} overlaps {a.rid} ({j:.2f}): sharpen {a.rid} instead",
+                             warn=j < DUP_ERROR)
+
+    # -------------------------------------------------- ids, routes, words
+    def load_retired(self):
+        self.retired = set()
+        self.retired_lines = set()
+        for n, ln in enumerate(self.lines("CONTRIBUTING.md"), 1):
+            if ln.startswith("Retired ids"):
+                self.retired_lines.add(n)
+                self.retired |= {a + b for a, b in ID_CITE_RE.findall(ln.split(":", 1)[-1])}
+
+    def check_cited_ids(self):
+        known = {"CO"} | {p for p in self.prefix_of.values() if p}
+        exist = {r.rid for r in self.rules}
+        targets = [p for p in self.texts if p.endswith(".md") and (is_agent_read(p) or p == "tests/scenarios.md" or
+                                                                    p.startswith("agents/"))]
+        for rel in sorted(targets):
+            for n, ln in enumerate(self.lines(rel), 1):
+                if rel == "CONTRIBUTING.md" and n in self.retired_lines:
+                    continue
+                for a, b in ID_CITE_RE.findall(BACKTICK_RE.sub(" ", ln)):
+                    rid = a + str(int(b))
+                    if a in known and rid not in exist:
+                        self.add(rel, n, "ID", f"{rid} is cited but no such rule exists: cite an existing id")
+
+    def check_routes(self):
+        readme = self.lines("README.md")
+        secs = sections(readme)
+        _, routes = find_section(secs, "Routes")
+        _, wordsec = find_section(secs, "Words")
+        self.defined = set()
+        for n, ln in wordsec or []:
+            if ln.startswith("- ") and ":" in ln:
+                self.defined.add(ln[2:].split(":", 1)[0].strip())
+        nwords = sum(1 for _, ln in wordsec or [] if ln.startswith("- "))
+        if nwords > MAX_WORDS:
+            self.add("README.md", (wordsec or [(1, "")])[0][0], "ROUTE",
+                     f"{nwords} defined words, limit {MAX_WORDS}: merge or drop one")
+        if readme and routes is None:
+            self.add("README.md", 1, "ROUTE", "README.md needs a `## Routes: …` section")
+        named = {}
+        for n, ln in routes or []:
+            m = ROUTE_RE.match(ln)
+            if m:
+                rel = f"patterns/{m.group(2)}.md"
+                named.setdefault(rel, []).append(n)
+                if rel not in self.texts:
+                    self.add("README.md", n, "ROUTE", f"route target {rel} does not exist")
+                elif self.prefix_of.get(rel) and self.prefix_of[rel] != m.group(3):
+                    self.add("README.md", n, "ROUTE", f"route shows ({m.group(3)}) but {rel} has prefix "
+                             f"({self.prefix_of[rel]})")
+            elif ln.startswith("- ") and "patterns/" in ln:
+                self.add("README.md", n, "ROUTE", "route line form: `- <situation> -> patterns/<stem>.md (XX)`")
+        pfx = {}
+        for rel in sorted(p for p in self.prefix_of if p.startswith(("patterns/", "agents/"))):
+            got = named.get(rel, [])
+            if len(got) != 1 and rel.startswith("patterns/"):
+                self.add(rel, 1, "ROUTE", f"needs exactly one README route line naming it (found {len(got)})")
+            p = self.prefix_of.get(rel)
+            if p and p in pfx:
+                self.add(rel, 1, "ID", f"prefix ({p}) is already used by {pfx[p]}")
+            elif p == "CO":
+                self.add(rel, 1, "ID", "prefix (CO) belongs to the README core rules")
+            elif p:
+                pfx[p] = rel
+
+    # -------------------------------------------------- budgets
+    def check_budgets(self):
+        total_tpl = total_read = total_session = 0
+        self.role_bytes = 0
+        for rel, text in self.texts.items():
+            size = len(text.encode("utf-8"))
+            nlines = len(self.lines(rel))
+            if rel.startswith("patterns/") and rel.endswith(".md"):
+                if rel[len("patterns/"):-3] not in PATTERN_FILES:
+                    self.add(rel, 1, "BUDGET", "unknown pattern file: merge its rules into a routed file, or add "
+                             "its name to PATTERN_FILES in bin/playbook-lint in a commit of its own")
+                if size > PATTERN_CAP:
+                    self.add(rel, nlines, "BUDGET", f"{size} B, limit {PATTERN_CAP} B per pattern file: merge or "
+                             "delete a weaker rule in this file (CONTRIBUTING.md step 6)")
+            if is_brief(rel) and size > BRIEF_CAP:
+                self.add(rel, nlines, "BUDGET", f"{size} B, limit {BRIEF_CAP} B per agents/ index file: shorten it")
+            if is_role_file(rel):
+                cap = PROFILE_CAP if rel.endswith("/PROFILE.md") else ROLE_FILE_CAP
+                if size > cap:
+                    self.add(rel, nlines, "BUDGET", f"{size} B, limit {cap} B per role file: shorten it or split a "
+                             "workflow from a skill")
+                self.role_bytes += size
+            if rel.startswith("templates/"):
+                total_tpl += size
+            if is_agent_read(rel) or is_brief(rel):
+                total_read += size
+            if rel in SESSION_READ:
+                total_session += size
+            lim = BUDGETS.get(rel)
+            if lim:
+                if lim[0] is not None and nlines > lim[0]:
+                    self.add(rel, lim[0] + 1, "BUDGET", f"{nlines} lines, limit {lim[0]}: merge or delete a "
+                             "weaker rule in this file (CONTRIBUTING.md step 6)")
+                if lim[1] is not None and size > lim[1]:
+                    self.add(rel, nlines, "BUDGET", f"{size} B, limit {lim[1]} B: merge or delete a weaker rule "
+                             "in this file (CONTRIBUTING.md step 6)")
+        for what, size, cap, rel in (("text every session loads", total_session, SESSION_CAP, "README.md"),
+                                     ("templates", total_tpl, TEMPLATES_CAP, "templates/"),
+                                     ("agent-read text (backstop)", total_read, AGENT_READ_CAP, "README.md")):
+            if size > cap:
+                self.add(rel, 1, "BUDGET", f"{what}: {size} B, limit {cap} B: shrink text elsewhere first")
+        self.agent_read = total_read
+
+    # -------------------------------------------------- roles
+    def check_roles(self):
+        roles = set()
+        for rel in sorted(p for p in self.texts if p.startswith("agents/")):
+            if rel.count("/") == 1:
+                if rel[len("agents/"):] not in ROLE_TOP:
+                    self.add(rel, 1, "ROLE", "only README.md and PIPELINE.md lie directly under agents/: move it "
+                             "into a role folder (agents/<role>/skills/ or workflows/)")
+                continue
+            m = ROLE_PATH_RE.match(rel)
+            if not m:
+                self.add(rel, 1, "ROLE", "a role folder holds PROFILE.md, rules.md, skills/*.md and workflows/*.md "
+                         "only (lower-case names)")
+                continue
+            roles.add(m.group(1))
+        index = self.texts.get("agents/README.md", "")
+        for role in sorted(roles):
+            rel = f"agents/{role}/PROFILE.md"
+            if rel not in self.texts:
+                self.add(f"agents/{role}/", 1, "ROLE", f"role folder without {rel}: add it with the fixed header")
+                continue
+            if f"{role}/PROFILE.md" not in index:
+                self.add("agents/README.md", 1, "ROLE", f"the index does not name {role}/PROFILE.md: add its line")
+            self.check_profile(rel, role)
+
+    def check_profile(self, rel, role):
+        lines = self.lines(rel)
+        if not lines or lines[0] != f"# {role}":
+            self.add(rel, 1, "ROLE", f"line 1 must be `# {role}`")
+        for i, key in enumerate(ROLE_HEADER, 2):
+            ln = lines[i - 1] if len(lines) >= i else ""
+            if not ln.startswith(key + ": ") or not ln[len(key) + 2:].strip():
+                where = next((n for n, x in enumerate(lines, 1) if x.startswith(key + ": ")), None)
+                self.add(rel, i, "ROLE", f"line {i} must be `{key}: …`" + (f" (found at line {where}: keep the "
+                         "header order Does, Never, Tier, Tools, Reads first, Gets, Reports, Done when)"
+                                                                         if where else " (missing)"))
+                continue
+            allowed = ROLE_SETS.get(key)
+            if allowed:
+                value = ln[len(key) + 2:].split(" (", 1)[0].strip()
+                if value not in allowed:
+                    self.add(rel, i, "ROLE", f"{key} `{value}` is not one of {', '.join(allowed)}")
+
+    # -------------------------------------------------- templates
+    def check_templates(self):
+        base = "templates/project/"
+        if not any(p.startswith(base) for p in self.texts):
+            self.add("templates/project/CLAUDE.md", 1, "TPL", "templates/project/ is missing")
+            return
+        for rel in sorted(p for p in self.texts if p.startswith(base)):
+            for n, ln in enumerate(self.lines(rel), 1):
+                for name in PLACEHOLDER_RE.findall(ln):
+                    if name not in ("PLAYBOOK", "TODAY"):
+                        self.add(rel, n, "TPL", "only {{PLAYBOOK}} and {{TODAY}} are placeholders")
+        cl = self.lines(base + "CLAUDE.md")
+        if not cl:
+            self.add(base + "CLAUDE.md", 1, "TPL", "templates/project/CLAUDE.md is missing or empty")
+        else:
+            if len(cl) < 2 or not cl[1].startswith("Playbook (defaults): {{PLAYBOOK}}"):
+                self.add(base + "CLAUDE.md", 2, "TPL", "line 2 must start with `Playbook (defaults): {{PLAYBOOK}}`")
+            for n, ln in enumerate(cl[2:], 3):
+                if not ln.startswith("Playbook "):
+                    self.add(base + "CLAUDE.md", n, "TPL", "every block line starts with `Playbook `")
+        ar = self.lines(base + "agent/README.md")
+        if not ar or "(layout: {{PLAYBOOK}}/patterns/state-files.md)" not in ar[0]:
+            self.add(base + "agent/README.md", 1, "TPL",
+                     "line 1 must contain `(layout: {{PLAYBOOK}}/patterns/state-files.md)`")
+
+    # -------------------------------------------------- per-line checks on all text
+    def skip_ranges(self, rel, lines):
+        """Line numbers exempt from all checks but PRIVATE (self), and from VENDOR only (aliases)."""
+        allbut, vendor = set(), set()
+        for name, begin, end, out in ((SELF_REL, SELF_BEGIN, SELF_END, allbut),
+                                      (ALIAS_REL, VENDOR_BEGIN, VENDOR_END, vendor)):
+            if rel != name:
+                continue
+            on = False
+            for n, ln in enumerate(lines, 1):
+                on = on or ln.strip() == begin
+                if on:
+                    out.add(n)
+                if ln.strip() == end:
+                    on = False
+        return allbut, vendor
+
+    def check_text(self):
+        stems = set()
+        for p in self.texts:
+            name = p.rsplit("/", 1)[-1]
+            stems.add(name.split(".", 1)[0])
+        caps_ok = BUILTIN_CAPS | {p for p in self.prefix_of.values() if p} | {"CO"} | \
+            {d for d in self.defined if d.isupper()} | {s for s in stems if s.isupper()}
+        defined_lower = {d.lower() for d in self.defined}
+        for rel in sorted(self.texts):
+            lines = self.lines(rel)
+            allbut, vendor_skip = self.skip_ranges(rel, lines)
+            heading = lines[0].lower() if lines else ""
+            for n, ln in enumerate(lines, 1):
+                if self.terms:
+                    for tn, rx in self.terms:
+                        if rx.search(ln):
+                            self.add(rel, n, "PRIVATE", f"private term #{tn}: remove it or name a role")
+                if n in allbut:
+                    continue
+                self.leaks(rel, n, ln, vendor_ok=n in vendor_skip)
+                self.links(rel, n, ln)
+                if is_agent_read(rel):
+                    self.terms_check(rel, n, ln, caps_ok, defined_lower, heading, stems)
+        for rel in self.texts:
+            if rel.startswith("agents/") and VENDOR_RE.search(rel):
+                self.add(rel, 1, "VENDOR", "vendor or model name in a role file's path: rename it")
+        if self.terms:
+            for rel in self.texts:
+                for tn, rx in self.terms:
+                    if rx.search(rel):
+                        self.add(rel, 1, "PRIVATE", f"private term #{tn} in the file path: rename the file")
+
+    def leaks(self, rel, n, ln, vendor_ok=False):
+        for code, err, rx, fix in LEAK_PATTERNS:
+            for m in rx.finditer(ln):
+                if code == "IP":
+                    o = [int(x) for x in m.groups()]
+                    if max(o) > 255 or o[0] == 127 or o == [0, 0, 0, 0]:
+                        continue
+                if code == "DATE" and not err and any(f.rel == rel and f.line == n and f.code == "DATE"
+                                                      for f in self.findings):
+                    continue
+                self.add(rel, n, code, f"{fix} (`{self.redact(m.group(0).strip())[:40]}`)", warn=not err)
+                break
+        if not vendor_ok:
+            for m in VENDOR_RE.finditer(ln):
+                if not rel.startswith("agents/") and (ln[:m.start()].endswith((".", "/", "\\")) or
+                                                      VENDOR_FILE_RE.match(ln, m.end())):
+                    continue
+                self.add(rel, n, "VENDOR", "vendor or model name: name a role (a cheaper model, a reviewer) "
+                         "instead")
+                break
+
+    def links(self, rel, n, ln):
+        s = ln.replace("<playbook>/", " ").replace("{{PLAYBOOK}}/", " ")
+        for m in LINK_RE.finditer(s):
+            p = m.group(1).rstrip(".-")
+            if "*" in p:
+                if any(True for _ in self.root.glob(p.rstrip("/"))):
+                    continue
+            elif (self.root / p).exists():
+                continue
+            self.add(rel, n, "LINK", f"{p} does not exist: fix the path or create the file")
+
+    def terms_check(self, rel, n, ln, caps_ok, defined_lower, heading, stems):
+        s = BACKTICK_RE.sub(" ", PLACEHOLDER_RE.sub(" ", ln))
+        for m in CAPS_RE.finditer(s):
+            if m.group(1) not in caps_ok:
+                self.add(rel, n, "TERM", f"`{m.group(1)}` is not a known abbreviation: spell it out or define "
+                         "it under Words in README.md")
+        plain = PATHISH_RE.sub(" ", s)
+        for tok in re.findall(r"[A-Za-z][A-Za-z-]*", plain):
+            parts = tok.lower().split("-")
+            if tok in stems and tok.lower() not in COINED:
+                continue
+            for w in parts:
+                if w in COINED and w not in defined_lower and not re.search(r"\b" + w + r"\b", heading):
+                    self.add(rel, n, "TERM", f"`{w}` is coined shorthand: spell it out")
+
+    def redact(self, s):
+        for _, rx in self.terms or []:
+            s = rx.sub("<private term>", s)
+        return s
+
+    # -------------------------------------------------- run
+    def run(self):
+        files, _ = list_files(self.root)
+        self.read(files)
+        self.load_retired()
+        self.check_rule_files()
+        self.check_routes()
+        self.check_cited_ids()
+        self.check_budgets()
+        self.check_roles()
+        self.check_templates()
+        self.check_text()
+        return self.findings
+
+
+def lint_tree(root, terms=None, strict=False):
+    lint = Lint(root, terms, strict)
+    lint.run()
+    return lint
+
+
+# ---------------------------------------------------------------- commit messages
+def check_message(lint, label, text, need_tag):
+    lines = [ln for ln in text.replace("\r\n", "\n").split("\n")]
+    cut = [i for i, ln in enumerate(lines) if ln.startswith("# ") and ">8" in ln]
+    if cut:
+        lines = lines[:cut[0]]
+    body = [(i + 1, ln) for i, ln in enumerate(lines) if not ln.startswith("#")]
+    nonempty = [(n, ln) for n, ln in body if ln.strip()]
+    if not nonempty:
+        lint.add(label, 1, "FMT", "empty commit message")
+        return
+    sn, subject = nonempty[0]
+    if not SUBJECT_RE.match(subject):
+        lint.add(label, sn, "FMT", "subject must be `type(scope): summary` (types feat fix docs refactor test "
+                 "chore ci; 5 to 71 characters after the colon)")
+    tagged = [(n, ln) for n, ln in body if re.match(r"^(Prevents|Gain): \S", ln)]
+    if need_tag and not tagged:
+        lint.add(label, sn, "FMT", "a change to README.md or patterns/ needs a body line "
+                 "`Prevents: <generic failure>` or `Gain: <measured gain>`")
+    for n, ln in [(sn, subject)] + tagged:
+        if lint.terms:
+            for tn, rx in lint.terms:
+                if rx.search(ln):
+                    lint.add(label, n, "PRIVATE", f"private term #{tn}: remove it or name a role")
+        lint.leaks(label, n, ln)
+
+
+def git_out(root, *args):
+    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+    if r.returncode:
+        raise LintError(f"git {args[0]} failed: {r.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    return r.stdout.decode("utf-8", "replace")
+
+
+def check_commits(lint, rng):
+    shas = git_out(lint.root, "rev-list", "--no-merges", rng).split()
+    for sha in shas:
+        msg = git_out(lint.root, "log", "-1", "--format=%B", sha)
+        files = git_out(lint.root, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", sha).split("\n")
+        touch = any(f == "README.md" or f.startswith("patterns/") for f in files)
+        check_message(lint, sha[:8], msg, touch)
+    return len(shas)
+
+
+# ---------------------------------------------------------------- output
+def verdict(lint, mode, n_items, terms_state):
+    errs = [f for f in lint.findings if not f.warn or lint.strict]
+    warns = [f for f in lint.findings if f.warn and not lint.strict]
+    for f in sorted(lint.findings, key=lambda f: (f.rel, f.line, f.code)):
+        tag = "" if (not f.warn or lint.strict) else " (warning)"
+        print(f"{f.where()} {f.code}{tag} {lint.redact(f.msg)}")
+    if errs:
+        first = sorted(errs, key=lambda f: (f.rel, f.line, f.code))[0]
+        print(f"playbook-lint: FAIL — {len(errs)} errors, {len(warns)} warnings; first: {first.where()} {first.code}")
+        return 1
+    if mode == "tree":
+        print(f"playbook-lint: OK — {n_items} rules, {lint.agent_read} of {AGENT_READ_CAP} B agent-read, "
+              f"{len(warns)} warnings, private terms: {terms_state}")
+    else:
+        print(f"playbook-lint: OK — {n_items} commit message{'s' if n_items != 1 else ''}, {len(warns)} warnings, "
+              f"private terms: {terms_state}")
+    return 0
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise LintError(f"usage: {message} (see --help)")
+
+
+def main(argv=None):
+    ap = Parser(prog="playbook-lint", description=__doc__.split("\n", 1)[0], add_help=True,
+                formatter_class=argparse.RawDescriptionHelpFormatter, usage=__doc__.split("\n")[2][7:])
+    ap.add_argument("--root", default=str(ROOT_DEFAULT))
+    ap.add_argument("--private-terms")
+    ap.add_argument("--require-private-terms", action="store_true")
+    ap.add_argument("--strict", action="store_true")
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--list-rules", action="store_true")
+    g.add_argument("--commit-msg")
+    g.add_argument("--commits")
+    g.add_argument("--selftest", action="store_true")
+    if argv is None and any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print(__doc__)
+        return 0
+    a = ap.parse_args(argv)
+    if a.selftest:
+        return selftest()
+    root = Path(a.root)
+    if not root.is_dir():
+        raise LintError(f"--root is not a folder: {a.root}")
+    path, explicit = find_terms_file(a.private_terms)
+    terms, state = None, "not checked"
+    if path and inside(path, root):
+        raise LintError("the private-terms file lies inside the repository; move it outside it "
+                        "(a private list in the repository is itself a leak)")
+    if path and path.is_file():
+        terms = load_terms(path, root)
+        state = str(len(terms))
+    elif explicit:
+        raise LintError("the --private-terms file does not exist")
+    lint = Lint(root, terms, a.strict)
+    if a.require_private_terms and terms is None:
+        lint.add("private-terms", 0, "PRIVATE", "no private-terms file found: set PLAYBOOK_PRIVATE_TERMS or pass "
+                 "--private-terms (the file stays outside the repository)")
+    if a.list_rules:
+        files, _ = list_files(root)
+        lint.read(files)
+        lint.load_retired()
+        lint.check_rule_files()
+        for r in lint.rules:
+            print(f"{r.rid}\t{r.rel}\t{r.text}")
+        return 0
+    if a.commit_msg:
+        try:
+            text = Path(a.commit_msg).read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            raise LintError(f"cannot read the commit message file: {type(e).__name__}")
+        staged = subprocess.run(["git", "-C", str(root), "diff", "--cached", "--name-only"], capture_output=True)
+        touch = staged.returncode == 0 and any(f == "README.md" or f.startswith("patterns/")
+                                               for f in staged.stdout.decode("utf-8", "replace").split("\n"))
+        check_message(lint, "commit-msg", text, touch)
+        return verdict(lint, "commit", 1, state)
+    if a.commits:
+        n = check_commits(lint, a.commits)
+        return verdict(lint, "commit", n, state)
+    lint.run()
+    return verdict(lint, "tree", len(lint.rules), state)
+
+
+# ---------------------------------------------------------------- selftest
+def _write_tree(base, files):
+    for rel, text in files.items():
+        p = base / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(text.encode("utf-8"))
+
+
+def _run_cli(args, cwd=None, env=None):
+    e = dict(os.environ)
+    e.pop("PLAYBOOK_PRIVATE_TERMS", None)
+    e["XDG_CONFIG_HOME"] = e["APPDATA"] = str(Path(tempfile.gettempdir()) / "playbook-lint-no-config")
+    e.update(env or {})
+    r = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), *args], capture_output=True,
+                       cwd=cwd, env=e, timeout=120)
+    out = r.stdout.decode("utf-8", "replace")
+    return r.returncode, out
+
+
+def selftest():
+    fails, n = [], 0
+    tmp = Path(tempfile.mkdtemp(prefix="playbook-lint-selftest-"))
+    try:
+        def tree(name, mutate=None):
+            d = tmp / name
+            files = dict(BASE_TREE)
+            if mutate:
+                rel, text, whole = mutate
+                files[rel] = text if whole else files.get(rel, "") + text
+            _write_tree(d, files)
+            return d
+
+        def check(name, ok, why=""):
+            nonlocal n
+            n += 1
+            if not ok:
+                fails.append(f"{name}: {why}")
+
+        base = lint_tree(tree("base"))
+        check("base tree is clean", not base.findings,
+              "; ".join(f"{f.where()} {f.code} {f.msg}" for f in base.findings[:3]))
+        for i, (name, code, rel, text, whole) in enumerate(_samples()):
+            res = lint_tree(tree(f"s{i}", (rel, text, whole)))
+            codes = [f.code for f in res.findings]
+            if code is None:
+                check(name, not codes, "flagged: " + ", ".join(f"{f.where()} {f.code}" for f in res.findings[:3]))
+            else:
+                check(name, code in codes, f"expected {code}, got {codes or 'nothing'}")
+            if name.startswith("DUP"):
+                lvl = [f.warn for f in res.findings if f.code == "DUP"]
+                check(name + " (level)", lvl == [name.startswith("DUP warning")], f"warning flags {lvl}")
+        big = lint_tree(tree("roles-sum", ("agents" + "/qa/skills/long.md", "Judge the screen.\n" * 200, True)))
+        check("role files stay outside the agent-read sum", big.agent_read == base.agent_read and
+              big.role_bytes > base.role_bytes, f"{big.agent_read} vs {base.agent_read}")
+        res = lint_tree(tree("corpus", ("notes/corpus.txt", "".join(t + "\n" for _, t in LEAK_CORPUS), True)))
+        for i, (code, text) in enumerate(LEAK_CORPUS, 1):
+            got = [f.code for f in res.findings if f.rel == "notes/corpus.txt" and f.line == i]
+            if code is None:
+                check("leak good: " + text, not [c for c in got if c in LEAK_CODES], f"flagged {got}")
+            else:
+                check(f"{code} leak: {text}", code in got, f"expected {code}, got {got or 'nothing'}")
+        # private terms: outside file works, term never printed, inside file refused, missing + require fails
+        terms = tmp / "terms.txt"
+        terms.write_text("# fixture terms\nProjectFoo\nre:host-?alpha\\d*\n", encoding="utf-8")
+        d = tree("priv", ("CLAUDE.md", "Built for ProjectFoo on hostalpha7.\n", False))
+        rc, out = _run_cli(["--root", str(d), "--private-terms", str(terms)])
+        check("PRIVATE hit", rc == 1 and "private term #2" in out and "private term #3" in out, out[-200:])
+        check("PRIVATE term never printed", "ProjectFoo" not in out and "hostalpha" not in out, "term in output")
+        d = tree("priv-good", ("CLAUDE.md", "Built for ProjectFooBar.\n", False))
+        rc, out = _run_cli(["--root", str(d), "--private-terms", str(terms)])
+        check("PRIVATE good: whole words only", rc == 0 and "private terms: 2" in out, out[-200:])
+        d = tree("priv-in")
+        shutil.copy(terms, d / "terms.txt")
+        rc, out = _run_cli(["--root", str(d), "--private-terms", str(d / "terms.txt")])
+        check("PRIVATE terms file inside the repository is refused", rc == 2 and
+              out.strip().splitlines()[-1].startswith("playbook-lint: ERROR"), out[-200:])
+        d = tree("priv-env")
+        rc, out = _run_cli(["--root", str(d)], env={"PLAYBOOK_PRIVATE_TERMS": str(terms)})
+        check("PRIVATE terms from the environment", rc == 0 and "private terms: 2" in out, out[-200:])
+        rc, out = _run_cli(["--root", str(d), "--require-private-terms"])
+        check("PRIVATE missing file with --require-private-terms fails", rc == 1, out[-200:])
+        rc, out = _run_cli(["--root", str(d)])
+        check("verdict OK says not checked", rc == 0 and out.strip().splitlines()[-1].startswith(
+            "playbook-lint: OK — 6 rules,") and "private terms: not checked" in out, out[-200:])
+        # strict, usage, crash, list-rules
+        d = tree("strict", ("CLAUDE.md", "Lessons 4-" + "17 apply.\n", False))
+        rc, out = _run_cli(["--root", str(d)])
+        check("warning alone passes", rc == 0 and "1 warnings" in out, out[-200:])
+        rc, out = _run_cli(["--root", str(d), "--strict"])
+        check("--strict fails on a warning", rc == 1 and "playbook-lint: FAIL" in out, out[-200:])
+        rc, out = _run_cli(["--no-such-option"])
+        check("usage error is ERROR, exit 2", rc == 2 and out.strip().splitlines()[-1].startswith(
+            "playbook-lint: ERROR"), out[-200:])
+        rc, out = _run_cli(["--root", str(tmp / "missing")])
+        check("missing root is ERROR, exit 2", rc == 2, out[-200:])
+        rc, out = _run_cli(["--root", str(tree("list")), "--list-rules"])
+        rows = [ln.split("\t") for ln in out.strip().splitlines()]
+        check("--list-rules", rc == 0 and len(rows) == 6 and rows[0][:2] == ["CO1", "README.md"], out[-200:])
+        # commit messages
+        good = ("docs(token-efficiency): print one verdict line per tool run\n\nWhy it matters, long text.\n"
+                "Prevents: long tool output filling the context.\n\nCo-Authored-By: A Model <noreply" + _AT +
+                "example.org> " + "son" + "net\n")
+        msgs = [("commit good (trailers never read)", good, 0),
+                ("commit bad subject", "Update stuff\n", 1),
+                ("commit leak in Prevents line", "docs(x): print one verdict line\n\nPrevents: XY-" + "9 again.\n",
+                 1),
+                ("commit leak in subject", "docs(x): print one verdict line since 3/" + "4\n", 1)]
+        for name, msg, want in msgs:
+            f = tmp / "msg.txt"
+            f.write_text(msg, encoding="utf-8")
+            rc, out = _run_cli(["--root", str(tree("cm")), "--commit-msg", str(f)])
+            check(name, rc == want, out[-200:])
+        if shutil.which("git"):
+            d = tree("git")
+            env = {"GIT_AUTHOR_NAME": "selftest", "GIT_AUTHOR_EMAIL": "selftest", "GIT_COMMITTER_NAME": "selftest",
+                   "GIT_COMMITTER_EMAIL": "selftest", "GIT_CONFIG_NOSYSTEM": "1",
+                   "GIT_CONFIG_GLOBAL": str(tmp / "no-gitconfig")}
+            ge = {**os.environ, **env}
+
+            def g(*args):
+                return subprocess.run(["git", "-C", str(d), *args], capture_output=True, env=ge, timeout=60)
+            g("init", "-q")
+            (d / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+            (d / "ignored.txt").write_text("Mail someone" + _AT + "example.org\n", encoding="utf-8")
+            g("add", "-A")
+            g("commit", "-q", "-m", "docs(token-efficiency): seed the tree for the test",
+              "-m", "Gain: a tree to test.")
+            rc, out = _run_cli(["--root", str(d)])
+            check("git mode skips ignored files", rc == 0, out[-200:])
+            with open(d / "patterns/token-efficiency.md", "a", encoding="utf-8") as fh:
+                fh.write("- TK3 WHEN a log grows -> rotate it. Why: disks fill.\n")
+            g("commit", "-q", "-am", "docs(token-efficiency): rotate growing logs now")
+            rc, out = _run_cli(["--root", str(d), "--commits", "HEAD~1..HEAD"])
+            check("--commits needs Prevents or Gain on a pattern change", rc == 1, out[-200:])
+            rc, out = _run_cli(["--root", str(d), "--commits", "HEAD~1"])
+            check("--commits passes a tagged commit", rc == 0, out[-200:])
+            with open(d / "patterns/token-efficiency.md", "a", encoding="utf-8") as fh:
+                fh.write("- TK4 WHEN a cache grows -> trim it. Why: disks fill.\n")
+            g("add", "-A")
+            f = tmp / "msg.txt"
+            f.write_text("docs(token-efficiency): trim growing caches now\n", encoding="utf-8")
+            rc, out = _run_cli(["--root", str(d), "--commit-msg", str(f)])
+            check("--commit-msg needs Prevents or Gain for a staged pattern change", rc == 1, out[-200:])
+            (d / "notes.txt").write_text("Mail someone" + _AT + "example.org\n", encoding="utf-8")
+            rc, out = _run_cli(["--root", str(d)])
+            check("git mode checks untracked files", rc == 1 and "EMAIL" in out, out[-200:])
+        else:
+            check("git available for the git-mode samples", False, "git not found")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    for f in fails:
+        print(f"FAIL {f}")
+    if fails:
+        print(f"playbook-lint: FAIL — selftest: {len(fails)} of {n} samples wrong; first: {fails[0].split(':')[0]}")
+        return 1
+    print(f"playbook-lint: OK — selftest: {n} samples, every check failed its bad sample and passed its good one")
+    return 0
+
+
+def _entry():
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    try:
+        code = main()
+    except LintError as e:
+        print(f"playbook-lint: ERROR — {e}")
+        code = 2
+    except KeyboardInterrupt:
+        print("playbook-lint: ERROR — interrupted")
+        code = 2
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else 2
+        if code not in (0, 1):
+            print("playbook-lint: ERROR — exit requested")
+            code = 2
+    except BaseException as e:  # a crash must never look like a pass
+        print(f"playbook-lint: ERROR — {type(e).__name__}: {e}")
+        code = 2
+    sys.stdout.flush()
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    _entry()

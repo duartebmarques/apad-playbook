@@ -1,0 +1,15 @@
+# delegation-and-advisers (DL)
+- DL1 WHEN a job needs over about 5 tool calls or one change over many files -> delegate it to the fitting role (agents/README.md) unless it needs context only you hold; brief only the profile's path and its `Gets`. Why: a brief repeating the profile costs twice.
+- DL2 WHEN you pick a helper's model -> take the smallest tier that fits (the role's `Tier`), keep the decisions yourself, name the model when launching; with none, use your own. Why: the coordinator's budget is scarcest.
+- DL3 WHEN you start several helpers -> run them one after another in agents/PIPELINE.md order; in parallel only independent jobs you would wait on. Why: parallel bursts cost more and repeat findings.
+- DL4 WHEN a helper must hand back a report -> have it file the report and reply with its verdict line, the path and, after a push, the hosted run's result (DP11); relay at most 3 lines. Why: a filed report survives; a pasted one costs twice.
+- DL5 WHEN you need design, roadmap or step-order advice -> brief an adviser: one narrow question about the class of problem, all facts inline, "advisory only; read no repository", the decisions you want. Why: fact-only briefs are cheap and focused.
+- DL6 WHEN you plan a large refactor or migration -> ask an adviser (DL5) for step order, target structure and top risks before editing code. Why: reordering mid-migration is costly.
+- DL7 WHEN a feature is ready for testing -> start the qa role (agents/qa/PROFILE.md) with a journey, launch command and what to probe, not your conclusion; screenshots to the ux role (agents/ux/skills/screen-review.md). Why: output-only testers find what tests miss.
+  Check: acceptance: tour fails unless each control the page defines shows usable once; dialogs shot to the end per size and OS; stand-ins redraw on resize; touch keys on width.
+- DL8 WHEN a tester runs while development continues -> give it a frozen copy (`git archive HEAD | tar -x -C <scratch folder>`) with its own ports and state. Why: a moving tree breaks findings.
+- DL9 WHEN a tester or critic reports findings -> have a helper with product access give each a verdict (agents/coordinator/skills/finding-triage.md) before the user or a fix sees it; file them in agent/review/ with verdict and status. Why: black-box reports mix product faults with tour gaps.
+  Check: real ones go to the code's author, then a fresh tester; an artifact is answered by fixing the tour or setup that let it through.
+- DL10 WHEN the user operates a live run themselves -> only observe: read its evidence, log what ran and what was missing; change no code until asked. Why: code changes mid-run spoil the user's test.
+- DL11 WHEN you start a headless model -> cap the run budget; drop parent-session variables and API keys the user did not set. Why: stray keys cost money; parent variables mark it nested.
+- DL12 WHEN a change is finished -> run one independent review and test pass on the final range (`<base>..HEAD`, its stages from `bin/stages`) instead of one per intermediate commit. Why: intermediate reviews judge code later commits replace.

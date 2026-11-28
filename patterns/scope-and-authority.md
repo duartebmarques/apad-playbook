@@ -1,0 +1,10 @@
+# scope-and-authority (SA)
+- SA1 WHEN a product feature would act beyond observing (write, send, attack, delete) -> require an explicit unexpired authorisation and take the target from a fixed scope configuration, not from a runtime argument; refuse otherwise. Why: a mistyped target must not get hit.
+  Not when: you edit the own repository (CO10).
+- SA2 WHEN a capability's scope, authority, side effects or verification are undecided -> keep it a standalone prototype instead of wiring it into the product. Why: wired-in capabilities get used.
+- SA3 WHEN you analyse a subject (files, database, device, inputs given to you) -> work read-only on copies. Why: evidence must stay unchanged.
+- SA4 WHEN the product needs a secret from the user -> collect it through a write-only form into a file only its owner can read (`chmod 600`), and give helpers a redacted view. Why: chats and terminals get logged.
+- SA5 WHEN you change the environment (installs, configuration files) -> make the change additive, safe to re-run and backed up, and leave unrelated software alone. Why: the user must be able to undo it.
+- SA6 WHEN you do security testing or reverse engineering -> work only on systems you own or are authorised to test. Why: unauthorised testing is illegal.
+- SA7 WHEN you save notes about devices or networks -> replace concrete identifiers (addresses, network and host names) with their role. Why: notes travel further than intended.
+- SA8 WHEN you study an external repository -> clone it into its own empty folder, only read it, and run none of its code. Why: unknown code can be hostile.

@@ -1,0 +1,9 @@
+# benchmarks (BM)
+- BM1 WHEN a measurement needs a quiet machine -> run `<playbook>/bin/idle-check quiet` (plus `--also '<command>'` per project load check sampled over seconds) right before each measurement; continue only on exit code 0. Why: other load skews numbers; slow signals count your own last run.
+- BM2 WHEN a benchmark runs while other agents may work -> run the whole script (BM1's idle-check and all measurements inside) as `python3 <playbook>/bin/lock take hold --limit <seconds> -- <script>`; note it in agent/STATUS.md. Why: others start no heavy job while it holds.
+- BM3 WHEN you compare A and B, even for a quick answer -> first run A against A and see no difference, then alternate A and B at least 3 times each on one fixed, non-random workload with identical cache and startup state. Why: noise exceeds most effects.
+- BM4 WHEN a scripted run measures one state -> prove it reached that state (final screenshot or state dump matches a reference) and time inputs from a readiness signal, not launch. Why: stuck runs give plausible numbers; startup time varies.
+- BM5 WHEN you choose workloads -> use the one or two most demanding, repeatable workloads for quick checks, the full set only to confirm, and stop a run once its question is answered. Why: short runs give more answers.
+- BM6 WHEN you report a comparison -> give mean +/- error of the paired differences plus flags (cold start, truncated, outlier); write "not resolved" when the error exceeds the effect. Why: bare verdict labels hide uncertainty.
+- BM7 WHEN a small regression has no known cause -> profile both builds briefly before bisecting commits, and rerun only the unresolved cases. Why: bisecting a tiny signal takes hours.
+- BM8 WHEN a reference measurement drifts from its baseline -> stop and investigate instead of adopting the drifted run as the new baseline. Why: drift means the setup changed.

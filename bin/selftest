@@ -1,0 +1,554 @@
+#!/usr/bin/env python3
+"""selftest: headless self-test of this playbook's tools and rule files; prints one verdict line.
+
+usage: python3 bin/selftest [--verbose]
+It works only in temporary folders, opens no window and changes nothing outside them. It runs:
+  the rule lint on this tree (--strict) and the lint's own proofs (--selftest, with its leak corpus);
+  bin/new-project twice (the second run only prints `skip`) and with --adopt on an old-style CLAUDE.md;
+  bin/code-review --no-model for PASS, FINDINGS and ERROR, the default checks script, "nothing reviewed", and a
+  range with shell characters refused;
+  bin/lock: take, BUSY, release (only your own), a stale file raced by 12 takers, a command under the lock,
+  and the hook: block, override, `take -- cmd` and chained commands blocked, stop tools allowed;
+  bin/route-gate: a routed step is held back once naming its route file, never twice, never after the file was
+  opened, never an unrouted step; a broken call is allowed;
+  bin/stages: a fixture project's stage map gives the due stages in pipeline order (rename, nested pattern,
+  file-name pattern, a folder pattern only at the project root, no change), the default map without one, and
+  ERROR on an unknown stage or a bad range;
+  bin/idle-check: usage error, and the UNSUPPORTED line on systems without a probe;
+  bin/adoption-check: a filled project passes (also with a review report present), and each planted defect
+  flips its check.
+Last line, always exactly one:
+  selftest: OK — <n> checks                 exit 0
+  selftest: FAIL — <check>: <why>           exit 1 (the first failing check; --verbose lists every check)
+  selftest: ERROR — <why>                   exit 2 (the self-test itself crashed: never a pass)
+Needs git, and bash for bin/new-project (Git for Windows provides it on Windows). Standard library only.
+"""
+import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+PB = Path(__file__).resolve().parent.parent
+BIN = PB / "bin"
+TIMEOUT = 300
+GIT_ENV = {"GIT_AUTHOR_NAME": "selftest", "GIT_AUTHOR_EMAIL": "selftest", "GIT_COMMITTER_NAME": "selftest",
+           "GIT_COMMITTER_EMAIL": "selftest", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+
+
+class Failed(Exception):
+    pass
+
+
+def need(cond, why):
+    if not cond:
+        raise Failed(why)
+
+
+def tail(text, n=300):
+    return " ".join(text.split())[-n:]
+
+
+def run(cmd, cwd=None, env=None, timeout=TIMEOUT):
+    e = dict(os.environ)
+    e.update(env or {})
+    try:
+        r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=e, capture_output=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        raise Failed(f"program not found: {cmd[0]}")
+    except subprocess.TimeoutExpired:
+        raise Failed(f"timed out after {timeout}s: {Path(str(cmd[1] if len(cmd) > 1 else cmd[0])).name}")
+    return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+
+
+def py(tool, *args, **kw):
+    path = BIN / tool
+    need(path.is_file(), f"bin/{tool} is missing")
+    return run([sys.executable, "-B", path, *args], **kw)
+
+
+def last_line(out):
+    lines = [ln for ln in out.strip().splitlines() if ln.strip()]
+    return lines[-1] if lines else ""
+
+
+def find_bash():
+    if os.name == "nt":
+        git = shutil.which("git")
+        if git:
+            base = Path(git).resolve().parent.parent
+            for c in (base / "bin" / "bash.exe", base / "usr" / "bin" / "bash.exe"):
+                if c.is_file():
+                    return str(c)
+    b = shutil.which("bash")
+    need(b, "bash not found (bin/new-project needs it; on Windows install Git for Windows)")
+    return b
+
+
+def stamper(*args):
+    path = BIN / "new-project"
+    need(path.is_file(), "bin/new-project is missing")
+    return run([find_bash(), Path(path).as_posix(), *[Path(a).as_posix() if isinstance(a, Path) else a
+                                                     for a in args]])
+
+
+def git(d, *args):
+    need(shutil.which("git"), "git not found")
+    rc, out, err = run(["git", "-C", d, *args], env={**GIT_ENV, "GIT_CONFIG_GLOBAL": str(Path(d).parent /
+                                                                                          "no-gitconfig")})
+    need(rc == 0, f"git {args[0]} failed: {tail(err)}")
+    return out
+
+
+def snapshot(d):
+    out = {}
+    for p in sorted(Path(d).rglob("*")):
+        if p.is_file() and ".git" not in p.relative_to(d).parts:
+            out[p.relative_to(d).as_posix()] = p.read_bytes()
+    return out
+
+
+def write(p, text):
+    p = Path(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(text.encode("utf-8"))
+
+
+# ---------------------------------------------------------------- checks
+def check_lint_tree(tmp):
+    rc, out, _ = py("playbook-lint", "--strict")
+    need(rc == 0 and last_line(out).startswith("playbook-lint: OK"),
+         f"exit {rc}: {last_line(out) or tail(out)}")
+
+
+def check_lint_selftest(tmp):
+    rc, out, _ = py("playbook-lint", "--selftest")
+    need(rc == 0, f"exit {rc}: {tail(out)}")
+
+
+def check_stamper_twice(tmp):
+    d = tmp / "fresh"
+    rc, out, err = stamper(d, "--no-git")
+    need(rc == 0, f"first run exit {rc}: {tail(err or out)}")
+    lines = out.strip().splitlines()
+    need(lines and all(re.match(r"^new  \S", ln) for ln in lines), f"first run printed: {tail(out)}")
+    tpl = [p.relative_to(PB / "templates" / "project").as_posix()
+           for p in (PB / "templates" / "project").rglob("*") if p.is_file()]
+    need(len(lines) == len(tpl), f"first run wrote {len(lines)} files, templates hold {len(tpl)}")
+    for rel, data in snapshot(d).items():
+        need(b"{{" not in data, f"{rel} still holds a placeholder")
+    before = snapshot(d)
+    rc, out, err = stamper(d, "--no-git")
+    lines = out.strip().splitlines()
+    need(rc == 0 and lines and all(ln.startswith("skip ") for ln in lines), f"second run printed: {tail(out)}")
+    need(snapshot(d) == before, "second run changed files")
+
+
+OLD_POINTER = ("# Example project\n"
+              "Build with the project's own script.\n"
+              "Playbook (defaults): ../old-place/agentic-pipeline-playbook — old wording of the pointer.\n"
+              "Reusable lessons (rules, workflows, tools another project could use) go to the playbook.\n"
+              "Never edit generated files.\n")
+
+
+def check_stamper_adopt(tmp):
+    d = tmp / "adopt"
+    write(d / "CLAUDE.md", OLD_POINTER)
+    rc, out, err = stamper(d, "--adopt")
+    need(rc == 0 and "merge CLAUDE.md" in out.splitlines(), f"adopt run exit {rc}: {tail(err or out)}")
+    got = (d / "CLAUDE.md").read_text(encoding="utf-8").split("\n")
+    tpl = (PB / "templates" / "project" / "CLAUDE.md").read_text(encoding="utf-8").split("\n")[1:]
+    block = [re.compile("^" + re.escape(t).replace(re.escape("{{PLAYBOOK}}"), ".+").replace(
+        re.escape("{{TODAY}}"), ".+") + "$") for t in tpl if t]
+    keep = ["# Example project", "Build with the project's own script.", "Never edit generated files."]
+    others = [ln for ln in got if not ln.startswith("Playbook ")]
+    need(others == keep[:2] + [keep[2], ""], f"other lines changed: {others!r}")
+    blines = [ln for ln in got if ln.startswith("Playbook ")]
+    need(len(blines) == len(block) and all(rx.match(ln) for rx, ln in zip(block, blines)),
+         "the playbook block is not the current template block exactly once")
+    need(got.index(blines[0]) == 2, "the block is not where the old pointer line stood")
+    need(not (d / ".git").exists(), "--adopt ran git init")
+    before = snapshot(d)
+    rc, out, err = stamper(d, "--adopt")
+    need(rc == 0 and "skip CLAUDE.md" in out.splitlines(), f"second adopt run printed: {tail(out)}")
+    need(snapshot(d) == before, "second adopt run changed files")
+
+
+def check_stamper_links(tmp):
+    if os.name == "nt":
+        return  # making a link needs a privilege there
+    out_dir = tmp / "links-outside"
+    out_dir.mkdir()
+    write(out_dir / "notes.md", "# private\n")
+    cases = {"agent": ("agent", out_dir), "nowhere": ("agent", out_dir / "missing"),
+             "file": ("agent/STATUS.md", out_dir / "S.md"), "pointer": ("CLAUDE.md", out_dir / "notes.md")}
+    for name, (rel, to) in cases.items():
+        d = tmp / f"links-{name}"
+        (d / rel).parent.mkdir(parents=True)
+        os.symlink(to, d / rel)
+        rc, out, err = stamper(d, "--adopt")
+        need(rc == 4 and f"new-project: {rel} is a link that leads outside the folder" in err,
+             f"{name}: a link that leaves the folder was not refused (exit {rc}: {tail(err or out)})")
+        need(not snapshot(d) or name == "pointer", f"{name}: files were written despite the refusal")
+    need(sorted(p.name for p in out_dir.iterdir()) == ["notes.md"], "the stamp wrote outside the folder")
+    need((out_dir / "notes.md").read_text(encoding="utf-8") == "# private\n", "the outside file changed")
+    d = tmp / "links-inside"
+    write(d / "AGENTS.md", OLD_POINTER)
+    (d / "docs").mkdir()
+    os.symlink("AGENTS.md", d / "CLAUDE.md")
+    os.symlink("docs", d / "agent")
+    rc, out, err = stamper(d, "--adopt")
+    need(rc == 0 and "merge CLAUDE.md" in out.splitlines(), f"links inside the folder: exit {rc}: {tail(err or out)}")
+    need((d / "CLAUDE.md").is_symlink() and "Playbook (defaults):" in (d / "AGENTS.md").read_text(encoding="utf-8"),
+         "a CLAUDE.md link inside the folder was replaced instead of merging the file it names")
+    need((d / "docs" / "STATUS.md").is_file(), "a folder link inside the folder was not followed")
+
+
+def review_repo(tmp, name):
+    d = tmp / name
+    d.mkdir()
+    git(d, "init", "-q")
+    write(d / "a.txt", "one\n")
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "-m", "test: first")
+    write(d / "a.txt", "one\ntwo\n")
+    git(d, "commit", "-q", "-am", "test: second")
+    return d
+
+
+def check_code_review(tmp):
+    d = review_repo(tmp, "review")
+    out_dir = tmp / "review-out"
+    env = {**GIT_ENV, "GIT_CONFIG_GLOBAL": str(tmp / "no-gitconfig")}
+    chk = tmp / "checks.py"
+    write(chk, "import sys\nmode = sys.argv[1]\n"
+               "if mode == 'findings':\n    print('FINDING high a.txt:2 planted finding')\n"
+               "elif mode == 'error':\n    sys.exit(3)\n")
+    base = [sys.executable, "-B", BIN / "code-review", "HEAD~1..HEAD", "--repo", d, "--out", out_dir, "--no-model"]
+    need((BIN / "code-review").is_file(), "bin/code-review is missing")
+    for mode, want_rc, want in (("pass", 0, "REVIEW: PASS (checks only)"), ("findings", 1, "REVIEW: FINDINGS 1 (high 1)"),
+                                ("error", 2, "REVIEW: ERROR")):
+        checks = f'"{sys.executable}" "{chk}" {mode}'
+        rc, out, err = run(base + ["--checks", checks], env=env)
+        first = next((ln for ln in out.splitlines() if ln.startswith("REVIEW:")), "")
+        need(rc == want_rc and first.startswith(want), f"{mode}: exit {rc}, {first or tail(out + err)}")
+    for bad in ("HEAD~1..HEAD&echo planted", "HEAD|x", "HEAD%PATH%", "HEAD!x!", "(HEAD)", "HEAD>o", "HEAD x", "HEAD..-x", "HEAD...-x"):
+        rc, out, err = run([sys.executable, "-B", BIN / "code-review", bad] + base[4:] + ["--checks", f'"{sys.executable}" "{chk}" pass'], env=env)
+        need(rc == 2 and out.startswith("REVIEW: ERROR the range may hold only"), f"range {bad!r} with shell characters or an option: exit {rc}, {tail(out + err)}")
+    rc, out, err = run(base[:3] + ["HEAD^..HEAD"] + base[4:] + ["--checks", f'"{sys.executable}" "{chk}" pass'], env=env)
+    need(rc == 0, f"a range with ^ passes: exit {rc}, {tail(out + err)}")
+    rc, out, err = run(base, env=env)
+    need(rc == 2 and out.startswith("REVIEW: ERROR nothing reviewed"), f"no model, no checks: exit {rc}, {tail(out)}")
+    write(d / "agent" / "review" / "checks.py", "print('FINDING med a.txt:1 default checks ran')\n")
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "-m", "test: add checks")
+    rc, out, err = run([sys.executable, "-B", BIN / "code-review", "HEAD~1..HEAD", "--repo", d, "--no-model"], env=env)
+    need(rc == 1 and out.startswith("REVIEW: FINDINGS 1"), f"default checks.py: exit {rc}, {tail(out + err)}")
+    st = git(d, "status", "--porcelain")
+    need(not st.strip(), f"a review report made the tree dirty: {tail(st)}")
+
+
+def check_lock(tmp):
+    env = {"PLAYBOOK_LOCK_DIR": str(tmp / "locks")}
+
+    def lock(*args, stdin=None):
+        e = dict(os.environ, **env)
+        r = subprocess.run([sys.executable, "-B", str(BIN / "lock"), *map(str, args)], capture_output=True,
+                           env=e, timeout=TIMEOUT, input=(stdin or "").encode("utf-8"))
+        return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+    need((BIN / "lock").is_file(), "bin/lock is missing")
+    rc, out, _ = lock("check", "hold")
+    need(rc == 0 and last_line(out).startswith("lock: OK"), f"free check: exit {rc}, {tail(out)}")
+    rc, out, _ = lock("take", "hold", "--limit", 60, "--pid", os.getpid(), "--owner", "bench")
+    need(rc == 0, f"take: exit {rc}, {tail(out)}")
+    text = (tmp / "locks" / "hold.lock").read_text(encoding="utf-8")
+    need(re.fullmatch(rf"pid={os.getpid()} start=\d+ limit=60 owner=bench\n", text), f"lock file holds {text!r}")
+    for args in (("check", "hold"), ("take", "hold", "--limit", 5)):
+        rc, out, _ = lock(*args)
+        need(rc == 1 and last_line(out).startswith("lock: BUSY"), f"{args[0]} while held: exit {rc}, {tail(out)}")
+    call = '{"tool_name": "Shell", "tool_input": {"command": "make all"}}'
+    rc, _, err = lock("hook", stdin=call)
+    need(rc == 2 and "HOLD_OVERRIDE=1" in err, f"hook while held: exit {rc}, {tail(err)}")
+    rc, _, _ = lock("hook", stdin=call.replace("make all", "HOLD_OVERRIDE=1 make all"))
+    need(rc == 0, f"hook override: exit {rc}")
+
+    def shell(cmd, tool="Shell"):
+        return json.dumps({"tool_name": tool, "tool_input": {"command": cmd}})
+    for cmd in ("python3 bin/lock take build --limit 60 -- make all", "make all; echo lock check hold",
+                "python3 bin/lock check hold && make all", "python3 bin/lock check hold\nmake all",
+                "python3 bin/lock release hold --force"):
+        rc, _, _ = lock("hook", stdin=shell(cmd))
+        need(rc == 2, f"hook let {cmd!r} pass under the hold: exit {rc}")
+    for cmd in ("python3 bin/lock check hold", "python3 -B /pb/bin/lock release hold --owner bench"):
+        rc, _, _ = lock("hook", stdin=shell(cmd))
+        need(rc == 0, f"hook blocked {cmd!r}: exit {rc}")
+    for tool, want in (("Agent", 2), ("TaskStop", 0), ("TaskCreate", 0), ("Read", 0)):
+        rc, _, _ = lock("hook", stdin=json.dumps({"tool_name": tool, "tool_input": {"id": "1"}}))
+        need(rc == want, f"hook on tool {tool}: exit {rc}, want {want}")
+    rc, _, _ = lock("hook", "--tools", "Spawn", stdin='{"tool_name": "Spawn", "tool_input": {}}')
+    need(rc == 2, f"hook --tools Spawn did not block Spawn: exit {rc}")
+    rc, out, _ = lock("release", "hold", "--owner", "other", "--pid", 1)
+    need(rc == 1 and "not yours" in out and (tmp / "locks" / "hold.lock").exists(),
+         f"release of another owner's lock: exit {rc}, {tail(out)}")
+    rc, out, _ = lock("release", "hold", "--owner", "bench")
+    need(rc == 0 and not (tmp / "locks" / "hold.lock").exists(), f"release: exit {rc}, {tail(out)}")
+    rc, _, _ = lock("hook", stdin=call)
+    need(rc == 0, f"hook with no hold: exit {rc}")
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    write(tmp / "locks" / "old.lock", f"pid={dead.pid} start=1 limit=10 owner=x\n")
+    rc, out, _ = lock("check", "old")
+    need(rc == 0 and "stale" in out, f"stale check: exit {rc}, {tail(out)}")
+    lockcmd = [sys.executable, "-B", str(BIN / "lock"), "take", "old", "--limit", 60, "--pid", os.getpid()]
+    takers = [subprocess.Popen(list(map(str, lockcmd)), env=dict(os.environ, **env), stdout=subprocess.DEVNULL)
+              for _ in range(12)]
+    oks = sum(p.wait(timeout=TIMEOUT) == 0 for p in takers)
+    need(oks == 1, f"12 takers of a stale lock: {oks} got OK, want exactly 1")
+    os.remove(tmp / "locks" / "old.lock")
+    write(tmp / "locks" / "old.lock", f"pid={dead.pid} start=1 limit=10 owner=x\n")
+    probe = "import os,sys; sys.exit(7 if os.path.exists(os.path.join(os.environ['PLAYBOOK_LOCK_DIR'], 'old.lock')) else 0)"
+    rc, out, _ = lock("take", "old", "--limit", 30, "--", sys.executable, "-c", probe)
+    need(rc == 7, f"command under the lock: exit {rc} (want the command's 7), {tail(out)}")
+    need(not (tmp / "locks" / "old.lock").exists(), "the lock was left after its command ended")
+    rc, out, _ = lock("take", "x")
+    need(rc == 2 and last_line(out).startswith("lock: ERROR"), f"usage error: exit {rc}, {tail(out)}")
+
+
+def check_route_gate(tmp):
+    def gate(call, *args):
+        e = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"), LOCALAPPDATA=str(tmp / "state"))
+        r = subprocess.run([sys.executable, "-B", str(BIN / "route-gate"), *args], capture_output=True, env=e,
+                           timeout=TIMEOUT, input=(call if isinstance(call, str) else json.dumps(call)).encode("utf-8"))
+        return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+    need((BIN / "route-gate").is_file(), "bin/route-gate is missing")
+
+    def call(sid, tool, **inp):
+        return {"session_id": sid, "tool_name": tool, "tool_input": inp}
+    rc, out, _ = gate("", "--list")
+    stems = [line.split(":")[0] for line in out.splitlines() if ":" in line]
+    need(rc == 0 and len(stems) >= 8, f"--list: exit {rc}, {tail(out)}")
+    for stem in stems:
+        f = PB / ("CONTRIBUTING.md" if stem == "CONTRIBUTING" else f"patterns/{stem}.md")
+        need(f.is_file(), f"--list names {stem}, which is no file of this playbook")
+    rc, _, err = gate(call("a", "Shell", command="python3 -m pytest -q"))
+    need(rc == 2 and "testing-and-evidence.md" in err and "repeat the step" in err, f"first test run: exit {rc}, {tail(err)}")
+    rc, _, _ = gate(call("a", "Shell", command="python3 -m pytest -q"))
+    need(rc == 0, f"the repeated step was held back again: exit {rc}")
+    rc, _, _ = gate(call("b", "Read", file_path=str(PB / "patterns" / "code-review.md")))
+    need(rc == 0, f"reading a route file: exit {rc}")
+    rc, _, _ = gate(call("b", "Shell", command="git merge feat"))
+    need(rc == 0, f"a merge after its route file was opened was held back: exit {rc}")
+    rc, _, _ = gate(call("w", "Read", file_path="C:\\work\\playbook\\patterns\\code-review.md"))
+    rc, _, _ = gate(call("w", "Shell", command="git merge feat"))
+    need(rc == 0, f"a merge after its route file was opened by a path with backslashes was held back: exit {rc}")
+    rc, _, err = gate(call("c", "Shell", command="git merge feat"))
+    need(rc == 2 and "code-review.md" in err, f"a merge in another session: exit {rc}, {tail(err)}")
+    rc, _, err = gate(call("c", "Edit", file_path="/work/proj/cart.py"))
+    need(rc == 2 and "code-quality-and-change-hygiene.md" in err, f"a code edit: exit {rc}, {tail(err)}")
+    for tool, inp in (("Shell", {"command": "ls -la"}), ("Shell", {"command": "git status"}), ("Read", {"file_path": "/work/proj/cart.py"}),
+                      ("Edit", {"file_path": "/work/proj/agent/STATUS.md"}), ("Edit", {"file_path": "/work/proj/notes.txt"})):
+        rc, _, err = gate(call("d", tool, **inp))
+        need(rc == 0, f"an unrouted step ({tool} {inp}) was held back: {tail(err)}")
+    rc, _, err = gate("not json")
+    need(rc == 0 and "allowed" in err, f"a broken call must be allowed: exit {rc}, {tail(err)}")
+    sd = tmp / "state" / "agentic-pipeline-playbook" / "route-gate"
+    need((sd / "a.json").is_file(), f"no per-user state file in {sd}")
+    old = sd / "gone.json"
+    write(old, '{"read": [], "told": []}')
+    os.utime(old, (time.time() - 15 * 86400,) * 2)
+    gate(call("e", "Shell", command="ls"))
+    need(not old.exists() and (sd / "e.json").is_file(), "a new session did not remove a state file older than 14 days")
+
+
+def check_stages(tmp):
+    d = tmp / "proj"
+    d.mkdir()
+    git(d, "init", "-q")
+    write(d / "README.md", "x\n")
+    write(d / "src" / "a" / "core.py", "x\n")
+    write(d / "web" / "old.css", "x\n")
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "-m", "test: base")
+    write(d / "agent" / "PIPELINE.md", "# stage map\n- `src/**/*.py` -> reviewer, qa\n`*.css` -> ux\n"
+          "docs/ -> docs\nprose line that is not a rule\n- `.github/` -> release\n")
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "-m", "test: map")
+
+    def stages(*args):
+        rc, out, err = py("stages", *args, "--project", d)
+        lines = out.strip().splitlines()
+        return rc, lines[:-1], (lines[-1] if lines else "")
+    write(d / "src" / "a" / "core.py", "y\n")
+    git(d, "mv", "web/old.css", "web/new.css")
+    git(d, "commit", "-q", "-am", "test: change")
+    rc, got, last = stages("HEAD~1..HEAD")
+    need(rc == 0 and got == ["gate", "reviewer", "qa", "ux"] and last.startswith("stages: OK — 4 due for 3 "),
+         f"code and style change: exit {rc}, {got}, {last}")
+    write(d / "docs" / "guide.md", "x\n")
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "-m", "test: docs")
+    rc, got, last = stages("HEAD~1..HEAD")
+    need(rc == 0 and got == ["docs", "gate"], f"docs change: exit {rc}, {got}, {last}")
+    write(d / "lib" / "docs" / "note.md", "x\n")
+    write(d / "lib" / ".github" / "x.yml", "x\n")
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "-m", "test: nested folders named like a folder pattern")
+    rc, got, last = stages("HEAD~1..HEAD")
+    need(rc == 0 and "docs" not in got and "release" not in got, f"folder patterns match from the project root only: {got}, {last}")
+    rc, got, last = stages("HEAD..HEAD")
+    need(rc == 0 and got == [] and last.startswith("stages: OK — 0 due for 0 "), f"no change: {got}, {last}")
+    rc, got, last = stages("no-such-ref..HEAD")
+    need(rc == 2 and last.startswith("stages: ERROR — git diff"), f"bad range: exit {rc}, {last}")
+    write(d / "agent" / "PIPELINE.md", "- `src/` -> reviewer, deploy\n")
+    rc, got, last = stages("HEAD~1..HEAD")
+    need(rc == 2 and last.startswith("stages: ERROR — agent/PIPELINE.md:1: unknown stage `deploy`"),
+         f"unknown stage: exit {rc}, {last}")
+    (d / "agent" / "PIPELINE.md").unlink()
+    rc, got, last = stages("HEAD~3..HEAD~2")
+    need(rc == 0 and last.endswith("default map") and got == ["gate", "reviewer", "qa", "ux"], f"no stage map: {got}, {last}")
+
+
+def check_idle_check(tmp):
+    rc, out, err = py("idle-check", "no-such-mode")
+    need(rc == 2, f"usage error gave exit {rc}, want 2")
+    if not sys.platform.startswith("linux"):
+        rc, out, err = py("idle-check", "user")
+        need(rc == 1 and last_line(out).startswith("idle-check: UNSUPPORTED — "),
+             f"exit {rc}: {last_line(out) or tail(err)}")
+
+
+def adoption_list(d):
+    rc, out, err = py("adoption-check", d, "--new", "--list")
+    need(rc in (0, 1), f"adoption-check exit {rc}: {last_line(out) or tail(err)}")
+    status = {}
+    for ln in out.splitlines():
+        m = re.match(r"^(PASS|FAIL|BLOCKED|SKIP) (A\d+) ", ln)
+        if m:
+            status[m.group(2)] = m.group(1)
+    return rc, status, last_line(out)
+
+
+def check_adoption(tmp):
+    d = tmp / "filled"
+    rc, out, err = stamper(d, "--no-git")
+    need(rc == 0, f"stamper exit {rc}: {tail(err or out)}")
+    today = datetime.date.today().isoformat()
+    write(d / "agent" / "STATUS.md",
+          "# STATUS — read at every session start; at most 30 lines; update whenever a line changes\n"
+          "Goal: a small example project for the self-test.\n"
+          f"State ({today}): the example builds and its test passes.\n"
+          "Machine changes (outside this folder, each with how to undo it): none.\n"
+          "Pending restore: none.\n"
+          "In flight (started, not finished; with its task file): none.\n"
+          "Next: nothing; this project only exists for the self-test.\n")
+    tools = (d / "agent" / "TOOLS.md").read_text(encoding="utf-8").split("\n")[0]
+    write(d / "agent" / "TOOLS.md", tools + "\n- self-test — runs the example test — `python3 -c pass` — "
+          f"python3 — verified {today}\n")
+    prompt = d / "agent" / "review" / "REVIEW_PROMPT.md"
+    text = prompt.read_text(encoding="utf-8")
+    write(prompt, re.sub(r"(?m)^- <[^\n]*>$", "- every function returns a value on every path", text))
+    git(d, "init", "-q")
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "-m", "chore: adopt the playbook")
+    rc, status, last = adoption_list(d)
+    need(rc == 0 and last.startswith("adoption-check: OK"), f"filled project: {last}")
+    write(d / "agent" / "review" / "runs" / "report.md", "# Review\n- <one line per rule or invariant>\n")
+    rc, _, last = adoption_list(d)
+    need(rc == 0, f"a review report fails adoption-check: {last}")
+    rule = next((ln for ln in (PB / "README.md").read_text(encoding="utf-8").splitlines()
+                 if re.match(r"^- CO\d+ (HARD )?WHEN ", ln)), None)
+    need(rule, "README.md has no core rule to copy")
+    copied = "- " + rule.split(" WHEN ", 1)[1].join(["WHEN ", ""])
+    defects = [  # (check id(s) that must flip to FAIL, file, new text or None for "append", text)
+        (("A6", "A7"), "agent/STATUS.md", (PB / "templates" / "project" / "agent" / "STATUS.md").read_text(
+            encoding="utf-8").replace("{{TODAY}}", today)),
+        (("A9",), "agent/TOOLS.md", tools + "\n- self-test — runs the example test — `python3 -c pass` — "
+         f"python3 — verified {today}\n- build — builds it — `python3 -c pass` — python3\n"),
+        (("A10",), "agent/LEARNINGS.md", None, copied + "\n"),
+        (("A4",), "CLAUDE.md", None,
+         "Reusable lessons (rules, workflows, tools another project could use) go to the playbook.\n"),
+    ]
+    for i, defect in enumerate(defects):
+        ids, rel = defect[0], defect[1]
+        c = tmp / f"defect{i}"
+        shutil.copytree(d, c)
+        if defect[2] is None:
+            with open(c / rel, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(defect[3])
+        else:
+            write(c / rel, defect[2])
+        git(c, "commit", "-q", "-am", "test: plant a defect")
+        rc, st, last = adoption_list(c)
+        need(rc == 1, f"{rel} defect: adoption-check still says {last}")
+        need(any(status.get(x) == "PASS" and st.get(x) == "FAIL" for x in ids),
+             f"{rel} defect did not flip {'/'.join(ids)} from PASS to FAIL")
+
+
+CHECKS = [
+    ("lint-tree", check_lint_tree),
+    ("lint-proofs", check_lint_selftest),
+    ("stamper-twice", check_stamper_twice),
+    ("stamper-adopt", check_stamper_adopt),
+    ("stamper-links", check_stamper_links),
+    ("code-review", check_code_review),
+    ("lock", check_lock),
+    ("route-gate", check_route_gate),
+    ("stages", check_stages),
+    ("idle-check", check_idle_check),
+    ("adoption-check", check_adoption),
+]
+
+
+def main():
+    verbose = "--verbose" in sys.argv[1:]
+    extra = [a for a in sys.argv[1:] if a != "--verbose"]
+    if extra:
+        if extra[0] in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        print(f"selftest: ERROR — unknown argument {extra[0]} (usage: python3 bin/selftest [--verbose])")
+        return 2
+    tmp = Path(tempfile.mkdtemp(prefix="playbook-selftest-"))
+    failed = []
+    try:
+        for name, fn in CHECKS:
+            sub = tmp / name
+            sub.mkdir()
+            try:
+                fn(sub)
+                if verbose:
+                    print(f"PASS {name}")
+            except Failed as e:
+                failed.append((name, str(e)))
+                print(f"FAIL {name}: {e}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if failed:
+        print(f"selftest: FAIL — {failed[0][0]}: {failed[0][1]}")
+        return 1
+    print(f"selftest: OK — {len(CHECKS)} checks")
+    return 0
+
+
+if __name__ == "__main__":
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    try:
+        code = main()
+    except KeyboardInterrupt:
+        print("selftest: ERROR — interrupted")
+        code = 2
+    except BaseException as e:  # a crash of the self-test itself must never look like a pass
+        print(f"selftest: ERROR — {type(e).__name__}: {e}")
+        code = 2
+    sys.stdout.flush()
+    sys.exit(code)
