@@ -6,3 +6,5 @@
 - AU5 WHEN the user asks you to pause, hold or stop launching things -> launch nothing (run, build, window) until released, then one at a time while they use the machine. Why: they need the machine now.
 - AU6 WHEN a user message arrives mid-task -> add it to the plan by priority; switch at once only if it says so or blocks the current step. Why: dropped steps leave half-done state.
 - AU7 WHEN a later step needs a long unattended operation (download, install, build) -> start it in the background as soon as you know of it, then continue other work. Why: waiting later costs hours; starting costs nothing.
+- AU8 WHEN the host turns each new listening port into a prompt (a phone's Linux VM: every port from 1024) -> run port-opening tests in a private network whose ports sit below that range, as your own user id. Why: each test server interrupts the owner.
+  Check: the host's log of forwarded ports stays empty during a full test run.
