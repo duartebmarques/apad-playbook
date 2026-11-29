@@ -8,3 +8,5 @@
 - VC6 WHEN you use the hosting command-line tool in a fork -> name the repository on every call (`gh -R <owner>/<repo> …`). Why: the default may resolve to the upstream.
 - VC7 WHEN you set up a repository -> install git hooks: pre-commit runs the project's fast lint if it has one, pre-push runs the self-test. Why: hooks enforce what notes only ask.
   Not when: adopting a project; ask first (AD7).
+- VC8 WHEN you replay local commits onto an upstream that may have squash-merged them -> first test whether the upstream already holds them all, and if so reset to the upstream instead of rebasing. Why: a squash-merge makes the original commits clash with their own merged copy.
+  Check: `git merge-tree --write-tree @{u} HEAD` prints the same tree as `git rev-parse @{u}^{tree}`.
