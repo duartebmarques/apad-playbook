@@ -16,7 +16,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   ERROR on an unknown stage or a bad range;
   bin/idle-check: usage error, and the UNSUPPORTED line on systems without a probe;
   bin/adoption-check: a filled project passes (also with a review report present), and each planted defect
-  flips its check.
+  flips its check; --templates runs only A3-A5 and fails only on a template defect.
 Last line, always exactly one:
   selftest: OK — <n> checks                 exit 0
   selftest: FAIL — <check>: <why>           exit 1 (the first failing check; --verbose lists every check)
@@ -488,6 +488,16 @@ def check_adoption(tmp):
         need(rc == 1, f"{rel} defect: adoption-check still says {last}")
         need(any(status.get(x) == "PASS" and st.get(x) == "FAIL" for x in ids),
              f"{rel} defect did not flip {'/'.join(ids)} from PASS to FAIL")
+        rc, out, err = py("adoption-check", c, "--templates")
+        need((rc == 1) == ("A4" in ids), f"{rel} defect, --templates: exit {rc}: {last_line(out) or tail(err)}")
+    rc, out, err = py("adoption-check", d, "--templates", "--list")
+    ran = re.findall(r"(?m)^(?:PASS|FAIL|BLOCKED|SKIP) (A\d+) ", out)
+    need(rc == 0 and ran == ["A3", "A4", "A5"], f"--templates on the filled project: exit {rc}, ran {ran}")
+    gone = tmp / "template-gone"
+    shutil.copytree(d, gone)
+    os.remove(gone / "agent" / "PIPELINE.md")
+    rc, out, err = py("adoption-check", gone, "--templates")
+    need(rc == 1 and "A5 " in last_line(out), f"a missing state file, --templates: exit {rc}: {last_line(out) or tail(err)}")
 
 
 CHECKS = [
