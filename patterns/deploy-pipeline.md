@@ -2,7 +2,8 @@
 - DP1 WHEN a file exists in several copies -> edit only its canonical source (the copy the others are generated from), then regenerate them. Why: hand-edited copies diverge.
 - DP2 WHEN you deploy -> use one script that runs the tests, stops on failure, copies from the canonical source and installs on the target; list each artifact and target path in agent/TOOLS.md. Why: unnamed copy steps waste hours.
 - DP3 WHEN the user starts the target the same way each time (app launch, virtual machine start) -> trigger the deploy from that start. Why: the user always runs the latest copy.
-- DP4 WHEN you deployed, packaged or released, or are about to say a fix is ready -> on the installed or shipped copy check its version, `diff` it with the source, run a smoke test and a real end-to-end test. Why: users run the installed copy.
+- DP4 WHEN you are about to say a fix is ready or ask the user to try it -> first ship it through the channel their installed copy updates from (release, pre-release, deploy). Why: users run the installed copy, which a pushed commit does not reach.
+  Check: on the shipped copy, its version, a `diff` with the source, a smoke test and a real end-to-end test.
 - DP5 WHEN the installed version is new but the behaviour is old -> check the other deployed pieces (launch settings, startup files, caches) before the binary. Why: a stale side file overrides the binary.
 - DP6 WHEN you tag a release -> tag only a commit whose CI run you opened and saw pass; on a failed or missing status, open the run: it may still be running. Why: a tag is permanent; a bad one burns the version.
 - DP7 WHEN you write CI configuration -> pin runner images to a version (`ubuntu-24.04`) instead of `-latest`. Why: image updates break builds overnight.
