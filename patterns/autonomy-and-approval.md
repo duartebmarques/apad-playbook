@@ -3,6 +3,7 @@
 - AU2 WHEN told to work until a time or condition -> work through the plan; log open questions in the task file and take the next item instead of waiting. Why: an ended turn idles the session.
 - AU3 WHEN the user grants a lasting permission or states a standing rule -> add it to agent/RULES.md and follow it until revoked. Why: later sessions cannot see this chat.
 - AU4 WHEN a tool permission is missing or agents gain a tool -> request it at once, or add the tool to the project's permission allowlist if you may edit it. Why: unanswered prompts block unattended runs.
+  Check: for a helper that may read planted text, allow exact commands only; one free argument (`git diff --no-index`, `--output=`, `commit -F`) reads or writes any file.
 - AU5 WHEN the user asks you to pause, hold or stop launching things -> launch nothing (run, build, window) until released, then one at a time while they use the machine. Why: they need the machine now.
 - AU6 WHEN a user message arrives mid-task -> add it to the plan by priority; switch at once only if it says so or blocks the current step. Why: dropped steps leave half-done state.
 - AU7 WHEN a later step needs a long unattended operation (download, install, build) -> start it in the background as soon as you know of it, then continue other work. Why: waiting later costs hours; starting costs nothing.
