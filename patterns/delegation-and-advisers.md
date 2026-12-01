@@ -13,3 +13,5 @@
 - DL10 WHEN the user operates a live run themselves -> only observe: read its evidence, log what ran and what was missing; change no code until asked. Why: code changes mid-run spoil the user's test.
 - DL11 WHEN you start a headless model -> cap the run budget; drop parent-session variables and API keys the user did not set. Why: stray keys cost money; parent variables mark it nested.
 - DL12 WHEN a change is finished -> run one independent review and test pass on the final range (`<base>..HEAD`, its stages from `bin/stages`) instead of one per intermediate commit. Why: intermediate reviews judge code later commits replace.
+- DL13 WHEN a change belongs in a repository other than your session's own -> hand it to a helper that first runs CO1 there and commits it, instead of editing it yourself. Why: a session applies only its own project's rules.
+  Ex: a session of project A would edit, commit or push repository B.
