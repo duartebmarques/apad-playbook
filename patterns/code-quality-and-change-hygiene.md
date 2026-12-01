@@ -12,3 +12,4 @@
 - CQ11 WHEN software must run on several operating systems -> write the logic once and put system-specific calls (processes, URLs, dialogs, permissions, shortcuts, quoting, cross-drive moves, path limits) in one small module per system. Why: scattered system checks break silently.
   Check: a test comparing file content pins the checkout's line endings (`core.autocrlf=false` or `.gitattributes`).
 - CQ12 WHEN you start a subprocess -> pass an argument list, not a shell string, and an environment copy, one key per variable (Windows: `Path`); show commands built from user input first; test another program's command string in its shells. Why: quoting and names differ per system.
+- CQ13 WHEN you write a tool that publishes, pushes or deletes -> refuse every argument it does not know, and an option missing its value, before any step runs. Why: a `--help` or a typo otherwise runs the real action.

@@ -12,3 +12,5 @@
 - DP10 WHEN you push while earlier CI runs of the branch are queued or running -> cancel them, and keep CI use within the minutes budget agent/RULES.md names. Why: obsolete runs burn the budget.
 - DP11 WHEN you push a change -> count it done only when its hosted run is green with no warning annotation; let a tool, not a person, compare action majors and runner images with their latest releases. Why: deprecations and red runs that nobody reads pile up.
 - DP12 WHEN a hosted check fails after the same check passed locally -> first make the local run reproduce it (fresh clone, runner environment, load), then fix the product; push once, when it passes there. Why: patching by push turns CI into the experiment.
+- DP13 WHEN a release carries a package installed copies update from -> also publish the archive people unpack by hand, holding the same identity file (source repository, version, hashes). Why: a generated source archive lacks it, so its copies find no update.
+  Check: a copy unpacked from it, and an old copy updated from it, both find the next release.
