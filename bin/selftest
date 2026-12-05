@@ -4,7 +4,8 @@
 usage: python3 bin/selftest [--verbose]
 It works only in temporary folders, opens no window and changes nothing outside them. It runs:
   the rule lint on this tree (--strict) and the lint's own proofs (--selftest, with its leak corpus);
-  bin/new-project twice (the second run only prints `skip`) and with --adopt on an old-style CLAUDE.md;
+  bin/new-project twice (the second run only prints `skip` and `already on`; the routing hook is switched on) and
+  with --adopt on an old-style CLAUDE.md;
   bin/code-review --no-model for PASS, FINDINGS and ERROR, the default checks script, "nothing reviewed", and a
   range with shell characters refused;
   bin/lock: take, BUSY, release (only your own), a stale file raced by 12 takers, a command under the lock,
@@ -18,8 +19,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   ERROR on an unknown stage or a bad range;
   bin/idle-check: usage error, and the UNSUPPORTED line on systems without a probe;
   bin/adoption-check: a filled project passes (also with a review report present), and each planted defect
-  flips its check (A12: CLAUDE.md without the session-start instruction to read the README); --templates runs
-  only A3-A5 and fails only on a template defect.
+  flips its check (A12: CLAUDE.md without a working @-import of CORE.md; A13: no route-gate hook); --templates
+  runs only A3-A5, A12, A13 and fails only on a template defect.
 Last line, always exactly one:
   selftest: OK — <n> checks                 exit 0
   selftest: FAIL — <check>: <why>           exit 1 (the first failing check; --verbose lists every check)
@@ -140,6 +141,11 @@ def check_stamper_twice(tmp):
     rc, out, err = stamper(d, "--no-git")
     need(rc == 0, f"first run exit {rc}: {tail(err or out)}")
     lines = out.strip().splitlines()
+    need(lines and lines[-1] == "route-gate: switched on in .claude/settings.local.json",
+         f"first run did not switch the routing hook on: {tail(out)}")
+    hook = (d / ".claude" / "settings.local.json").read_text(encoding="utf-8")
+    need("bin/route-gate" in json.loads(hook)["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "hook command wrong")
+    lines = lines[:-1]
     need(lines and all(re.match(r"^new  \S", ln) for ln in lines), f"first run printed: {tail(out)}")
     tpl = [p.relative_to(PB / "templates" / "project").as_posix()
            for p in (PB / "templates" / "project").rglob("*") if p.is_file()]
@@ -149,7 +155,8 @@ def check_stamper_twice(tmp):
     before = snapshot(d)
     rc, out, err = stamper(d, "--no-git")
     lines = out.strip().splitlines()
-    need(rc == 0 and lines and all(ln.startswith("skip ") for ln in lines), f"second run printed: {tail(out)}")
+    need(rc == 0 and lines and lines[-1].startswith("route-gate: already on") and
+         all(ln.startswith("skip ") for ln in lines[:-1]), f"second run printed: {tail(out)}")
     need(snapshot(d) == before, "second run changed files")
 
 
@@ -510,9 +517,9 @@ def check_adoption(tmp):
     write(d / "agent" / "review" / "runs" / "report.md", "# Review\n- <one line per rule or invariant>\n")
     rc, _, last = adoption_list(d)
     need(rc == 0, f"a review report fails adoption-check: {last}")
-    rule = next((ln for ln in (PB / "README.md").read_text(encoding="utf-8").splitlines()
+    rule = next((ln for ln in (PB / "CORE.md").read_text(encoding="utf-8").splitlines()
                  if re.match(r"^- CO\d+ (HARD )?WHEN ", ln)), None)
-    need(rule, "README.md has no core rule to copy")
+    need(rule, "CORE.md has no core rule to copy")
     copied = "- " + rule.split(" WHEN ", 1)[1].join(["WHEN ", ""])
     defects = [  # (check id(s) that must flip to FAIL, file, new text or None for "append", text)
         (("A6", "A7"), "agent/STATUS.md", (PB / "templates" / "project" / "agent" / "STATUS.md").read_text(
@@ -524,9 +531,11 @@ def check_adoption(tmp):
          "Reusable lessons (rules, workflows, tools another project could use) go to the playbook.\n"),
     ]
     stamped = (d / "CLAUDE.md").read_text(encoding="utf-8")
-    need("at session start read its README.md" in stamped, "the stamped CLAUDE.md lacks the session-start instruction")
-    defects.append((("A12",), "CLAUDE.md", stamped.replace("at session start read its README.md and follow it",
-                                                          "its pattern files apply")))
+    imp = re.search(r"@\S+/CORE\.md", stamped)
+    need(imp, "the stamped CLAUDE.md does not import CORE.md")
+    defects.append((("A12",), "CLAUDE.md", stamped.replace(imp.group(0), "its CORE.md")))
+    defects.append((("A12",), "CLAUDE.md", stamped.replace(imp.group(0), imp.group(0)[:-8] + "/x/CORE.md")))
+    defects.append((("A13",), ".claude/settings.local.json", "{}\n"))
     for i, defect in enumerate(defects):
         ids, rel = defect[0], defect[1]
         c = tmp / f"defect{i}"
@@ -536,17 +545,18 @@ def check_adoption(tmp):
                 fh.write(defect[3])
         else:
             write(c / rel, defect[2])
-        git(c, "commit", "-q", "-am", "test: plant a defect")
+        if not rel.startswith(".claude/"):  # the hook settings are git-ignored
+            git(c, "commit", "-q", "-am", "test: plant a defect")
         rc, st, last = adoption_list(c)
         need(rc == 1, f"{rel} defect: adoption-check still says {last}")
         need(any(status.get(x) == "PASS" and st.get(x) == "FAIL" for x in ids),
              f"{rel} defect did not flip {'/'.join(ids)} from PASS to FAIL")
         rc, out, err = py("adoption-check", c, "--templates")
-        templated = "A4" in ids or "A12" in ids  # a changed playbook block also fails A4, which --templates runs
+        templated = bool({"A4", "A12", "A13"} & set(ids))  # --templates runs A3-A5, A12 and A13
         need((rc == 1) == templated, f"{rel} defect, --templates: exit {rc}: {last_line(out) or tail(err)}")
     rc, out, err = py("adoption-check", d, "--templates", "--list")
     ran = re.findall(r"(?m)^(?:PASS|FAIL|BLOCKED|SKIP) (A\d+) ", out)
-    need(rc == 0 and ran == ["A3", "A4", "A5"], f"--templates on the filled project: exit {rc}, ran {ran}")
+    need(rc == 0 and ran == ["A3", "A4", "A5", "A12", "A13"], f"--templates on the filled project: exit {rc}, ran {ran}")
     gone = tmp / "template-gone"
     shutil.copytree(d, gone)
     os.remove(gone / "agent" / "PIPELINE.md")

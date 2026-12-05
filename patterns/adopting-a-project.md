@@ -10,7 +10,7 @@
 - AD7 WHEN the plan contains a change that is not purely additive inside the project folder -> ask about that item separately and do it only after a yes. Why: such changes are hard to undo.
   Check: ask for CI, hooks, permission files, moves, renames, installs, deletions, rewrites, history changes and anything outside the folder, pushes included.
 - AD8 WHEN the plan is approved -> work on a dedicated branch (`git switch -c adopt-playbook`, or AD2's worktree) in small commits, one per plan step; push only if the plan allows it; the user merges. Why: every step stays reviewable and revertible.
-- AD9 WHEN you add the playbook files or update them after a playbook change -> run `<playbook>/bin/new-project <folder> --adopt`. Why: one stamper keeps every project identical.
+- AD9 WHEN you add the playbook files or update them after a playbook change -> run `<playbook>/bin/new-project <folder> --adopt`; its git-ignored routing hook needs no AD7 question. Why: one stamper keeps every project identical.
 - AD10 WHEN the project already has instruction files -> merge into them instead of overwriting: keep every line, add a CLAUDE.md line naming each other instruction file as binding, and ask the user about contradictions. Why: existing rules are the user's.
 - AD11 WHEN you write into the project -> write only facts about this project; point to the playbook instead of copying its rules. Why: copies go stale and double the reading.
 - AD12 WHEN the project already has notes, plans or to-do files -> leave them in place; summarise their facts in the matching agent/ file, linking the original. Why: moved text breaks references.

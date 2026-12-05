@@ -3,14 +3,15 @@
 
 usage: python3 route-gate          (the pending tool call as JSON on standard input)
        python3 route-gate --list   (print the table: route file, what triggers it)
+       python3 route-gate --install <project folder>   (switch the hook on there; prints one line)
 
-An agent that read README.md often acts from the core rules alone and never opens the file its next step routes to.
+An agent that has the core rules (CORE.md) often acts from the core rules alone and never opens the file its next step routes to.
 This hook is keyed on the step itself (the tool call), not on how the task was worded: the first time a session is
 about to do a routed kind of step without having opened that route file, the step is held back ONCE with one line
 naming the file; the repeat goes through. A route file counts as opened when a tool call names it (read, cat, grep).
 Each helper (its `agent_id`) counts as a session of its own: a route told to or opened by one helper is not counted
 for the coordinator or for another helper, and the other way round.
-The session the user talks to is the coordinator (README CO20): its first edit of a code file (not a state file, task
+The session the user talks to is the coordinator (CORE.md CO20): its first edit of a code file (not a state file, task
 file, doc or this playbook's own text) is held back once per session with one line naming the coordinator profile and
 DL1; the repeat goes through. A helper (a call carrying `agent_id`, or an `agent_type` other than coordinator) is
 never held for that.
@@ -20,11 +21,15 @@ edit, `notebook_path` for a notebook edit), `session_id`, `cwd` (the project fol
 itself allows the call. State: one small file per session and per helper in it (session.agent.json) in a folder of this user only: route-gate in the folder
 agentic-pipeline-playbook of the user's local data folder (%LOCALAPPDATA% on Windows, else $XDG_STATE_HOME, else
 .local/state in the home folder); files older than 14 days are removed.
-Run it as the project's pre-tool hook command, in git-ignored settings.
+Run it as the project's pre-tool hook command, in git-ignored settings: `--install` adds it to the folder's
+.claude/settings.local.json (keeping what is there; nothing when a route-gate hook is already set) and lists that
+file in the repository's info/exclude unless git already ignores it. Exit 0 installed or already there; 2 = bad
+folder or unreadable settings (nothing written).
 """
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -58,7 +63,7 @@ FILES = [
 HELPERS = ("delegation-and-advisers", "starting a helper")
 OWN = ("CONTRIBUTING", "changing the playbook")
 COORD = "coordinator"  # pseudo route: the first code edit of the session the user talks to
-COORD_LINE = ("This session is the coordinator (README CO20): settle the design and hand the building to a role "
+COORD_LINE = ("This session is the coordinator (CORE.md CO20): settle the design and hand the building to a role "
               "agent; see {profile} and DL1 in {dl}. Edit code yourself only for a change of one file and a few "
               "lines; then repeat the step.")
 
@@ -139,7 +144,61 @@ def prune(d, keep_s=14 * 86400):
             pass
 
 
+def install(folder):
+    if not os.path.isdir(folder):
+        print(f"route-gate: no folder {folder}", file=sys.stderr)
+        return 2
+    rel = os.path.join(".claude", "settings.local.json")
+    path = os.path.join(folder, rel)
+    cfg = {}
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                cfg = json.load(f)
+            assert isinstance(cfg, dict)
+        except Exception:
+            print(f"route-gate: {path} is not a JSON object: fix it first; nothing written", file=sys.stderr)
+            return 2
+    pre = cfg.setdefault("hooks", {}).setdefault("PreToolUse", [])
+    if any("route-gate" in str(h.get("command", "")) for e in pre if isinstance(e, dict)
+           for h in e.get("hooks") or [] if isinstance(h, dict)):
+        print(f"route-gate: already on in {rel}")
+    else:
+        script = os.path.abspath(__file__).replace("\\", "/")
+        pre.append({"matcher": "*", "hooks": [{"type": "command",
+                                                "command": f'"{sys.executable}" "{script}"'.replace("\\", "/")}]})
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(cfg, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, path)
+        print(f"route-gate: switched on in {rel}")
+    git = lambda *a: subprocess.run(["git", "-C", folder, *a], capture_output=True, text=True)
+    try:
+        top = git("rev-parse", "--show-toplevel").stdout.strip()
+        own = top and os.path.realpath(top) == os.path.realpath(folder)  # never a parent repository's exclude
+        if own and git("check-ignore", "-q", rel).returncode != 0:
+            ex = git("rev-parse", "--git-path", "info/exclude").stdout.strip()
+            ex = ex if os.path.isabs(ex) else os.path.join(folder, ex)
+            os.makedirs(os.path.dirname(ex), exist_ok=True)
+            with open(ex, "a", encoding="utf-8") as f:
+                f.write("\n.claude/settings.local.json\n")
+    except OSError:
+        pass  # no git: nothing to ignore
+    return 0
+
+
 def main():
+    if sys.argv[1:2] == ["--install"]:
+        if len(sys.argv) != 3:
+            print("usage: route-gate --install <project folder>", file=sys.stderr)
+            return 2
+        try:
+            return install(sys.argv[2])
+        except Exception as e:
+            print(f"route-gate: install failed ({type(e).__name__}: {e}); see the file above", file=sys.stderr)
+            return 2
     if "--list" in sys.argv[1:]:
         for stem, what, _ in SHELL + FILES + [HELPERS + ("",), OWN + ("",)]:
             print(f"{stem}: {what}")
