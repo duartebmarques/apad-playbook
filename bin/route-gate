@@ -8,9 +8,13 @@ An agent that read README.md often acts from the core rules alone and never open
 This hook is keyed on the step itself (the tool call), not on how the task was worded: the first time a session is
 about to do a routed kind of step without having opened that route file, the step is held back ONCE with one line
 naming the file; the repeat goes through. A route file counts as opened when a tool call names it (read, cat, grep).
+The session the user talks to is the coordinator (README CO20): its first edit of a code file (not a state file, task
+file, doc or this playbook's own text) is held back once per session with one line naming the coordinator profile and
+DL1; the repeat goes through. A helper (a call carrying `agent_id`, or an `agent_type` other than coordinator) is
+never held for that.
 
 Input (the harness's hook protocol): `tool_name`, `tool_input` (`command` for a shell call, `file_path` for an
-edit), `session_id`. Exit 0 = go on; exit 2 = held back, the reason on standard error. A failure of the hook
+edit), `session_id`, `cwd` (the project folder), and `agent_id` / `agent_type` when the call comes from a helper or a session started as a role. Exit 0 = go on; exit 2 = held back, the reason on standard error. A failure of the hook
 itself allows the call. State: one small file per session in a folder of this user only: route-gate in the folder
 agentic-pipeline-playbook of the user's local data folder (%LOCALAPPDATA% on Windows, else $XDG_STATE_HOME, else
 .local/state in the home folder); files older than 14 days are removed.
@@ -42,18 +46,55 @@ SHELL = [
      r"\b(adoption-check|new-project\b.*--adopt)\b"),
 ]
 # (route file stem, what triggers it, pattern on the path of a file about to be written)
+CODE = r"\.(py|js|mjs|cjs|ts|tsx|jsx|c|h|cc|cpp|cs|rs|go|sh|ps1|rb|java|kt|swift|php|lua|vue|svelte|html|css)$"
+NOT_CODE = r"^(agent|docs)/"  # state files, task files and docs, relative to the project folder
 FILES = [
     ("state-files", "recording a task, lesson, idea or defect",
      r"/agent/(tasks/|LEARNINGS|IDEAS|EXPERIMENTS|KNOWN_ISSUES)"),
-    ("code-quality-and-change-hygiene", "changing code",
-     r"\.(py|js|ts|tsx|jsx|c|h|cc|cpp|rs|go|sh|rb|java|kt|swift|php|lua)$"),
+    ("code-quality-and-change-hygiene", "changing code", CODE),
 ]
 HELPERS = ("delegation-and-advisers", "starting a helper")
 OWN = ("CONTRIBUTING", "changing the playbook")
+COORD = "coordinator"  # pseudo route: the first code edit of the session the user talks to
+COORD_LINE = ("This session is the coordinator (README CO20): settle the design and hand the building to a role "
+              "agent; see {profile} and DL1 in {dl}. Edit code yourself only for a change of one file and a few "
+              "lines; then repeat the step.")
 
 
 def path_of(stem):
     return os.path.join(PLAYBOOK, "CONTRIBUTING.md" if stem == "CONTRIBUTING" else os.path.join("patterns", stem + ".md"))
+
+
+def writes_file(tool, inp):
+    """The path a writing tool is about to change, '' for a shell call or a reading tool."""
+    path = inp.get("file_path") if isinstance(inp.get("file_path"), str) else ""
+    if not path or isinstance(inp.get("command"), str) and inp.get("command"):
+        return ""
+    if re.match(r"(?i)(read|view|open|grep|glob|search|list|ls)", tool):
+        return ""
+    return path.replace("\\", "/")
+
+
+def in_playbook(rel):
+    return rel.startswith(PLAYBOOK.replace("\\", "/") + "/")
+
+
+def is_helper(call):
+    """A helper started for one job, or a session started as a role other than the coordinator."""
+    agent_type = str(call.get("agent_type") or "").strip().lower()
+    return bool(call.get("agent_id")) or bool(agent_type and agent_type != COORD)
+
+
+def coordinator_due(call, tool, inp):
+    rel = writes_file(tool, inp)
+    if not rel or not re.search(CODE, rel, re.I) or in_playbook(rel) or is_helper(call):
+        return False
+    cwd = str(call.get("cwd") or "").replace("\\", "/").rstrip("/")
+    if cwd and rel.startswith(cwd + "/"):
+        rel = rel[len(cwd) + 1:]
+    elif os.path.isabs(rel) or re.match(r"[A-Za-z]:/", rel):
+        rel = re.sub(r"^.*?/(?=(agent|docs)/)", "", rel)  # project folder unknown: any agent/ or docs/ counts
+    return not re.search(NOT_CODE, rel)
 
 
 def routes_for(tool, inp):
@@ -61,10 +102,9 @@ def routes_for(tool, inp):
     cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
     if cmd:
         want += [stem for stem, _, rx in SHELL if re.search(rx, cmd)]
-    path = inp.get("file_path") if isinstance(inp.get("file_path"), str) else ""
-    if path and not cmd and not re.match(r"(?i)(read|view|open|grep|glob|search|list|ls)", tool):  # a tool that writes the file
-        rel = path.replace("\\", "/")
-        if rel.startswith(PLAYBOOK.replace("\\", "/") + "/"):
+    rel = writes_file(tool, inp)
+    if rel:
+        if in_playbook(rel):
             want.append(OWN[0])
         else:
             for stem, _, rx in FILES:
@@ -119,17 +159,22 @@ def main():
         if stem not in st["read"]:
             st["read"].append(stem)
     todo = [s for s in routes_for(tool, inp) if s not in st["read"] and s not in st["told"] and os.path.exists(path_of(s))]
-    st["told"] += todo
+    coord = coordinator_due(call, tool, inp) and COORD not in st["told"]
+    st["told"] += todo + ([COORD] if coord else [])
     tmp = f"{state_file}.{os.getpid()}.tmp"
     with open(tmp, "w") as f:
         json.dump(st, f)
     os.replace(tmp, state_file)
     if new:
         prune(d)  # a new session: drop the state of sessions long gone
-    if not todo:
+    if not todo and not coord:
         return 0
-    print(f"Playbook route for this step: read {', '.join(path_of(s) for s in todo)} first (once per session), "
-          "then repeat the step.", file=sys.stderr)
+    if coord:
+        print(COORD_LINE.format(profile=os.path.join(PLAYBOOK, "agents", "coordinator", "PROFILE.md"),
+                                dl=path_of(HELPERS[0])), file=sys.stderr)
+    if todo:
+        print(f"Playbook route for this step: read {', '.join(path_of(s) for s in todo)} first (once per session), "
+              "then repeat the step.", file=sys.stderr)
     return 2
 
 

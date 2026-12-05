@@ -10,13 +10,15 @@ It works only in temporary folders, opens no window and changes nothing outside 
   bin/lock: take, BUSY, release (only your own), a stale file raced by 12 takers, a command under the lock,
   and the hook: block, override, `take -- cmd` and chained commands blocked, stop tools allowed;
   bin/route-gate: a routed step is held back once naming its route file, never twice, never after the file was
-  opened, never an unrouted step; a broken call is allowed;
+  opened, never an unrouted step; the first code edit of a session is held once naming the coordinator, never
+  in a helper or for a state file, doc or the playbook; a broken call is allowed;
   bin/stages: a fixture project's stage map gives the due stages in pipeline order (rename, nested pattern,
   file-name pattern, a folder pattern only at the project root, no change), the default map without one, and
   ERROR on an unknown stage or a bad range;
   bin/idle-check: usage error, and the UNSUPPORTED line on systems without a probe;
   bin/adoption-check: a filled project passes (also with a review report present), and each planted defect
-  flips its check; --templates runs only A3-A5 and fails only on a template defect.
+  flips its check (A12: CLAUDE.md without the session-start instruction to read the README); --templates runs
+  only A3-A5 and fails only on a template defect.
 Last line, always exactly one:
   selftest: OK — <n> checks                 exit 0
   selftest: FAIL — <check>: <why>           exit 1 (the first failing check; --verbose lists every check)
@@ -355,6 +357,25 @@ def check_route_gate(tmp):
                       ("Edit", {"file_path": "/work/proj/agent/STATUS.md"}), ("Edit", {"file_path": "/work/proj/notes.txt"})):
         rc, _, err = gate(call("d", tool, **inp))
         need(rc == 0, f"an unrouted step ({tool} {inp}) was held back: {tail(err)}")
+    # the session the user talks to: its first code edit is held once naming the coordinator profile and DL1
+    rc, _, err = gate(dict(call("k", "Edit", file_path="/work/proj/src/app.ts"), cwd="/work/proj"))
+    need(rc == 2 and "agents/coordinator/PROFILE.md".replace("/", os.sep) in err and "DL1" in err,
+         f"the first code edit of the session was not held with the coordinator line: exit {rc}, {tail(err)}")
+    rc, _, err = gate(dict(call("k", "Write", file_path="/work/proj/src/other.py"), cwd="/work/proj"))
+    need("coordinator" not in err, f"the coordinator line came twice in one session: {tail(err)}")
+    rc, _, err = gate(dict(call("k2", "Write", file_path="/work/proj/src/agent/core.py"), cwd="/work/proj"))
+    need(rc == 2 and "coordinator" in err, f"a code file in a src/agent/ folder was not held: exit {rc}, {tail(err)}")
+    for sid, extra, path in (("h1", {"agent_id": "x1", "agent_type": "backend"}, "/work/proj/src/app.ts"),
+                             ("h2", {"agent_type": "backend"}, "/work/proj/src/app.ts"),
+                             ("h3", {}, "/work/proj/agent/tasks/t.md"), ("h4", {}, "/work/proj/docs/SPEC.md"),
+                             ("h5", {}, "/work/proj/docs/build.py"), ("h6", {}, "/work/proj/agent/STATUS.md"),
+                             ("h7", {}, str(PB / "bin" / "route-gate.py")), ("h8", {}, "/work/proj/README.md")):
+        rc, _, err = gate(dict(call(sid, "Edit", file_path=path), cwd="/work/proj", **extra))
+        need("coordinator" not in err, f"the coordinator line for {path} {extra}: {tail(err)}")
+    rc, _, err = gate(dict(call("h9", "Read", file_path="/work/proj/src/app.ts"), cwd="/work/proj"))
+    need(rc == 0, f"reading a code file was held: exit {rc}, {tail(err)}")
+    rc, _, err = gate(dict(call("h10", "Edit", file_path="/work/proj/src/app.ts"), cwd="/work/proj", agent_type="coordinator"))
+    need(rc == 2 and "coordinator" in err, f"a session started as the coordinator was not held: exit {rc}, {tail(err)}")
     rc, _, err = gate("not json")
     need(rc == 0 and "allowed" in err, f"a broken call must be allowed: exit {rc}, {tail(err)}")
     sd = tmp / "state" / "agentic-pipeline-playbook" / "route-gate"
@@ -474,6 +495,10 @@ def check_adoption(tmp):
         (("A4",), "CLAUDE.md", None,
          "Reusable lessons (rules, workflows, tools another project could use) go to the playbook.\n"),
     ]
+    stamped = (d / "CLAUDE.md").read_text(encoding="utf-8")
+    need("at session start read its README.md" in stamped, "the stamped CLAUDE.md lacks the session-start instruction")
+    defects.append((("A12",), "CLAUDE.md", stamped.replace("at session start read its README.md and follow it",
+                                                          "its pattern files apply")))
     for i, defect in enumerate(defects):
         ids, rel = defect[0], defect[1]
         c = tmp / f"defect{i}"
@@ -489,7 +514,8 @@ def check_adoption(tmp):
         need(any(status.get(x) == "PASS" and st.get(x) == "FAIL" for x in ids),
              f"{rel} defect did not flip {'/'.join(ids)} from PASS to FAIL")
         rc, out, err = py("adoption-check", c, "--templates")
-        need((rc == 1) == ("A4" in ids), f"{rel} defect, --templates: exit {rc}: {last_line(out) or tail(err)}")
+        templated = "A4" in ids or "A12" in ids  # a changed playbook block also fails A4, which --templates runs
+        need((rc == 1) == templated, f"{rel} defect, --templates: exit {rc}: {last_line(out) or tail(err)}")
     rc, out, err = py("adoption-check", d, "--templates", "--list")
     ran = re.findall(r"(?m)^(?:PASS|FAIL|BLOCKED|SKIP) (A\d+) ", out)
     need(rc == 0 and ran == ["A3", "A4", "A5"], f"--templates on the filled project: exit {rc}, ran {ran}")
