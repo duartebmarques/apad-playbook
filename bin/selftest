@@ -10,7 +10,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   bin/lock: take, BUSY, release (only your own), a stale file raced by 12 takers, a command under the lock,
   and the hook: block, override, `take -- cmd` and chained commands blocked, stop tools allowed;
   bin/route-gate: a routed step is held back once naming its route file, never twice, never after the file was
-  opened, never an unrouted step; the first code edit of a session is held once naming the coordinator, never
+  opened, never an unrouted step; each helper is told and reads for itself, apart from the coordinator and
+  from other helpers; a notebook edit counts as a code edit; the first code edit of a session is held once naming the coordinator, never
   in a helper or for a state file, doc or the playbook; a broken call is allowed;
   bin/stages: a fixture project's stage map gives the due stages in pipeline order (rename, nested pattern,
   file-name pattern, a folder pattern only at the project root, no change), the default map without one, and
@@ -376,15 +377,42 @@ def check_route_gate(tmp):
     need(rc == 0, f"reading a code file was held: exit {rc}, {tail(err)}")
     rc, _, err = gate(dict(call("h10", "Edit", file_path="/work/proj/src/app.ts"), cwd="/work/proj", agent_type="coordinator"))
     need(rc == 2 and "coordinator" in err, f"a session started as the coordinator was not held: exit {rc}, {tail(err)}")
+    # a helper's calls carry the coordinator's session_id plus its own agent_id: each keeps its own told and read
+    pytest = {"command": "python3 -m pytest -q"}
+    for sid, first, then in (("p1", {}, {"agent_id": "x1"}), ("p2", {"agent_id": "x1"}, {}),
+                             ("p3", {"agent_id": "x1"}, {"agent_id": "x2"})):
+        rc, _, err = gate(dict(call(sid, "Shell", **pytest), **first))
+        need(rc == 2, f"the first test run ({sid} {first}) was not held: exit {rc}, {tail(err)}")
+        rc, _, err = gate(dict(call(sid, "Shell", **pytest), **then))
+        need(rc == 2 and "testing-and-evidence.md" in err,
+             f"a route told to {first or 'the coordinator'} counted for {then or 'the coordinator'}: exit {rc}, {tail(err)}")
+        rc, _, err = gate(dict(call(sid, "Shell", **pytest), **then))
+        need(rc == 0, f"the repeat for {then or 'the coordinator'} was held again: exit {rc}, {tail(err)}")
+    gate(dict(call("p4", "Read", file_path=str(PB / "patterns" / "code-review.md")), agent_id="x1"))
+    rc, _, err = gate(call("p4", "Shell", command="git merge feat"))
+    need(rc == 2 and "code-review.md" in err, f"a route file opened by a helper counted for the coordinator: exit {rc}, {tail(err)}")
+    rc, _, err = gate(dict(call("p4", "Shell", command="git merge feat"), agent_id="x1"))
+    need(rc == 0, f"a helper that opened its route file was held: exit {rc}, {tail(err)}")
+    # a notebook edit counts like Edit, Write and MultiEdit: routed and held once for the coordinator
+    rc, _, err = gate(dict(call("nb", "NotebookEdit", notebook_path="/work/proj/analysis/fit.ipynb", new_source="x=1"),
+                           cwd="/work/proj"))
+    need(rc == 2 and "coordinator" in err and "code-quality-and-change-hygiene.md" in err,
+         f"a notebook edit was not held like a code edit: exit {rc}, {tail(err)}")
+    rc, _, err = gate(dict(call("nb2", "NotebookEdit", notebook_path="/work/proj/analysis/fit.ipynb", new_source="x=1"),
+                           cwd="/work/proj", agent_id="x1"))
+    need(rc == 2 and "coordinator" not in err, f"a helper's notebook edit: exit {rc}, {tail(err)}")
     rc, _, err = gate("not json")
     need(rc == 0 and "allowed" in err, f"a broken call must be allowed: exit {rc}, {tail(err)}")
     sd = tmp / "state" / "agentic-pipeline-playbook" / "route-gate"
     need((sd / "a.json").is_file(), f"no per-user state file in {sd}")
-    old = sd / "gone.json"
-    write(old, '{"read": [], "told": []}')
-    os.utime(old, (time.time() - 15 * 86400,) * 2)
+    need((sd / "p1.x1.json").is_file(), f"no state file of its own for a helper in {sd}")
+    olds = [sd / "gone.json", sd / "gone.x1.json"]
+    for old in olds:
+        write(old, '{"read": [], "told": []}')
+        os.utime(old, (time.time() - 15 * 86400,) * 2)
     gate(call("e", "Shell", command="ls"))
-    need(not old.exists() and (sd / "e.json").is_file(), "a new session did not remove a state file older than 14 days")
+    need(not any(o.exists() for o in olds) and (sd / "e.json").is_file(),
+         "a new session did not remove the state files (session and helper) older than 14 days")
 
 
 def check_stages(tmp):

@@ -8,14 +8,16 @@ An agent that read README.md often acts from the core rules alone and never open
 This hook is keyed on the step itself (the tool call), not on how the task was worded: the first time a session is
 about to do a routed kind of step without having opened that route file, the step is held back ONCE with one line
 naming the file; the repeat goes through. A route file counts as opened when a tool call names it (read, cat, grep).
+Each helper (its `agent_id`) counts as a session of its own: a route told to or opened by one helper is not counted
+for the coordinator or for another helper, and the other way round.
 The session the user talks to is the coordinator (README CO20): its first edit of a code file (not a state file, task
 file, doc or this playbook's own text) is held back once per session with one line naming the coordinator profile and
 DL1; the repeat goes through. A helper (a call carrying `agent_id`, or an `agent_type` other than coordinator) is
 never held for that.
 
 Input (the harness's hook protocol): `tool_name`, `tool_input` (`command` for a shell call, `file_path` for an
-edit), `session_id`, `cwd` (the project folder), and `agent_id` / `agent_type` when the call comes from a helper or a session started as a role. Exit 0 = go on; exit 2 = held back, the reason on standard error. A failure of the hook
-itself allows the call. State: one small file per session in a folder of this user only: route-gate in the folder
+edit, `notebook_path` for a notebook edit), `session_id`, `cwd` (the project folder), and `agent_id` / `agent_type` when the call comes from a helper or a session started as a role. Exit 0 = go on; exit 2 = held back, the reason on standard error. A failure of the hook
+itself allows the call. State: one small file per session and per helper in it (session.agent.json) in a folder of this user only: route-gate in the folder
 agentic-pipeline-playbook of the user's local data folder (%LOCALAPPDATA% on Windows, else $XDG_STATE_HOME, else
 .local/state in the home folder); files older than 14 days are removed.
 Run it as the project's pre-tool hook command, in git-ignored settings.
@@ -46,7 +48,7 @@ SHELL = [
      r"\b(adoption-check|new-project\b.*--adopt)\b"),
 ]
 # (route file stem, what triggers it, pattern on the path of a file about to be written)
-CODE = r"\.(py|js|mjs|cjs|ts|tsx|jsx|c|h|cc|cpp|cs|rs|go|sh|ps1|rb|java|kt|swift|php|lua|vue|svelte|html|css)$"
+CODE = r"\.(ipynb|py|js|mjs|cjs|ts|tsx|jsx|c|h|cc|cpp|cs|rs|go|sh|ps1|rb|java|kt|swift|php|lua|vue|svelte|html|css)$"
 NOT_CODE = r"^(agent|docs)/"  # state files, task files and docs, relative to the project folder
 FILES = [
     ("state-files", "recording a task, lesson, idea or defect",
@@ -67,7 +69,7 @@ def path_of(stem):
 
 def writes_file(tool, inp):
     """The path a writing tool is about to change, '' for a shell call or a reading tool."""
-    path = inp.get("file_path") if isinstance(inp.get("file_path"), str) else ""
+    path = next((inp[k] for k in ("file_path", "notebook_path") if isinstance(inp.get(k), str) and inp[k]), "")
     if not path or isinstance(inp.get("command"), str) and inp.get("command"):
         return ""
     if re.match(r"(?i)(read|view|open|grep|glob|search|list|ls)", tool):
@@ -145,8 +147,9 @@ def main():
     call = json.load(sys.stdin)
     tool, inp = str(call.get("tool_name", "")), call.get("tool_input") or {}
     sid = re.sub(r"[^A-Za-z0-9_-]", "", str(call.get("session_id", "session")))[:60] or "session"
+    aid = re.sub(r"[^A-Za-z0-9_-]", "", str(call.get("agent_id") or ""))[:60]
     d = state_dir()
-    state_file = os.path.join(d, f"{sid}.json")
+    state_file = os.path.join(d, f"{sid}.{aid}.json" if aid else f"{sid}.json")  # a helper keeps its own state
     new = not os.path.exists(state_file)
     try:
         with open(state_file) as f:
