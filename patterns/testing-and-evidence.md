@@ -15,7 +15,7 @@
   Check: a test fails when a capability is in neither the interface nor a developer-only list.
 - TE15 WHEN a test needs the real environment -> start it as a user does, with each kind of setting a user's copy holds (sign-in method, config folder) and once on an empty home; test the shipped copy; restore prior state. Why: other settings change the answer.
 - TE16 WHEN a test checks a terminal program or screen -> drive it through a pseudo-terminal, send keys only at the expected prompt, assert on a file it writes; else capture the screen before it stops and diff with a reference. Why: screens re-render and clear on exit.
-  Check: start with one-time notices dismissed and test them on their own; one shown mid-test resizes or refocuses the screen under test.
+  Check: dismiss one-time notices first; one shown mid-test refocuses the screen.
 - TE17 WHEN a test harness starts processes -> stop them all in a cleanup block that runs on every exit path (`finally`, `trap cleanup EXIT`); state that must survive a kill also needs SG2's marker. Why: failed runs leave servers running.
-- TE18 WHEN checks fail -> make each print why (state, timings, log tail); if different ones fail from run to run, look first for one shared cause, in harness or product. Why: one fault fails many checks.
+- TE18 WHEN checks fail -> make each print why (state, timings, log tail); if they differ per run, run the unchanged base alone: passing alone means load: the hosted run gates (CO13); failing alone means an older fault. Why: one fault fails many checks.
   Check: a time limit is a floor measured in the same run plus a margin, net of harness stalls.
