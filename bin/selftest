@@ -60,6 +60,7 @@ def tail(text, n=300):
 
 def run(cmd, cwd=None, env=None, timeout=TIMEOUT):
     e = dict(os.environ)
+    e.setdefault("PYTHON", sys.executable)  # bin/new-project's Python where none is on PATH
     e.update(env or {})
     try:
         r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=e, capture_output=True, timeout=timeout,
