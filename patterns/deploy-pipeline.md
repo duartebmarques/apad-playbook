@@ -18,3 +18,5 @@
   Check: DP12's local reproduction is then a run on that branch.
 - DP15 WHEN a hosted CI job fails -> upload its logs and test output as a run artifact (Ex: `if: failure()` with actions/upload-artifact), redacting secrets first (CO8), so the failure reads without a rerun. Why: a runner-only log is lost at run end.
   Check: a job made to fail on purpose leaves its files in the run.
+- DP16 WHEN a hosted run fails and its logs cannot show why -> start a run by hand (manual trigger only) that opens a live shell limited to the owner's account; end it after the look. Why: a push rerun repeats the guess; an open shell reaches secrets.
+  Not when: the failure reproduces locally (DP12).
