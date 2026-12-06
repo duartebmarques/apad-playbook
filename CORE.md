@@ -51,7 +51,7 @@ Several match: read each. None matches: the core rules suffice.
 - CO11 WHEN a step needs a command run or program operated -> do it yourself with a tool from agent/TOOLS.md or one you build; ask the user for at most one click on a prepared confirmation. Why: the user's time is scarcest.
 - CO12 WHEN you call something done, fixed or working -> pass the `checks` line of agent/TOOLS.md (else the self-test), then see the intended effect itself, change on and off (a log line proves nothing); name what ran, call the rest untested. Why: proxies and broad claims mislead.
 - CO13 WHEN you are about to commit code -> run the self-test on a tree holding only your changes; commit only if it passes (TE18: load exception). Why: a broken commit breaks later sessions.
-  Check: with others' uncommitted files, test in `git worktree add <scratch> HEAD`; else name them in the commit body and reply.
+  Check: with others' uncommitted files, copy yours into `git worktree add <scratch> HEAD` and test there; else name them in the body.
 - CO14 WHEN a change is coherent and passed the self-test -> commit only your own files (`git commit -- <files>`) as `type(scope): summary`, the body saying why and what was tested, then push to the own remote. Why: uncommitted work dies with the session.
 - CO15 WHEN you complete a Done-when item, make a tool, decide a plan, measure a result or change the machine -> record it before you reply: a tool in agent/TOOLS.md, anything else in agent/STATUS.md and your task's Log. Why: a session can end at any moment.
   Not when: you only answered a question.
