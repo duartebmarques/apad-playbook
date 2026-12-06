@@ -9,3 +9,5 @@
 - AU7 WHEN a later step needs a long unattended operation (download, install, build) -> start it in the background as soon as you know of it, then continue other work. Why: waiting later costs hours; starting costs nothing.
 - AU8 WHEN the host turns each new listening port into a prompt (a phone's Linux VM: every port from 1024) -> run port-opening tests in a private network whose ports sit below that range, as your own user id. Why: each test server interrupts the owner.
   Check: the host's log of forwarded ports stays empty during a full test run.
+- AU9 WHEN a message, hook or usage display says a usage window is at 85 % or more -> first write the resume point to the task Log, commit and push it, then take only small steps. Why: the cutoff ends the session mid-step; only written state survives.
+  Check: the Log names what runs where, its id and the next command.
