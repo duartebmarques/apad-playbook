@@ -142,7 +142,7 @@ def check_stamper_twice(tmp):
     need(rc == 0, f"first run exit {rc}: {tail(err or out)}")
     lines = out.strip().splitlines()
     need(lines and lines[-1] == "route-gate: switched on in .claude/settings.local.json",
-         f"first run did not switch the routing hook on: {tail(out)}")
+         f"first run did not switch the routing hook on: {tail(err) or tail(out)}")
     hook = (d / ".claude" / "settings.local.json").read_text(encoding="utf-8")
     need("bin/route-gate" in json.loads(hook)["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "hook command wrong")
     lines = lines[:-1]
