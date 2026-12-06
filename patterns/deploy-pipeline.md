@@ -14,3 +14,5 @@
 - DP12 WHEN a hosted check fails after the same check passed locally -> first make the local run reproduce it (fresh clone, runner environment, load), then fix the product; push once, when it passes there. Why: patching by push turns CI into the experiment.
 - DP13 WHEN a release carries a package installed copies update from -> also publish the archive people unpack by hand, holding the same identity file (source repository, version, hashes). Why: a generated source archive lacks it, so its copies find no update.
   Check: a copy unpacked from it, and an old copy updated from it, both find the next release.
+- DP14 WHEN a change touches code for an operating system with no machine or virtual machine here (TE6 cannot apply) -> push it to a branch; fast-forward main only once every system's hosted run is green. Why: otherwise red commits pile up on main.
+  Check: DP12's local reproduction is then a run on that branch.
