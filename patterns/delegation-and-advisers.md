@@ -15,5 +15,5 @@
 - DL12 WHEN a change is finished -> run one independent review and test pass on the final range (`<base>..HEAD`, its stages from `bin/stages`) instead of one per intermediate commit. Why: intermediate reviews judge code later commits replace.
 - DL13 WHEN a change belongs in a repository other than your session's own -> hand it to a helper that first runs CO1 there and commits it, instead of editing it yourself. Why: a session applies only its own project's rules.
   Ex: a session of project A would edit, commit or push repository B.
-- DL14 WHEN a later stage needs evidence an earlier one made (screenshots, logs, test output) -> write it to the project's durable state folder (as agent/TOOLS.md names it), not a temporary scratch folder. Why: a restart or cleanup clears scratch, and the later stage judges nothing.
+- DL14 WHEN a later stage needs evidence an earlier one made (screenshots, logs, test output) -> write it under agent/ (or the folder agent/TOOLS.md names), not a temporary scratch folder. Why: a restart or cleanup clears scratch, and the later stage judges nothing.
   Check: the files are still there after a new session starts.
