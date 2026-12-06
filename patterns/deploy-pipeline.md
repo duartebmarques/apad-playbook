@@ -16,3 +16,5 @@
   Check: a copy unpacked from it, and an old copy updated from it, both find the next release.
 - DP14 WHEN a change touches code for an operating system with no machine or virtual machine here (TE6 cannot apply) -> push it to a branch; fast-forward main only once every system's hosted run is green. Why: otherwise red commits pile up on main.
   Check: DP12's local reproduction is then a run on that branch.
+- DP15 WHEN a hosted CI job fails -> upload its logs and test output as a run artifact (Ex: `if: failure()` with actions/upload-artifact), redacting secrets first (CO8), so the failure reads without a rerun. Why: a runner-only log is lost at run end.
+  Check: a job made to fail on purpose leaves its files in the run.
