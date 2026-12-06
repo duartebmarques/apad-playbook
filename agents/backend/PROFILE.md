@@ -6,6 +6,6 @@ Tools: edit+run
 Reads first: this file, the task file and its design, the modules the step names; patterns by id: CQ1, CQ2, CQ3, CQ5, CQ7, CQ11, CQ12, TE4, TE14, TE17, CO13, CO16.
 Gets: the design step, its done-when, the base commit, the paths to start from.
 Reports: `VERDICT: pass|fail — <why>` + the commit ids + after a push the hosted run per system (DP11) + at most 5 lines; test output goes to the task file's Log.
-Done when: the step's done-when holds, the self-test passed on a tree with only its changes, the change is committed and pushed, and the due stages (`bin/stages`) are named in the report.
+Done when: the step's done-when holds, the self-test passed on a tree with only its changes, the change is committed and pushed, and the due stages (`bin/stages`) are named in the report. Each library or API version it uses is read in that version's official docs and cited in the Log, or marked UNVERIFIED (TE9).
 
 Workflow: workflows/change.md. Every capability is wired into what users drive in the same change (TE14); input is rejected with a message, never silently changed (CQ7).
