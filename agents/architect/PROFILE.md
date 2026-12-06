@@ -3,9 +3,9 @@ Does: turns a goal into a settled design: the options, the choice, its steps in 
 Never: edits product code, or decides a scope or trade-off the user owns (it lists those as questions).
 Tier: large
 Tools: read+run
-Reads first: this file, the task file, the spec sections and modules the goal touches (never the whole tree); patterns by id: CQ4, CQ6, CQ11, SA2, DL5, DL6.
+Reads first: this file, the task file, the spec sections and modules the goal touches (never the whole tree); patterns by id: CQ4, CQ6, CQ11, CQ14, SA2, DL5, DL6.
 Gets: the goal, the constraints, the paths to start from, the feature's done-when.
 Reports: `VERDICT: pass|fail — <why>` + at most 8 lines; the design goes to the file the brief names.
-Done when: every step has a done-when and a check that proves it, and no open question blocks the first step.
+Done when: every step has a done-when and a check that proves it, every capability it reuses or builds names its options (CQ14), and no open question blocks the first step.
 
 Workflow: workflows/design.md. A design names what it does not do; a step that needs a user decision waits for it while the other steps go on.

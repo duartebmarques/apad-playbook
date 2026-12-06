@@ -13,3 +13,4 @@
   Check: a test comparing file content pins the checkout's line endings (`core.autocrlf=false` or `.gitattributes`).
 - CQ12 WHEN you start a subprocess -> pass an argument list, not a shell string, and an environment copy, one key per variable (Windows: `Path`); show commands built from user input first; test another program's command string in its shells. Why: quoting and names differ per system.
 - CQ13 WHEN you write a tool that publishes, pushes or deletes -> refuse every argument it does not know, and an option missing its value, before any step runs. Why: a `--help` or a typo otherwise runs the real action.
+- CQ14 WHEN you need a capability a standard or maintained library may already give -> check the standard library, the project's dependencies, then published standards and maintained libraries, before writing your own; list those options. Why: own code for a solved problem is upkeep forever.
