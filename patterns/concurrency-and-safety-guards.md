@@ -10,9 +10,9 @@
   Check: a test waiting on another process has that process announce its state instead of probing by changing what is under test.
 - SG10 WHEN you stop a process -> stop one you started by its saved PID (`$!`) instead of by name (`pkill`); find by name with `pgrep -f '[f]oo'`. Why: name matches hit the user's programs.
 - SG11 WHEN a heavy job is about to start -> run one heavy job at a time; while `<playbook>/bin/idle-check user` is not OK, send builds after the first to CI. Why: parallel heavy jobs stall the machine and void timings.
-- SG12 WHEN idle-check prints BUSY -> wait with `--wait <seconds>` or run the step headless (`env -i`, an empty `XDG_RUNTIME_DIR`: toolkits need no display variables); on UNSUPPORTED or ERROR, headless or postpone; report it. Why: only exit 0 proves it is safe.
+- SG12 WHEN idle-check prints BUSY -> wait with `--wait <seconds>` or run the step headless (`env -i`, empty `XDG_RUNTIME_DIR`); on UNSUPPORTED or ERROR, headless or postpone; report it. Why: only exit 0 proves it is safe.
 - SG13 WHEN a project needs busy signals idle-check lacks -> pass them via a thin wrapper (`--busy-proc <regex>`; quiet mode `--also <command>`), not new idle detection. Why: one shared tool is fixed once.
-- SG14 WHEN a test may change the machine -> list every place it may write (autostart, services, shortcuts, ports) before and after, and undo every difference. Why: leftovers outlive the test.
+- SG14 WHEN a test may change the machine -> list every place it may write (checkout, autostart, services, ports) before and after, undo every difference; each CI workflow ends on empty `git status --porcelain`. Why: leftovers outlive the test.
 - SG15 WHEN you test on a machine with a desktop -> use a scratch copy, a temporary browser profile and stand-ins first on PATH (`kdialog`, `zenity`, `xdg-open` log; a call fails a headless suite); delete screenshots of the user's windows. Why: tests must not touch real use.
   Check: stand-ins time like the real one (an instant dialog reads as closed; an in-process server needs async child calls).
 - SG16 WHEN a device or system is failing -> capture its state first, then apply only documented recovery steps, one change at a time. Why: untried commands worsen it; stacked changes hide what helped.
