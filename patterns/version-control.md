@@ -10,3 +10,4 @@
   Not when: adopting a project; ask first (AD7).
 - VC8 WHEN you replay local commits onto an upstream that may have squash-merged them -> first test whether the upstream already holds them all, and if so reset to the upstream instead of rebasing. Why: a squash-merge makes the original commits clash with their own merged copy.
   Check: `git merge-tree --write-tree @{u} HEAD` prints the same tree as `git rev-parse @{u}^{tree}`.
+- VC9 WHEN your tool fast-forwards a repository with submodules -> move each submodule that was at the old recorded commit to the new one (fetch if missing, fast-forward its branch); leave one with changes and report it. Why: `merge --ff-only` leaves submodules behind the recorded commit.
