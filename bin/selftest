@@ -15,7 +15,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   from other helpers; a notebook edit counts as a code edit; the first code edit of a session is held once naming the coordinator, never
   in a helper or for a state file, doc or the playbook; a broken call is allowed;
   bin/stages: a fixture project's stage map gives the due stages in pipeline order (rename, nested pattern,
-  file-name pattern, a folder pattern only at the project root, no change), the default map without one, and
+  file-name pattern, a folder pattern only at the project root, no change, product between ux and release), the default map without one, and
   ERROR on an unknown stage or a bad range;
   bin/idle-check: usage error, and the UNSUPPORTED line on systems without a probe;
   bin/adoption-check: a filled project passes (also with a review report present), and each planted defect
@@ -433,7 +433,7 @@ def check_stages(tmp):
     git(d, "add", "-A")
     git(d, "commit", "-q", "-m", "test: base")
     write(d / "agent" / "PIPELINE.md", "# stage map\n- `src/**/*.py` -> reviewer, qa\n`*.css` -> ux\n"
-          "docs/ -> docs\nprose line that is not a rule\n- `.github/` -> release\n")
+          "docs/ -> docs\nREADME.md -> docs, product\nprose line that is not a rule\n- `.github/` -> release\n")
     git(d, "add", "-A")
     git(d, "commit", "-q", "-m", "test: map")
 
@@ -458,16 +458,21 @@ def check_stages(tmp):
     git(d, "commit", "-q", "-m", "test: nested folders named like a folder pattern")
     rc, got, last = stages("HEAD~1..HEAD")
     need(rc == 0 and "docs" not in got and "release" not in got, f"folder patterns match from the project root only: {got}, {last}")
+    write(d / "README.md", "y\n")
+    write(d / "web" / "new.css", "y\n")
+    git(d, "commit", "-q", "-am", "test: public text and style")
+    rc, got, last = stages("HEAD~1..HEAD")
+    need(rc == 0 and got == ["docs", "gate", "ux", "product"], f"product stage between ux and release: {got}, {last}")
     rc, got, last = stages("HEAD..HEAD")
     need(rc == 0 and got == [] and last.startswith("stages: OK — 0 due for 0 "), f"no change: {got}, {last}")
     rc, got, last = stages("no-such-ref..HEAD")
     need(rc == 2 and last.startswith("stages: ERROR — git diff"), f"bad range: exit {rc}, {last}")
     write(d / "agent" / "PIPELINE.md", "- `src/` -> reviewer, deploy\n")
     rc, got, last = stages("HEAD~1..HEAD")
-    need(rc == 2 and last.startswith("stages: ERROR — agent/PIPELINE.md:1: unknown stage `deploy`"),
+    need(rc == 2 and last.startswith("stages: ERROR — agent/PIPELINE.md:1: unknown stage `deploy`") and " ux product release)" in last,
          f"unknown stage: exit {rc}, {last}")
     (d / "agent" / "PIPELINE.md").unlink()
-    rc, got, last = stages("HEAD~3..HEAD~2")
+    rc, got, last = stages("HEAD~4..HEAD~3")
     need(rc == 0 and last.endswith("default map") and got == ["gate", "reviewer", "qa", "ux"], f"no stage map: {got}, {last}")
 
 

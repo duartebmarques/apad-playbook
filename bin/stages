@@ -10,7 +10,7 @@ Stage map lines: `<path pattern> -> <stage>[, <stage>]`, optionally as a list it
 backticks; `#` lines, blank lines and other prose are ignored. A pattern without `/` matches a file name in any
 folder; with `/` the path from the project root; `*` and `?` stay inside one folder, `**` crosses folders, and a
 pattern ending in `/` matches everything below that folder. Stages, in pipeline order:
-  architect docs gate reviewer qa ux release
+  architect docs gate reviewer qa ux product release
 `gate` (the scripts: self-test, lint, guards) is due whenever any file changed.
 Output: the due stages, one per line, then one verdict line (a stage name never starts with `stages:`):
   stages: OK — <n> due for <m> changed files[, default map]          exit 0
@@ -24,7 +24,7 @@ from pathlib import Path
 
 PB = Path(__file__).resolve().parent.parent
 DEFAULT_MAP = PB / "templates" / "project" / "agent" / "PIPELINE.md"
-ORDER = ("architect", "docs", "gate", "reviewer", "qa", "ux", "release")
+ORDER = ("architect", "docs", "gate", "reviewer", "qa", "ux", "product", "release")
 LINE_RE = re.compile(r"^\s*(?:[-*]\s+)?`?([^`\s]+)`?\s+->\s+([a-z, ]+?)\.?\s*$")
 
 
