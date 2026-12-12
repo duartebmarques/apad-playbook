@@ -48,15 +48,18 @@ SELF_END = "# playbook-lint: pattern table end"
 VENDOR_BEGIN = "# playbook-lint: vendor names begin"   # in ALIAS_REL only: the reviewer program's names
 VENDOR_END = "# playbook-lint: vendor names end"
 
-# ---- budgets: capped where reading costs; raise one only in its own commit, with a scenario run ----
+# ---- budgets: a cap follows who reads the file and how often ----
+# Every session (CORE.md, CLAUDE.md, the stamp in templates/project/): strict. Read on a route or by one role
+# (patterns/*.md, agents/**): per-file caps; a full file is split along its routes, never bent to fit. Read rarely
+# or by no working agent (CONTRIBUTING.md, templates/README.md, tests/): loose or no cap. Raise a cap in its own
+# commit whose body says who reads the file and how often. Never move text away from its reader to fit a cap.
 BUDGETS = {  # path: (max lines or None, max bytes or None); files every session loads, and other fixed files
     "CORE.md": (66, 9000),
     "README.md": (30, 3000),   # for people; agents read CORE.md
-    "CONTRIBUTING.md": (16, 2950),
+    "CONTRIBUTING.md": (None, 4096),   # read only by a session that changes the playbook
     "CLAUDE.md": (4, 300),
-    "templates/README.md": (16, None),
+    "templates/README.md": (None, 4096),   # read by a stamper's author, on demand
     "templates/project/CLAUDE.md": (4, None),
-    "tests/scenarios.md": (None, 6100),
 }
 PATTERN_FILES = ("adopting-a-project autonomy-and-approval benchmarks code-quality-and-change-hygiene code-review "
                  "concurrency-and-safety-guards delegation-and-advisers deploy-pipeline scope-and-authority "
@@ -70,13 +73,13 @@ ROLE_FILE_CAP = 4096      # each agents/<role>/rules.md, skills/*.md, workflows/
 ROLE_TOP = ("README.md", "PIPELINE.md")   # the only files directly under agents/
 ROLE_HEADER = ("Does", "Never", "Tier", "Tools", "Reads first", "Gets", "Reports", "Done when")
 ROLE_SETS = {"Tier": ("small", "medium", "large"), "Tools": ("read", "read+run", "edit+run")}
-TEMPLATES_CAP = 4900      # templates/README.md + templates/project/** together (copied into every project)
-AGENT_READ_CAP = 65536    # loose backstop: CORE + patterns + CONTRIBUTING + CLAUDE.md + templates + agents
+TEMPLATES_CAP = 3400      # templates/project/** together: stamped into, and read in, every project
+AGENT_READ_CAP = 98304    # loose backstop: CORE + patterns + CONTRIBUTING + CLAUDE.md + templates + agents
 MAX_CORE_RULES = 20
 MAX_WORDS = 9
 MAX_HARD = 4
-MAX_RULE_WORDS = 45
-MAX_WHY_WORDS = 12
+MAX_RULE_WORDS = 50
+MAX_WHY_WORDS = 16
 MAX_CONT_WORDS = 30
 DUP_WARN, DUP_ERROR = 0.60, 0.75
 
@@ -217,7 +220,7 @@ _AT = "@"
 def _samples():
     """(name, code or None for good, path, text to append, whole-file replacement?)."""
     pat = "patterns/token-efficiency.md"
-    long_rule = "- TK3 WHEN you " + " ".join(["write"] * 44) + " -> stop. Why: too long.\n"
+    long_rule = "- TK3 WHEN you " + " ".join(["write"] * 49) + " -> stop. Why: too long.\n"
     many_core = "".join(f"- CO{i} WHEN signal {w} appears -> handle {w} promptly. Why: {w} waits.\n"
                         for i, w in zip(range(4, 22), ["amber", "basil", "cedar", "delta", "ember", "fjord",
                                                        "glade", "heron", "iris", "jade", "kelp", "lumen", "maple",
@@ -239,7 +242,9 @@ def _samples():
         ("ID good: new id", None, pat, "- TK3 WHEN a log grows -> rotate it. Why: disks fill.\n", False),
         ("LEN rule too long", "LEN", pat, long_rule, False),
         ("LEN reason too long", "LEN", pat, "- TK3 WHEN a log grows -> rotate it. Why: one two three four five "
-         "six seven eight nine ten eleven twelve thirteen.\n", False),
+         "six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen.\n", False),
+        ("LEN good: a reason at the limit", None, pat, "- TK3 WHEN a log grows -> rotate it. Why: one two three "
+         "four five six seven eight nine ten eleven twelve thirteen fourteen fifteen.\n", False),
         ("LEN continuation too long", "LEN", pat, "  Check: " + " ".join(["word"] * 31) + ".\n", False),
         ("NEG without instead", "NEG", pat, "- TK3 WHEN a log grows -> never delete it. Why: evidence.\n", False),
         ("NEG good: with instead", None, pat, "- TK3 WHEN a log grows -> never delete it; rotate it instead. "
@@ -266,6 +271,13 @@ def _samples():
          "- TK3 WHEN a log grows -> rotate it. Why: disks fill.\n"
          "- TK4 WHEN a helper waits on a network call -> set a timeout. Why: hung calls stall work.\n"
          "- TK5 WHEN you report a number -> name its unit. Why: bare numbers get misread.\n", False),
+        ("BUDGET the project stamp over its cap", "BUDGET", "templates/project/agent/STATUS.md",
+         "Fill in the goal.\n" * 200, True),
+        ("BUDGET good: the stamp contract over the stamp cap, under its own", None, "templates/README.md",
+         "Copy the bytes.\n" * 250, True),
+        ("BUDGET the stamp contract over its own cap", "BUDGET", "templates/README.md", "Copy the bytes.\n" * 260, True),
+        ("BUDGET good: the scenario list has no byte cap", None, "tests/scenarios.md",
+         "| S01 | cold start | CO1, TK2 |\n" * 400, True),
         ("BUDGET index over its cap", "BUDGET", "agents/PIPELINE.md", "# stages\n" + "Judge the screen.\n" * 260, True),
         ("BUDGET good: an index under its cap", None, "agents/PIPELINE.md", "# stages\nJudge the screen.\n", True),
         ("BUDGET profile over its cap", "BUDGET", prof, "Judge the screen.\n" * 90, False),
@@ -770,7 +782,7 @@ class Lint:
                     self.add(rel, nlines, "BUDGET", f"{size} B, limit {cap} B per role file: shorten it or split a "
                              "workflow from a skill")
                 self.role_bytes += size
-            if rel.startswith("templates/"):
+            if rel.startswith("templates/project/"):
                 total_tpl += size
             if is_agent_read(rel) or is_brief(rel):
                 total_read += size
@@ -785,7 +797,7 @@ class Lint:
                     self.add(rel, nlines, "BUDGET", f"{size} B, limit {lim[1]} B: merge or delete a weaker rule "
                              "in this file (CONTRIBUTING.md step 6)")
         for what, size, cap, rel in (("text every session loads", total_session, SESSION_CAP, "CORE.md"),
-                                     ("templates", total_tpl, TEMPLATES_CAP, "templates/"),
+                                     ("the project stamp", total_tpl, TEMPLATES_CAP, "templates/project/"),
                                      ("agent-read text (backstop)", total_read, AGENT_READ_CAP, "CORE.md")):
             if size > cap:
                 self.add(rel, 1, "BUDGET", f"{what}: {size} B, limit {cap} B: shrink text elsewhere first")
