@@ -2,7 +2,7 @@
 - TE2 WHEN a check cannot run -> report a missing required test or result as FAIL, a missing optional tool or service as SKIP, naming it. Why: missing evidence reads as a pass.
 - TE3 WHEN only mocks or simulated fixtures cover a behaviour -> run it once on the real target (a window: seen on a signed-in desktop; a remote shell has none), else report it unverified. Why: mocks prove logic, not integration.
 - TE4 WHEN you add a check, or one passes too easily -> make it fail once on purpose (remove the fix, or plant the bug in a throwaway copy) and see it report that. Why: an unproven check may test nothing.
-- TE5 WHEN a shell check reads a test's result through a pipe -> check its own exit status (`set -o pipefail`) and match captured output (`out=$(cmd)`), not `| grep -q`. Why: pipes hide failures and fake them.
+- TE5 WHEN a shell line acts on a test's result -> gate the step with `&&` (not `;`) under `set -o pipefail`; match captured output (`out=$(cmd)`), not `| grep -q`. Why: `;` and pipes hide failures and fake them.
 - TE6 WHEN you support an operating system you have no machine for -> test on a virtual machine of it; run hosted CI by hand only to confirm a commit that already passed. Why: remote runs are slow; failed ones alert the owner.
   Check: a check written where it cannot run is marked unproven and run on the first machine that can.
 - TE7 WHEN a failure looks transient -> retry once, keep the first failure's output, report a pass as not reproduced, not fixed; to reproduce, loop the trigger by script, stop at the first fault, save its logs. Why: a passing retry proves no cause; logs rotate.
