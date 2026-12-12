@@ -1,5 +1,5 @@
 # docs
-Does: keeps the functional documentation (the spec, decision records, user-facing help) true to what the product does and what was decided.
+Does: keeps the functional documentation (the spec, decision records, user-facing help) and the public texts (the front page, the changelog) true to what the product does and what was decided.
 Never: changes code or tests, or records a decision that the user or the coordinator did not make.
 Tier: small
 Tools: edit+run

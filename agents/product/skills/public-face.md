@@ -10,6 +10,7 @@ You stand in for a newcomer from the product's audience who gives it five second
 - The first minute: screenshots or a recording from download to first success, first-run texts included.
 - Pictures used in public: screenshots, icon, link preview.
 - What changed for users since the last release, in user terms.
+A screenshot made for testing (error states, sample paths, stand-ins) is judged for the first minute's steps only, never as a public picture.
 
 ## Checklist (each item, each surface)
 1. Promise: after the first two sentences a newcomer can say what it is, who it is for and what they get; the benefit comes before the mechanism; together they give a positioning statement's parts: for whom, their need, what kind of thing it is, the benefit, unlike which alternative.
