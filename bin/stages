@@ -15,6 +15,11 @@ pattern ending in `/` matches everything below that folder. Stages, in pipeline 
 Output: the due stages, one per line, then one verdict line (a stage name never starts with `stages:`):
   stages: OK — <n> due for <m> changed files[, default map]          exit 0
   stages: ERROR — <why>                                              exit 2 (bad range, unknown stage, crash)
+On stderr, before the verdict and without changing it or the exit code:
+  stages: WARN — <k> changed files match no pattern ... (first: <path>) ...
+when changed files that count as work match no pattern: the map may not fit the project, so they make no stage
+due. Work is every path except text files (.md .txt .rst), licence files (LICENSE COPYING NOTICE), agent/,
+dot-files or dot-folders at the project root and submodules. A file that needs no review is mapped to `gate`.
 Standard library only; Linux and Windows.
 """
 import re
@@ -105,6 +110,24 @@ def due(rules, paths):
     return [s for s in ORDER if s in got]
 
 
+TEXT_EXT = (".md", ".txt", ".rst")
+
+
+META_NAMES = ("LICENSE", "LICENCE", "COPYING", "NOTICE")  # no extension, no behaviour
+
+
+def is_work(project, path):
+    """A changed posix path that should make some stage due: not a text file or licence file, not under agent/,
+    not a root dot-path, not a submodule (a folder in the work tree)."""
+    return (not path.startswith(("agent/", ".")) and not path.lower().endswith(TEXT_EXT)
+            and path.rsplit("/", 1)[-1].upper() not in META_NAMES and not (Path(project) / path).is_dir())
+
+
+def unmatched(project, rules, paths):
+    """The work paths no stage-map pattern matches."""
+    return [p for p in paths if is_work(project, p) and not any(rx.match(p) for _, _, rx, _ in rules)]
+
+
 def main(argv):
     if argv and argv[0] in ("-h", "--help"):
         print(__doc__)
@@ -134,6 +157,14 @@ def main(argv):
     stages = due(rules, paths)
     for s in stages:
         print(s)
+    miss = unmatched(project, rules, paths)
+    if miss:
+        where = "agent/PIPELINE.md" if path == own else "the default map (the project has no agent/PIPELINE.md)"
+        sys.stdout.flush()
+        print(f"stages: WARN — {len(miss)} changed files match no pattern of {where}, so they make no stage due "
+              f"(first: {miss[0]}); map their folders in agent/PIPELINE.md (`-> gate` when they need no review)",
+              file=sys.stderr)
+        sys.stderr.flush()
     note = "" if path == own else ", default map"
     print(f"stages: OK — {len(stages)} due for {len(paths)} changed files{note}")
     return 0

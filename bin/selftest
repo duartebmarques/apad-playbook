@@ -16,10 +16,12 @@ It works only in temporary folders, opens no window and changes nothing outside 
   in a helper or for a state file, doc or the playbook; a broken call is allowed;
   bin/stages: a fixture project's stage map gives the due stages in pipeline order (rename, nested pattern,
   file-name pattern, a folder pattern only at the project root, no change, product between ux and release), the default map without one, and
-  ERROR on an unknown stage or a bad range;
+  ERROR on an unknown stage or a bad range; the stderr WARN line for changed work no pattern matches (not for
+  text or licence files, submodules or files mapped to `gate`), with the stages and verdict unchanged;
   bin/idle-check: usage error, and the UNSUPPORTED line on systems without a probe;
   bin/adoption-check: a filled project passes (also with a review report present), and each planted defect
-  flips its check (A12: CLAUDE.md without a working @-import of CORE.md; A13: no route-gate hook); --templates
+  flips its check (A12: CLAUDE.md without a working @-import of CORE.md; A13: no route-gate hook; A14: a top-level
+  folder of tracked work files, or the root's work files, with no file the stage map matches; SKIP without work files); --templates
   runs only A3-A5, A12, A13 and fails only on a template defect.
 Last line, always exactly one:
   selftest: OK — <n> checks                 exit 0
@@ -440,13 +442,17 @@ def check_stages(tmp):
     def stages(*args):
         rc, out, err = py("stages", *args, "--project", d)
         lines = out.strip().splitlines()
+        warns[:] = [x for x in err.splitlines() if x.startswith("stages: WARN — ")]
+        need(not any("WARN" in x for x in lines), f"a WARN line on stdout: {lines}")
         return rc, lines[:-1], (lines[-1] if lines else "")
+    warns = []
     write(d / "src" / "a" / "core.py", "y\n")
     git(d, "mv", "web/old.css", "web/new.css")
     git(d, "commit", "-q", "-am", "test: change")
     rc, got, last = stages("HEAD~1..HEAD")
     need(rc == 0 and got == ["gate", "reviewer", "qa", "ux"] and last.startswith("stages: OK — 4 due for 3 "),
          f"code and style change: exit {rc}, {got}, {last}")
+    need(not warns, f"every changed file matches a pattern, yet: {warns}")
     write(d / "docs" / "guide.md", "x\n")
     git(d, "add", "-A")
     git(d, "commit", "-q", "-m", "test: docs")
@@ -458,6 +464,8 @@ def check_stages(tmp):
     git(d, "commit", "-q", "-m", "test: nested folders named like a folder pattern")
     rc, got, last = stages("HEAD~1..HEAD")
     need(rc == 0 and "docs" not in got and "release" not in got, f"folder patterns match from the project root only: {got}, {last}")
+    need(len(warns) == 1 and "— 1 changed files" in warns[0] and "(first: lib/.github/x.yml)" in warns[0],
+         f"one WARN line for the one work file no pattern matches (a .md file is not work): {warns}")
     write(d / "README.md", "y\n")
     write(d / "web" / "new.css", "y\n")
     git(d, "commit", "-q", "-am", "test: public text and style")
@@ -473,7 +481,30 @@ def check_stages(tmp):
          f"unknown stage: exit {rc}, {last}")
     (d / "agent" / "PIPELINE.md").unlink()
     rc, got, last = stages("HEAD~4..HEAD~3")
-    need(rc == 0 and last.endswith("default map") and got == ["gate", "reviewer", "qa", "ux"], f"no stage map: {got}, {last}")
+    need(rc == 0 and last.endswith("default map") and got == ["gate", "reviewer", "qa", "ux"] and not warns,
+         f"no stage map: {got}, {warns}, {last}")
+    write(d / "app" / "main.py", "x\n")  # code outside every pattern: warn on stderr, keep the stages and the verdict
+    git(d, "add", "app")
+    git(d, "commit", "-q", "-m", "test: code outside the default map")
+    rc, got, last = stages("HEAD~1..HEAD")
+    need(rc == 0 and got == ["gate"] and last == "stages: OK — 1 due for 1 changed files, default map" and len(warns) == 1
+         and "the default map" in warns[0] and "(first: app/main.py)" in warns[0], f"code outside the default map: {got}, {warns}, {last}")
+    sub = d / "vendor" / "pb"
+    sub.mkdir(parents=True)
+    git(sub, "init", "-q")
+    write(sub / "x.py", "x\n")
+    git(sub, "add", "-A")
+    git(sub, "commit", "-q", "-m", "test: submodule")
+    write(d / "agent" / "PIPELINE.md", "- `web/` -> ux\n- `tools/` -> gate\n")
+    write(d / "app" / "x.py", "x\n")
+    write(d / "tools" / "t.py", "x\n")
+    write(d / "LICENSE", "x\n")
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "-m", "test: a submodule, a file mapped to the gate, unmapped code")
+    rc, got, last = stages("HEAD~1..HEAD")
+    need(rc == 0 and got == ["gate"] and last == "stages: OK — 1 due for 5 changed files" and len(warns) == 1
+         and "— 1 changed files match no pattern of agent/PIPELINE.md" in warns[0] and "(first: app/x.py)" in warns[0],
+         f"only unmapped work warns (not a submodule, a licence file or a file mapped to the gate): {got}, {warns}, {last}")
 
 
 def check_idle_check(tmp):
@@ -560,6 +591,26 @@ def check_adoption(tmp):
         rc, out, err = py("adoption-check", c, "--templates")
         templated = bool({"A4", "A12", "A13"} & set(ids))  # --templates runs A3-A5, A12 and A13
         need((rc == 1) == templated, f"{rel} defect, --templates: exit {rc}: {last_line(out) or tail(err)}")
+    need(status.get("A14") == "SKIP", f"A14 with no tracked work files: {status.get('A14')}")
+    cases = (  # (tracked files, A14, text the TODO must hold); the stamped map knows src/, web/ and *.css
+        (("app/main.py",), "FAIL", "app/"),
+        (("src/main.py",), "PASS", ""),
+        (("vendor/notes.txt", "LICENSE"), "SKIP", ""),  # text files and licence files are not work
+        (("src/main.py", "web/x.css", "app/main.py"), "FAIL", "app/"),  # one unmapped top-level folder is enough
+        (("src/main.py", "Makefile"), "FAIL", "root"),  # root-level work files, none mapped
+        (("src/main.py", "web/a.js", "LICENSE"), "PASS", ""),
+    )
+    for i, (files, want, named) in enumerate(cases):
+        c = tmp / f"map{i}"
+        shutil.copytree(d, c)
+        for rel in files:
+            write(c / rel, "x\n")
+        git(c, "add", "-A")
+        git(c, "commit", "-q", "-m", "test: first files")
+        rc, st, last = adoption_list(c)
+        need(st.get("A14") == want and (rc == 1) == (want == "FAIL")
+             and (want != "FAIL" or ("A14 map " in last and named in last)),
+             f"A14 with {', '.join(files)} tracked: {st.get('A14')}, {last}")
     rc, out, err = py("adoption-check", d, "--templates", "--list")
     ran = re.findall(r"(?m)^(?:PASS|FAIL|BLOCKED|SKIP) (A\d+) ", out)
     need(rc == 0 and ran == ["A3", "A4", "A5", "A12", "A13"], f"--templates on the filled project: exit {rc}, ran {ran}")
