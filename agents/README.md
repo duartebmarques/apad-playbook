@@ -12,4 +12,5 @@ Which review stages a change is due for is computed, not judged: PIPELINE.md and
 - reviewer -> reviewer/PROFILE.md — code changed; medium; stage reviewer.
 - qa -> qa/PROFILE.md — behaviour changed; medium; stage qa.
 - ux -> ux/PROFILE.md — a screen changed; medium; stage ux.
+- product -> product/PROFILE.md — a request adds something a user sees, or a public text, picture or release note changed; medium; before the architect, and stage product.
 - release -> release/PROFILE.md — a version ships or CI changed; small; stage release.

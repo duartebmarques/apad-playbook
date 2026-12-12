@@ -1,5 +1,5 @@
 # PIPELINE — the stages a change passes
-Run by the coordinator (coordinator/workflows/feature.md). Two stages are not computed from the finished diff; the coordinator starts each at a fixed point: architect before any code is written, when the task file has no design note and the change spans more than one module (CD3); docs after the authors' last commit and before the gate, when a step records a decision or changes what a user sees.
+Run by the coordinator (coordinator/workflows/feature.md). Three stages are not computed from the finished diff; the coordinator starts each at a fixed point: product's user-outcome before the architect, when a request adds something a user sees (CD6); architect before any code is written, when the task file has no design note and the change spans more than one module (CD3); docs after the authors' last commit and before the gate, when a step records a decision or changes what a user sees.
 From the gate on, `python3 <playbook>/bin/stages <base>..HEAD [--project DIR]` decides: it reads the project's agent/PIPELINE.md (lines `path pattern -> stage[, stage]`; stamped from templates/project/agent/PIPELINE.md) and prints the due stages in the order below. A stage it does not print is skipped, never added by judgment (CD2). An `architect` line it prints is logged, not run; a `docs` line starts docs before the gate only if docs has not run for this change.
 Each stage starts only after the one before it printed its pass line. A fail line goes back to the change's author (backend or frontend) with the report path; after the fix the pipeline restarts at the gate.
 
@@ -10,10 +10,11 @@ Each stage starts only after the one before it printed its pass line. A fail lin
 4. reviewer — reviewer, workflows/diff-review.md — `bin/code-review` mechanical checks — `VERDICT: pass` — no code changed (docs, data or assets only).
 5. qa — qa, workflows/black-box-pass.md — the build starts and its smoke test passes — `VERDICT: pass` — no behaviour changed.
 6. ux — ux, workflows/screen-review.md — screenshots of the changed screens exist — `VERDICT: pass` — no screen changed.
-7. release — release, workflows/release.md — the release command's own checks — `VERDICT: pass` once the hosted run is green — nothing ships and no CI file changed.
+7. product — product, workflows/public-face.md — the changed public surfaces exist as files (rendered page, notes, screenshots)? — `VERDICT: pass` — no public text, picture or release note changed.
+8. release — release, workflows/release.md — the release command's own checks — `VERDICT: pass` once the hosted run is green — nothing ships and no CI file changed.
 
 ## Findings and fixes
-- qa and ux findings get a verdict (coordinator/skills/finding-triage.md) before a fix or the user sees them (DL9).
+- qa, ux and product findings get a verdict (coordinator/skills/finding-triage.md) before a fix or the user sees them (DL9); a product fail on a public text goes to docs.
 - Reviewer findings go to the author as they are; the reviewer changes no file but its report (CR2).
 - One independent read on the final tree, not one per intermediate commit (DL12): stages run on `<base>..HEAD` of the finished change.
 - Machinery inside a stage (suites, virtual machines, hosted checks) is one command printing a short table (TK5).
