@@ -5,8 +5,10 @@ usage: python3 report-defect --component COMPONENT --where WHERE --kind KIND
 COMPONENT  playbook (this playbook), host (the agent program that runs you), or the name the launching product
            gives in $PLAYBOOK_FAULT_PRODUCT (^[a-z][a-z0-9-]{1,30}$; trusted: the launching program sets it).
            A defect of the project itself is no report.
-WHERE      playbook: a rule id that one of its rule files defines (CO13) or a file of its own tree, relative to its
-           root (bin/lock, patterns/state-files.md). host or product: a file relative to that program's root.
+WHERE      playbook: a rule id that one of its rule files defines (CO13) or a file it ships, relative to its root
+           (bin/lock, patterns/state-files.md): tracked by git in a checkout; without git, a root text file, a bin/
+           tool or a .md/.csv file of agents/, patterns/, templates/ or tests/.
+           host or product: a file relative to that program's root.
            At most 120 characters of letters, digits, . _ - and /; no absolute path, drive, spaces or part made only
            of dots: the record carries no path of this computer. The playbook cannot know another program's files:
            the program reading the record must check `where` against its own file list before it uses it.
@@ -22,8 +24,9 @@ same folder and renamed into place (an existing name: the time moves on by 1 ms)
   tool crash     {"v":1,"source":"playbook","kind":"tool-crash","errorClass":"<exception class>","errno":"<E-name or
                   empty>","message":"","frames":["bin/<tool>:<function>",...],
                   "where":"bin/<tool>","time":MS}
-                 (message stays empty: an exception's text can hold paths, names and secrets; <tool> is a tool of
-                 this bin/ folder, else `unknown`)
+                 (message stays empty: an exception's text can hold paths, names and secrets; errorClass is a
+                 class of Python's builtins, the nearest builtin base of another class, else Unknown; <tool> is a
+                 tool of this bin/ folder, else `unknown`)
 A tool crash record is written by each Python tool in bin/ from its top-level crash handler through crash() below,
 only when $PLAYBOOK_FAULT_DIR is set; frames are the playbook's own files only (relative to its root), innermost
 first, at most 8. Writing it never raises: the tool's own line and exit code stay as they were.
@@ -33,10 +36,12 @@ Lines and exit codes:
   report-defect: ERROR — <why>                        exit 2 (bad usage or value, missing folder, write failed)
 Standard library only; Linux, macOS and Windows (python3 or python).
 """
+import builtins
 import errno as errno_mod
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import traceback
@@ -78,8 +83,40 @@ def playbook_rules():
     return ids
 
 
+ROOT_FILES = ("CLAUDE.md", "CONTRIBUTING.md", "CORE.md", "README.md", "SECURITY.md")
+TEXT_FOLDERS, TEXT_EXT = ("agents", "patterns", "templates", "tests"), (".md", ".csv")
+
+
+def shipped(rel):
+    """True/False when git can say whether the playbook tracks rel; None when it cannot (no checkout, no git)."""
+    if not os.path.exists(os.path.join(PLAYBOOK, ".git")):
+        return None
+    try:
+        r = subprocess.run(["git", "-C", PLAYBOOK, "ls-files", "-z", "--", ":(literal)" + rel], capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    return rel in r.stdout.decode("utf-8", "replace").split("\0")
+
+
+def shipped_shape(rel):
+    """Without git: the names a playbook copy ships (its root files, bin/ tools, text files of its folders)."""
+    parts = rel.split("/")
+    if len(parts) == 1:
+        return rel in ROOT_FILES
+    if parts[0] == "bin":
+        return len(parts) == 2 and "." not in parts[1]
+    return parts[0] in TEXT_FOLDERS and rel.endswith(TEXT_EXT)
+
+
 def playbook_file(rel):
-    """True when rel names a file of the playbook's own tree, letter case as on disk, outside hidden folders."""
+    """True when rel names a file the playbook ships: tracked by git in a checkout, else a shipped name; the file
+    exists with that letter case, outside hidden folders."""
+    known = shipped(rel)
+    if known is False or (known is None and not shipped_shape(rel)):
+        return False
     d, parts = PLAYBOOK, rel.split("/")
     for i, part in enumerate(parts):
         try:
@@ -166,9 +203,10 @@ def crash(exc, tool=None):
         if not (TOOL_RE.match(tool) and os.path.isfile(os.path.join(PLAYBOOK, "bin", tool))):
             tool = "unknown"
         en = getattr(exc, "errno", None)
-        cls = type(exc).__name__
-        rec = {"v": 1, "source": "playbook", "kind": "tool-crash",
-               "errorClass": cls if re.match(r"^[A-Za-z_][A-Za-z0-9_]{0,99}$", cls) else "Unknown",
+        # a class of Python's builtins, else the nearest builtin base: a project's own class name can be private
+        cls = next((c.__name__ for c in type(exc).__mro__ if getattr(builtins, c.__name__, None) is c
+                    and c is not object), "Unknown")
+        rec = {"v": 1, "source": "playbook", "kind": "tool-crash", "errorClass": cls,
                "errno": errno_mod.errorcode.get(en, "") if isinstance(en, int) else "",
                "message": "", "frames": frames_of(exc.__traceback__), "where": f"bin/{tool}",
                "time": int(time.time() * 1000)}

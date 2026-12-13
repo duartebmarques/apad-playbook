@@ -33,8 +33,9 @@ It works only in temporary folders, opens no window and changes nothing outside 
   named in PLAYBOOK_FAULT_PRODUCT), ERROR and no record for an absolute path, drive, .., spaces, free text, a missing
   argument or folder; a crash planted in a copy of each Python tool (and the lock hook) keeps its line and exit code
   and, with the folder set, leaves exactly one tool-crash record whose frames are the playbook's own relative files,
-  with no message: a planted path, user name, token and allowed-looking words in the exception appear nowhere in it;
-  --where for the playbook only names its own rules and files; a tool name not in bin/ is recorded as the tool `unknown`;
+  with no message: a planted path, user name, token, allowed-looking words and a project's own exception class
+  appear nowhere in it (the class reads as its builtin base); --where for the playbook only names its own rules and
+  the files it ships (tracked ones in a git checkout, an untracked file refused; shipped names without git); a tool name not in bin/ is recorded as the tool `unknown`;
   every tool's fault_record() is the same text.
 Last line, always exactly one:
   selftest: OK — <n> checks                 exit 0
@@ -845,7 +846,9 @@ def check_report_defect(tmp):
     home = os.sep.join(["", "home", "canaryuser", "Projects", "secret-proj", "x.txt"])
     canaries = [home, "canaryuser", "secret-proj", "ghp_" + "Zx9" * 12, "token", "verdict", "coordinator", "hold"]
     text = (BIN / "strays").read_text(encoding="utf-8")
-    plant = (f"def main(*a, **k):\n    raise OSError(2, {'token=' + canaries[3] + ' user canaryuser verdict hold coordinator'!r}, "
+    canaries.append("AliceSecretProject")  # a project's own exception class: its name is private too
+    plant = ("class AliceSecretProject(FileNotFoundError):\n    pass\n\n\n"
+             f"def main(*a, **k):\n    raise AliceSecretProject(2, {'token=' + canaries[3] + ' user canaryuser verdict hold coordinator'!r}, "
              f"{home!r})\n\n\n")
     write(pb / "bin" / "strays", re.sub(r'(?m)^if __name__ == "__main__":$', lambda m: plant + m.group(0), text, count=1))
     run([sys.executable, pb / "bin" / "strays"], cwd=pb, env=on)
@@ -853,8 +856,30 @@ def check_report_defect(tmp):
     need(len(names) == 1, f"canary crash: want 1 record, got {names}")
     raw = (faults / names[0]).read_text(encoding="utf-8")
     leaked = [c for c in canaries if c.lower() in raw.lower()]
-    need(not leaked and json.loads(raw)["errno"] == "ENOENT", f"canary crash record leaks {leaked}: {raw}")
+    need(not leaked and json.loads(raw)["errno"] == "ENOENT" and json.loads(raw)["errorClass"] == "FileNotFoundError",
+         f"canary crash record leaks {leaked} or lost the builtin class: {raw}")
     os.remove(faults / names[0])
+    # --where for the playbook: in a git checkout only tracked files; without git only the names a copy ships
+    gp = tmp / "pbgit"
+    for rel in ("bin/report-defect", "patterns/state-files.md"):
+        write(gp / rel, (PB / rel).read_text(encoding="utf-8"))
+    git(gp, "init", "-q")
+    git(gp, "add", "-A")
+    git(gp, "commit", "-q", "-m", "copy")
+    write(gp / "patterns" / "local-notes.md", "untracked\n")
+    np = tmp / "pbplain"  # a packaged copy: no .git
+    write(np / "bin" / "report-defect", (BIN / "report-defect").read_text(encoding="utf-8"))
+    write(np / "patterns" / "state-files.md", "shipped shape\n")
+    write(np / "patterns" / "local-notes.txt", "not a shipped shape\n")
+    write(np / "notes" / "x.md", "not a shipped folder\n")
+    local = "patterns/" + "local-notes"  # planted names: no file of this tree
+    for base, rel, want in ((gp, "patterns/state-files.md", 0), (gp, local + ".md", 2),
+                            (np, "patterns/state-files.md", 0), (np, local + ".txt", 2), (np, "notes/x.md", 2)):
+        rc, out, err = run([sys.executable, "-B", base / "bin" / "report-defect", "--component", "playbook",
+                            "--where", rel, "--kind", "wrong-rule"], cwd=base, env=on)
+        need(rc == want, f"--where {rel} ({'git checkout' if base == gp else 'no git'}): exit {rc}, want {want}: {last_line(out)}")
+    for f in os.listdir(faults):
+        os.remove(faults / f)
     # a tool name that is no tool of bin/ is recorded as the tool `unknown`
     from importlib.machinery import SourceFileLoader
     from importlib.util import module_from_spec, spec_from_loader
