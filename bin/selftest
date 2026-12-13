@@ -480,11 +480,12 @@ def check_strays(tmp):
     bash = find_bash()
     marker = f"stray-standin-{os.getpid()}"
     loop = f'n=0; until [ "$n" = never ]; do sleep 1; done # {marker}'
-    old = subprocess.Popen([bash, "-c", loop + " old"], stdin=subprocess.DEVNULL)
+    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # no handle of ours kept open
+    old = subprocess.Popen([bash, "-c", loop + " old"], **quiet)
     young = None
     try:
         time.sleep(4)
-        young = subprocess.Popen([bash, "-c", loop + " young"], stdin=subprocess.DEVNULL)
+        young = subprocess.Popen([bash, "-c", loop + " young"], **quiet)
         time.sleep(0.5)
         rc, out, err = py("strays", "--root", os.getpid(), "--min-age", 0.04, timeout=150)  # 2.4 s
         lines = out.strip().splitlines()
@@ -525,8 +526,17 @@ def check_strays(tmp):
     finally:
         for p in (old, young):
             if p:
-                p.kill()
-                p.wait(timeout=30)
+                try:  # a cleanup step that fails must not hide the check's own verdict or skip the other stand-in
+                    if os.name == "nt":  # the shell there is a starter with the real shell as its child: end the whole tree
+                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, timeout=30)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                try:
+                    p.kill()
+                    p.wait(timeout=30)
+                except (OSError, subprocess.SubprocessError):
+                    pass
 
 
 def check_stages(tmp):
