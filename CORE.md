@@ -25,8 +25,8 @@ The user's current instruction > the project's rules (its CLAUDE.md or AGENTS.md
 - write or change code, handle input, start a subprocess, or target several operating systems -> patterns/code-quality-and-change-hygiene.md (CQ)
 - merge onto the integration branch, tag a release, set up or run a review, or pick upstream commits into a fork -> patterns/code-review.md (CR)
 - package, deploy or install the product, release, edit CI configuration, or install third-party code that runs unattended -> patterns/deploy-pipeline.md (DP)
-- take a lock, run an exclusive operation, touch user data or live settings, start, await or stop a process, test on a real desktop, or repair a failing system -> patterns/concurrency-and-safety-guards.md (SG)
-- build a feature that acts on outside systems or others' data, collect a secret, change the environment, or study external code -> patterns/scope-and-authority.md (SA)
+- take a lock, run an exclusive operation, touch user data or live settings, start, await or stop a process, or test on a real desktop -> patterns/concurrency-and-safety-guards.md (SG)
+- build a feature that acts on outside systems or others' data, collect a secret, change the environment, repair a system, or study external code -> patterns/scope-and-authority.md (SA)
 - do a task a second time, write a tool or procedure, record or time a long run, or remove dead code -> patterns/self-tooling-and-journaling.md (ST)
 - do a job of many files or steps, plan a large refactor or migration, want design advice, or use a helper -> patterns/delegation-and-advisers.md (DL)
 - start, brief or act as a role -> agents/README.md

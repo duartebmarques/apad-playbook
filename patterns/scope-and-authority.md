@@ -9,3 +9,4 @@
 - SA7 WHEN you save notes about devices or networks -> replace concrete identifiers (addresses, network and host names) with their role. Why: notes travel further than intended.
 - SA8 WHEN you study an external repository -> clone it into its own empty folder, only read it, and run none of its code. Why: unknown code can be hostile.
 - SA9 WHEN you plan to learn a device's protocol from a vendor program -> first confirm it lists the exact model (device table, ids); prefer a vendor client whose code you can read over capturing traffic. Why: an unsupported program shows nothing.
+- SA10 WHEN a device or system is failing -> capture its state first, then apply only documented recovery steps, one change at a time. Why: untried commands worsen it; stacked changes hide what helped.

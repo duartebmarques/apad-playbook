@@ -15,3 +15,4 @@
   Ex: on Windows name `tool.exe` in command strings and launcher searches: Git Bash runs another system's `tool` lying in the same folder.
 - CQ13 WHEN you write a tool that publishes, pushes or deletes -> refuse every argument it does not know, and an option missing its value, before any step runs. Why: a `--help` or a typo otherwise runs the real action.
 - CQ14 WHEN you need a capability a standard or maintained library may already give -> check the standard library, the project's dependencies, then published standards and maintained libraries, before writing your own; list those options. Why: own code for a solved problem is upkeep forever.
+- CQ15 WHEN a process shows a window while it runs -> keep one window for its life: no action re-shows it, it opens nothing by itself, it ends with the process. Why: re-shown in front with focus, each Enter repeats it.
