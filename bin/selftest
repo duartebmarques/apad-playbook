@@ -28,7 +28,11 @@ It works only in temporary folders, opens no window and changes nothing outside 
   bin/adoption-check: a filled project passes (also with a review report present), and each planted defect
   flips its check (A12: CLAUDE.md without a working @-import of CORE.md; A13: no route-gate hook; A14: a top-level
   folder of tracked work files, or the root's work files, with no file the stage map matches; SKIP without work files); --templates
-  runs only A3-A5, A12, A13 and fails only on a template defect.
+  runs only A3-A5, A12, A13 and fails only on a template defect;
+  bin/report-defect: SKIP and no record without PLAYBOOK_FAULT_DIR, one exact record with it (also for a product
+  named in PLAYBOOK_FAULT_PRODUCT), ERROR and no record for an absolute path, drive, .., spaces, free text, a missing
+  argument or folder; a crash planted in a copy of each Python tool (and the lock hook) keeps its line and exit code
+  and, with the folder set, leaves exactly one tool-crash record whose frames are the playbook's own relative files.
 Last line, always exactly one:
   selftest: OK — <n> checks                 exit 0
   selftest: FAIL — <check>: <why>           exit 1 (the first failing check; --verbose lists every check)
@@ -735,6 +739,98 @@ def check_adoption(tmp):
     need(rc == 1 and "A5 " in last_line(out), f"a missing state file, --templates: exit {rc}: {last_line(out) or tail(err)}")
 
 
+REC_NAME = re.compile(r"^\d+-\d+\.json$")
+# tool -> (function the planted crash replaces, arguments that reach it, exit code and line start of the crash)
+CRASH_SITES = {
+    "adoption-check": ("main", ["."], 2, "adoption-check: ERROR — RuntimeError"),
+    "code-review": ("review", ["HEAD~1..HEAD", "--no-model"], 2, "REVIEW: ERROR RuntimeError"),
+    "idle-check": ("verdict", ["user"], 1, "idle-check: ERROR — RuntimeError"),
+    "lock": ("state", ["check", "x"], 2, "lock: ERROR — RuntimeError"),
+    "lock hook": ("state", ["hook"], 0, ""),
+    "playbook-lint": ("main", [], 2, "playbook-lint: ERROR — RuntimeError"),
+    "route-gate": ("main", [], 0, ""),
+    "selftest": ("main", [], 2, "selftest: ERROR — RuntimeError"),
+    "stages": ("main", [], 2, "stages: ERROR — RuntimeError"),
+    "strays": ("main", [], 2, "strays: ERROR — RuntimeError"),
+    "report-defect": ("main", [], 2, "report-defect: ERROR — RuntimeError"),
+}
+
+
+def records(d):
+    names = sorted(os.listdir(d))
+    need(all(REC_NAME.match(n) for n in names), f"not a record name (or a temporary file left): {names}")
+    return [json.loads((Path(d) / n).read_text(encoding="utf-8")) for n in names]
+
+
+def check_report_defect(tmp):
+    """bin/report-defect writes one typed record or none; each tool's crash handler writes one tool-crash record."""
+    faults = tmp / "faults"
+    faults.mkdir()
+    off = {"PLAYBOOK_FAULT_DIR": "", "PLAYBOOK_FAULT_PRODUCT": ""}
+    on = {"PLAYBOOK_FAULT_DIR": str(faults), "PLAYBOOK_FAULT_PRODUCT": ""}
+    good = ["--component", "playbook", "--where", "CO13", "--kind", "wrong-rule"]
+    rc, out, err = py("report-defect", *good, env=off)
+    need(rc == 0 and last_line(out).startswith("report-defect: SKIP — PLAYBOOK_FAULT_DIR is not set"),
+         f"unset: exit {rc}: {last_line(out) or tail(err)}")
+    need(not os.listdir(faults), "unset: a record was written")
+    rc, out, err = py("report-defect", *good, env=on)
+    need((rc, last_line(out)) == (0, "report-defect: OK — playbook wrong-rule CO13"), f"set: exit {rc}: {last_line(out) or tail(err)}")
+    rc, out, err = py("report-defect", "--component", "prod", "--where", "src\\app.py", "--kind", "tool-bug",
+                      env=dict(on, PLAYBOOK_FAULT_PRODUCT="prod"))
+    need(rc == 0, f"product component: exit {rc}: {last_line(out) or tail(err)}")
+    recs = records(faults)
+    need(len(recs) == 2, f"want 2 records, got {len(recs)}")
+    want = {"v": 1, "source": "agent", "kind": "agent-report", "component": "playbook", "defect": "wrong-rule",
+            "where": "CO13", "errorClass": "", "errno": "", "message": "", "frames": []}
+    got = [{k: v for k, v in r.items() if k != "time"} for r in recs]
+    need(want in got and dict(want, component="prod", defect="tool-bug", where="src/app.py") in got
+         and all(isinstance(r["time"], int) and r["time"] > 0 for r in recs), f"records differ: {got}")
+    for f in os.listdir(faults):
+        os.remove(faults / f)
+    bad = [["--component", "prod", "--where", "CO13", "--kind", "wrong-rule"],  # no product named
+           ["--component", "playbook", "--where", "/srv/data/x.md", "--kind", "wrong-rule"],
+           ["--component", "playbook", "--where", "D:\\data\\x.md", "--kind", "wrong-rule"],
+           ["--component", "playbook", "--where", "../x.md", "--kind", "wrong-rule"],
+           ["--component", "playbook", "--where", "my notes", "--kind", "wrong-rule"],
+           ["--component", "playbook", "--where", "CO13", "--kind", "free text"],
+           ["--component", "playbook", "--where", "CO13"], ["--component", "playbook", "--where", "CO13", "--kind"],
+           ["--message", "anything"]]
+    for args in bad:
+        rc, out, err = py("report-defect", *args, env=on)
+        need(rc == 2 and last_line(out).startswith("report-defect: ERROR — "), f"{args}: exit {rc}: {last_line(out)}")
+    rc, out, err = py("report-defect", *good, env=dict(on, PLAYBOOK_FAULT_DIR=str(tmp / "gone")))
+    need(rc == 2 and "names no folder" in last_line(out), f"missing folder: exit {rc}: {last_line(out)}")
+    need(not os.listdir(faults), f"a refused call wrote a record: {os.listdir(faults)}")
+    # planted crashes in copies of each tool: same line and exit code without and with the folder; one record with it
+    pb = tmp / "pb"
+    (pb / "bin").mkdir(parents=True)
+    shutil.copy(BIN / "report-defect", pb / "bin" / "report-defect")
+    for site, (fn, args, code, line) in CRASH_SITES.items():
+        tool = site.split()[0]
+        text = (BIN / tool).read_text(encoding="utf-8")
+        marker = r"(?m)^def _entry\(\):$" if tool == "playbook-lint" else r'(?m)^if __name__ == "__main__":$'
+        need(len(re.findall(marker, text)) == 1, f"{tool}: no single {marker!r}")
+        plant = f"def {fn}(*a, **k):\n    raise RuntimeError('planted crash')\n\n\n"
+        write(pb / "bin" / tool, re.sub(marker, lambda m: plant + m.group(0), text, count=1))
+        cmd = [sys.executable, pb / "bin" / tool, *args]  # no -B: the loader must not leave compiled files
+        seen = []
+        for env in (off, on):
+            rc, out, err = run(cmd, cwd=pb, env=env)
+            seen.append((rc, last_line(out)))
+        need(seen[0] == seen[1] and seen[0][0] == code and seen[0][1].startswith(line),
+             f"{site}: exit and line changed or wrong (want {code} {line!r}): {seen} {tail(err)}")
+        recs = records(faults)
+        need(len(recs) == 1, f"{site}: want 1 crash record, got {len(recs)}")
+        r = recs[0]
+        need(r["source"] == "playbook" and r["kind"] == "tool-crash" and r["errorClass"] == "RuntimeError"
+             and r["message"] == "planted crash" and r["where"] == f"bin/{tool}" and r["errno"] == ""
+             and r["frames"][:1] == [f"bin/{tool}:{fn}"] and "component" not in r and "defect" not in r
+             and all(not os.path.isabs(f.rsplit(":", 1)[0]) for f in r["frames"]), f"{site}: record {r}")
+        for f in os.listdir(faults):
+            os.remove(faults / f)
+    need(not (pb / "bin" / "__pycache__").exists(), "loading bin/report-defect left compiled files in the bin folder")
+
+
 CHECKS = [
     ("lint-tree", check_lint_tree),
     ("lint-proofs", check_lint_selftest),
@@ -749,6 +845,7 @@ CHECKS = [
     ("stages", check_stages),
     ("idle-check", check_idle_check),
     ("adoption-check", check_adoption),
+    ("report-defect", check_report_defect),
 ]
 
 
@@ -783,6 +880,24 @@ def main():
     return 0
 
 
+def fault_record(e):
+    """With $PLAYBOOK_FAULT_DIR set: one crash record there, written by bin/report-defect. Never raises."""
+    import os
+    if not os.environ.get("PLAYBOOK_FAULT_DIR"):
+        return
+    try:
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        sys.dont_write_bytecode = True
+        here = os.path.dirname(os.path.abspath(__file__))
+        loader = SourceFileLoader("report_defect", os.path.join(here, "report-defect"))
+        mod = module_from_spec(spec_from_loader("report_defect", loader))
+        loader.exec_module(mod)
+        mod.crash(e, os.path.basename(__file__))
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
     for s in (sys.stdout, sys.stderr):
         try:
@@ -795,6 +910,7 @@ if __name__ == "__main__":
         print("selftest: ERROR — interrupted")
         code = 2
     except BaseException as e:  # a crash of the self-test itself must never look like a pass
+        fault_record(e)
         print(f"selftest: ERROR — {type(e).__name__}: {e}")
         code = 2
     sys.stdout.flush()

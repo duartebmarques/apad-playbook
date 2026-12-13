@@ -304,6 +304,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         line, code = "idle-check: ERROR — KeyboardInterrupt: interrupted", 1
     except Exception as e:  # any failure of the check itself: fail closed, one line
+        fault_record(e)
         msg = " ".join(str(e).split()) or "no message"
         line, code = f"idle-check: ERROR — {type(e).__name__}: {msg}", 1
     print(line, flush=True)
@@ -314,6 +315,24 @@ def main(argv=None):
         except OSError as e:
             print(f"idle-check: could not write log {a.log}: {e}", file=sys.stderr)
     return code
+
+
+def fault_record(e):
+    """With $PLAYBOOK_FAULT_DIR set: one crash record there, written by bin/report-defect. Never raises."""
+    import os
+    if not os.environ.get("PLAYBOOK_FAULT_DIR"):
+        return
+    try:
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        sys.dont_write_bytecode = True
+        here = os.path.dirname(os.path.abspath(__file__))
+        loader = SourceFileLoader("report_defect", os.path.join(here, "report-defect"))
+        mod = module_from_spec(spec_from_loader("report_defect", loader))
+        loader.exec_module(mod)
+        mod.crash(e, os.path.basename(__file__))
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""report-defect — record a defect of the playbook or of the program running you as one typed record; one line.
+
+usage: python3 report-defect --component COMPONENT --where WHERE --kind KIND
+COMPONENT  playbook (this playbook), host (the agent program that runs you), or the name the launching product
+           gives in $PLAYBOOK_FAULT_PRODUCT (^[a-z][a-z0-9-]{1,30}$). A defect of the project itself is no report.
+WHERE      a rule id (^[A-Z]{2,3}[0-9]{1,3}$, e.g. CO13) or a file relative to the root of that component
+           (bin/lock, patterns/state-files.md); at most 120 characters of letters, digits, . _ - and /. No absolute
+           path, drive, .. or spaces: the record carries no path of this computer.
+KIND       wrong-rule | contradiction | missing-route | tool-bug | host-bug
+Free text is not taken: the record holds only these fields, so it can travel without private words.
+
+Where it goes: $PLAYBOOK_FAULT_DIR, a folder the program that started the session made and reads. Unset: nothing is
+written and the line says to note the defect in agent/KNOWN_ISSUES.md (BF6). Set to a missing folder: ERROR.
+Record: one JSON object per file `<ms since epoch>-<pid>.json` (UTF-8, under 8 KB), written as `.<name>.tmp` in the
+same folder and renamed into place (an existing name: the time moves on by 1 ms), never overwritten:
+  agent's report {"v":1,"source":"agent","kind":"agent-report","component":C,"defect":KIND,"where":WHERE,
+                  "errorClass":"","errno":"","message":"","frames":[],"time":MS}
+  tool crash     {"v":1,"source":"playbook","kind":"tool-crash","errorClass":"<exception class>","errno":"<E-name or
+                  empty>","message":"<first line, at most 300 characters>","frames":["bin/<tool>:<function>",...],
+                  "where":"bin/<tool>","time":MS}
+A tool crash record is written by each Python tool in bin/ from its top-level crash handler through crash() below,
+only when $PLAYBOOK_FAULT_DIR is set; frames are the playbook's own files only (relative to its root), innermost
+first, at most 8. Writing it never raises: the tool's own line and exit code stay as they were.
+Lines and exit codes:
+  report-defect: OK — <component> <kind> <where>     exit 0 (one record written)
+  report-defect: SKIP — <why>                         exit 0 (PLAYBOOK_FAULT_DIR unset: nothing written)
+  report-defect: ERROR — <why>                        exit 2 (bad usage or value, missing folder, write failed)
+Standard library only; Linux, macOS and Windows (python3 or python).
+"""
+import errno as errno_mod
+import json
+import os
+import re
+import sys
+import time
+import traceback
+
+ENV_DIR, ENV_PRODUCT = "PLAYBOOK_FAULT_DIR", "PLAYBOOK_FAULT_PRODUCT"
+KINDS = ("wrong-rule", "contradiction", "missing-route", "tool-bug", "host-bug")
+FIXED_COMPONENTS = ("playbook", "host")
+PRODUCT_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
+RULE_RE = re.compile(r"^[A-Z]{2,3}[0-9]{1,3}$")
+REL_RE = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$")
+MAX_WHERE, MAX_MESSAGE, MAX_FRAMES, MAX_BYTES = 120, 300, 8, 8192
+PLAYBOOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+USAGE = "usage: python3 report-defect --component COMPONENT --where WHERE --kind KIND (see --help)"
+
+
+class Usage(Exception):
+    pass
+
+
+def components():
+    product = os.environ.get(ENV_PRODUCT, "")
+    return FIXED_COMPONENTS + ((product,) if PRODUCT_RE.match(product) and product not in FIXED_COMPONENTS else ())
+
+
+def check_where(where):
+    if RULE_RE.match(where):
+        return where
+    w = where.replace("\\", "/")
+    if (len(w) > MAX_WHERE or not REL_RE.match(w) or any(p in (".", "..") for p in w.split("/"))):
+        raise Usage("--where takes a rule id (CO13) or a file relative to the component's root (bin/lock), "
+                    f"at most {MAX_WHERE} characters of letters, digits, . _ - and /")
+    return w
+
+
+def write_record(rec, folder=None):
+    """Write one record into the fault folder; returns its file name. Raises OSError or ValueError."""
+    folder = folder or os.environ.get(ENV_DIR, "")
+    if not os.path.isdir(folder):
+        raise ValueError(f"{ENV_DIR} names no folder")
+    data = json.dumps(rec, ensure_ascii=True, separators=(",", ":"))
+    if len(data.encode("utf-8")) >= MAX_BYTES:
+        raise ValueError("record over 8 KB")
+    t = int(rec["time"])
+    while True:
+        name = f"{t}-{os.getpid()}.json"
+        if not os.path.exists(os.path.join(folder, name)):
+            break
+        t += 1
+    tmp = os.path.join(folder, f".{name}.tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(data)
+    for attempt in range(3):  # Windows: a reader holding the folder can refuse a rename for a moment
+        try:
+            os.replace(tmp, os.path.join(folder, name))
+            return name
+        except PermissionError:
+            if attempt == 2:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise
+            time.sleep(0.05)
+
+
+def frames_of(tb):
+    out = []
+    root = os.path.normcase(os.path.abspath(PLAYBOOK)) + os.sep
+    for fr in reversed(traceback.extract_tb(tb)):  # innermost first
+        path = os.path.normcase(os.path.abspath(fr.filename))
+        if not path.startswith(root):
+            continue  # not the playbook's own file: left out, so no path of this computer is kept
+        rel = os.path.abspath(fr.filename)[len(root):].replace("\\", "/")
+        fn = fr.name if re.match(r"^[A-Za-z_][A-Za-z0-9_]{0,60}$", fr.name or "") else "<module>"
+        out.append(f"{rel}:{fn}")
+        if len(out) >= MAX_FRAMES:
+            break
+    return out
+
+
+def crash(exc, tool=None):
+    """A tool's crash handler calls this: one tool-crash record when PLAYBOOK_FAULT_DIR is set. Never raises."""
+    try:
+        if not os.environ.get(ENV_DIR) or isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            return None
+        tool = tool or os.path.basename(sys.argv[0] or "")
+        en = getattr(exc, "errno", None)
+        msg = (str(exc).strip().splitlines() or [""])[0][:MAX_MESSAGE]
+        rec = {"v": 1, "source": "playbook", "kind": "tool-crash", "errorClass": type(exc).__name__[:100],
+               "errno": errno_mod.errorcode.get(en, "") if isinstance(en, int) else "",
+               "message": msg, "frames": frames_of(exc.__traceback__), "where": f"bin/{tool}"[:300],
+               "time": int(time.time() * 1000)}
+        return write_record(rec)
+    except Exception:
+        return None
+
+
+def parse(argv):
+    if argv and argv[0] in ("-h", "--help"):
+        return None
+    a = {}
+    it = iter(argv)
+    for arg in it:
+        if arg not in ("--component", "--where", "--kind"):
+            raise Usage(f"unknown argument {arg!r}")
+        if arg[2:] in a:
+            raise Usage(f"{arg} given twice")
+        val = next(it, None)
+        if val is None:
+            raise Usage(f"{arg} needs a value")
+        a[arg[2:]] = val
+    missing = [k for k in ("component", "where", "kind") if k not in a]
+    if missing:
+        raise Usage(f"--{missing[0]} is missing")
+    if a["component"] not in components():
+        raise Usage(f"--component must be one of {', '.join(components())}")
+    if a["kind"] not in KINDS:
+        raise Usage(f"--kind must be one of {', '.join(KINDS)}")
+    a["where"] = check_where(a["where"])
+    return a
+
+
+def main(argv):
+    a = parse(argv)
+    if a is None:
+        print(__doc__)
+        return 0
+    if not os.environ.get(ENV_DIR):
+        print(f"report-defect: SKIP — {ENV_DIR} is not set (no program collects reports here); nothing written: "
+              "note the defect in agent/KNOWN_ISSUES.md (BF6)")
+        return 0
+    rec = {"v": 1, "source": "agent", "kind": "agent-report", "component": a["component"], "defect": a["kind"],
+           "where": a["where"], "errorClass": "", "errno": "", "message": "", "frames": [],
+           "time": int(time.time() * 1000)}
+    try:
+        write_record(rec)
+    except (OSError, ValueError) as e:
+        raise Usage(f"cannot write the record: {type(e).__name__}: {e if isinstance(e, ValueError) else e.strerror}")
+    print(f"report-defect: OK — {a['component']} {a['kind']} {a['where']}")
+    return 0
+
+
+if __name__ == "__main__":
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    try:
+        code = main(sys.argv[1:])
+    except Usage as e:
+        print(f"report-defect: ERROR — {e}")
+        code = 2
+    except Exception as e:  # a crash must never look like a recorded report
+        crash(e, "report-defect")
+        print(f"report-defect: ERROR — {type(e).__name__}: {e}")
+        code = 2
+    sys.stdout.flush()
+    sys.exit(code)

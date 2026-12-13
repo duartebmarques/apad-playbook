@@ -373,10 +373,29 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("REVIEW: ERROR KeyboardInterrupt: interrupted", flush=True)
     except Exception as e:   # a crash must never look like findings
+        fault_record(e)
         traceback.print_exc(file=sys.stderr)
         msg = one_line(e) or "no message"
         print(f"REVIEW: ERROR {type(e).__name__}: {msg[:200]}", flush=True)
     return 2
+
+
+def fault_record(e):
+    """With $PLAYBOOK_FAULT_DIR set: one crash record there, written by bin/report-defect. Never raises."""
+    import os
+    if not os.environ.get("PLAYBOOK_FAULT_DIR"):
+        return
+    try:
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        sys.dont_write_bytecode = True
+        here = os.path.dirname(os.path.abspath(__file__))
+        loader = SourceFileLoader("report_defect", os.path.join(here, "report-defect"))
+        mod = module_from_spec(spec_from_loader("report_defect", loader))
+        loader.exec_module(mod)
+        mod.crash(e, os.path.basename(__file__))
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":
