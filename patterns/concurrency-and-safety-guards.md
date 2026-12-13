@@ -6,9 +6,11 @@
 - SG4 WHEN you restore user data -> compare the restored files with the backup (`diff -r <backup> <live>`) and keep the backup if they differ. Why: a broken restore destroys the only copy.
 - SG6 WHEN a project handles user data -> give it a one-line data integrity check in agent/TOOLS.md, run at session start (CO1) and end. Why: damage is caught while fixable.
 - SG7 WHEN you take a lock or the hold -> use `<playbook>/bin/lock` with `--owner <label>` (stale only past its limit with its PID dead); release only a lock you took. Why: a bare `flock` file names no owner.
-- SG8 WHEN you wait for a process, device, command -> see it start within 10 s, then wait on its PID, output or notice under `timeout 300 <command>`; cap retries; on long jobs sample bytes, CPU or log (children too) per minute; three flat = hung. Why: blind waits hang.
-  Check: a test awaiting another process lets it announce its state, not probe by changing what is under test.
-- SG10 WHEN you stop a process -> stop one you started by its saved PID (`$!`) instead of by name (`pkill`); find by name with `pgrep -f '[f]oo'`. Why: name matches hit the user's programs.
+- SG8 WHEN you wait for a process, device, command -> see it start within 10 s, then wait on its PID, output or notice under `timeout 300 <command>`; cap retries; on long jobs sample bytes, CPU or log (children too) per minute; three flat = hung. Why: blind waits hang; a self-matching wait waits forever.
+  Check: the wait matches no text of its own command line: `pgrep -f foo` finds the waiting shell, which holds `foo`; `pgrep -f '[f]oo'` does not (`bin/route-gate` refuses the first).
+  Ex: a test awaiting another process lets it announce its state, not probe by changing what is under test.
+- SG10 WHEN you stop processes, reach a stopping point or are about to say nothing runs -> run `python3 <playbook>/bin/strays` and keep or stop each process it lists. Why: a look for expected commands misses strays.
+  Check: a process is stopped by its saved PID (`kill $!`) instead of by name: `pkill -f foo` also hits the user's programs and the caller's shell (`bin/route-gate` refuses it).
 - SG11 WHEN a heavy job is about to start -> run one heavy job at a time; while `<playbook>/bin/idle-check user` is not OK, send builds after the first to CI. Why: parallel heavy jobs stall the machine and void timings.
 - SG12 WHEN idle-check prints BUSY -> wait with `--wait <seconds>` or run the step headless (`env -i`, empty `XDG_RUNTIME_DIR`); on UNSUPPORTED or ERROR, headless or postpone; report it. Why: only exit 0 proves it is safe.
 - SG13 WHEN a project needs busy signals idle-check lacks -> pass them via a thin wrapper (`--busy-proc <regex>`; quiet mode `--also <command>`), not new idle detection. Why: one shared tool is fixed once.
