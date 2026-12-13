@@ -14,6 +14,10 @@ It works only in temporary folders, opens no window and changes nothing outside 
   opened, never an unrouted step; each helper is told and reads for itself, apart from the coordinator and
   from other helpers; a notebook edit counts as a code edit; the first code edit of a session is held once naming the coordinator, never
   in a helper or for a state file, doc or the playbook; a broken call is allowed;
+  the wait guard in bin/route-gate: each self-matching `pgrep -f <text>` (loop condition, loop body, one-off, called by
+  path) and `pkill -f <text>` is refused on every call, for the coordinator and a helper, naming SG8 or SG10 and the
+  editor-tool way past a false alarm; bracket, anchored, whole-match and variable patterns, pid and `timeout` waits,
+  `ps | grep`, a loop with a deadline on a file and text written by an editor tool pass;
   bin/stages: a fixture project's stage map gives the due stages in pipeline order (rename, nested pattern,
   file-name pattern, a folder pattern only at the project root, no change, product between ux and release), the default map without one, and
   ERROR on an unknown stage or a bad range; the stderr WARN line for changed work no pattern matches (not for
@@ -425,6 +429,50 @@ def check_route_gate(tmp):
          "a new session did not remove the state files (session and helper) older than 14 days")
 
 
+def check_wait_guard(tmp):
+    """bin/route-gate refuses every self-matching `pgrep -f` wait (SG8), for the coordinator and helpers alike."""
+    env = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"), LOCALAPPDATA=str(tmp / "state"))
+
+    def gate(sid, inp, tool="Shell", **extra):
+        call = dict({"session_id": sid, "tool_name": tool, "tool_input": inp}, **extra)
+        r = subprocess.run([sys.executable, "-B", str(BIN / "route-gate")], capture_output=True, env=env,
+                           timeout=TIMEOUT, input=json.dumps(call).encode("utf-8"))
+        return r.returncode, r.stderr.decode("utf-8", "replace")
+    # every route file counts as opened in this session, so only the wait guard can hold a call back
+    routes = " ".join(f"patterns/{p.stem}.md" for p in (PB / "patterns").glob("*.md"))
+    gate("wg", {"command": f"cat {routes}"})
+    gate("wg", {"command": f"cat {routes}"}, agent_id="h1")
+    refused = ['until ! pgrep -f "build-run"; do sleep 30; done',
+               "while pgrep -af build-run >/dev/null; do sleep 5; done",
+               'until [ -z "$(pgrep -f build-run)" ]; do sleep 5; done',
+               "while :; do pgrep -f build-run || break; sleep 1; done",
+               "until ! pgrep -u me --full build-run\ndo\n  sleep 5\ndone",
+               "pgrep -f server.py && echo running", "until ! /usr/bin/pgrep -f build-run; do sleep 5; done"]
+    for cmd in refused:
+        for extra in ({}, {"agent_id": "h1"}):
+            rc, err = gate("wg", {"command": cmd}, **extra)
+            need(rc == 2 and "SG8" in err and "timeout <seconds>" in err and "kill -0" in err and "editor tool" in err,
+                 f"a self-matching wait was not refused ({cmd!r}, {extra or 'coordinator'}): exit {rc}, {tail(err)}")
+        rc, err = gate("wg", {"command": cmd})
+        need(rc == 2, f"the refusal came only once for {cmd!r}: exit {rc}")
+    for cmd in ("pkill -f build-run", "pkill -TERM -f build-run", "/usr/bin/pkill --full build-run"):
+        for extra in ({}, {"agent_id": "h1"}):
+            rc, err = gate("wg", {"command": cmd}, **extra)
+            need(rc == 2 and "SG10" in err and "saved PID" in err and "editor tool" in err,
+                 f"a self-matching pkill was not refused ({cmd!r}, {extra or 'coordinator'}): exit {rc}, {tail(err)}")
+    passed = ["until ! pgrep -f '[b]uild-run'; do sleep 5; done", "pkill -f '[b]uild-run'", 'pkill -fx "python3 a.py"',
+              'pkill -f "$name"', "pkill server", "ps aux | grep build-run", "while kill -0 4242; do sleep 1; done",
+              "timeout 300 make", "pgrep server", 'pgrep -fx "python3 a.py"', 'pgrep -f "^python3 a.py"',
+              'pgrep -f "$name"', "for i in $(seq 30); do curl -s localhost:8080 && break; sleep 1; done",
+              "deadline=$((SECONDS+300)); until [ -s out.log ] || [ $SECONDS -ge $deadline ]; do sleep 2; done"]
+    for cmd in passed:
+        rc, err = gate("wg", {"command": cmd})
+        need(rc == 0, f"a wait that cannot match itself was refused ({cmd!r}): exit {rc}, {tail(err)}")
+    rc, err = gate("wg", {"file_path": str(tmp / "wait.sh"), "content": 'until ! pgrep -f "x"; do sleep 1; done\n'},
+                   tool="Write")
+    need("SG8" not in err, f"text an editor tool writes into a file was refused: {tail(err)}")
+
+
 def check_stages(tmp):
     d = tmp / "proj"
     d.mkdir()
@@ -630,6 +678,7 @@ CHECKS = [
     ("code-review", check_code_review),
     ("lock", check_lock),
     ("route-gate", check_route_gate),
+    ("wait-guard", check_wait_guard),
     ("stages", check_stages),
     ("idle-check", check_idle_check),
     ("adoption-check", check_adoption),
