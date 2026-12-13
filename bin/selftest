@@ -8,8 +8,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   with --adopt on an old-style CLAUDE.md;
   bin/code-review --no-model for PASS, FINDINGS and ERROR, the default checks script, "nothing reviewed", and a
   range with shell characters refused; with a stand-in reviewer program, the spending cap per call sized from the
-  range between floor and ceiling (quick and deep) and named in the cost line, --budget overriding it, a negative
-  --budget refused, and a stop at the cap printing the cap and the --budget to rerun with;
+  range between floor and ceiling (quick and deep) and named in the cost line, --budget overriding it, a negative or
+  non-finite --budget refused, and a stop at the cap printing the cap and the --budget to rerun with;
   bin/lock: take, BUSY, release (only your own), a stale file raced by 12 takers, a command under the lock,
   and the hook: block, override, `take -- cmd` and chained commands blocked, stop tools allowed;
   bin/route-gate: a routed step is held back once naming its route file, never twice, never after the file was
@@ -347,13 +347,14 @@ def check_code_review_cap(tmp):
     rc, out, err, caps = review("HEAD~1..HEAD", "--budget", "0.3")
     need(rc == 0 and caps == ["0.3"] and "cap $0.30 per call (--budget)" in out,
          f"--budget 0.3 did not override the sized cap: exit {rc}, caps {caps}, {tail(out + err)}")
-    rc, out, err, caps = review("HEAD~1..HEAD", "--budget", "-1")
-    need(rc == 2 and out.startswith("REVIEW: ERROR --budget must be 0 or more") and not caps,
-         f"a negative --budget was not refused: exit {rc}, {tail(out + err)}")
+    for bad in ("-1", "inf", "nan"):
+        rc, out, err, caps = review("HEAD~1..HEAD", "--budget", bad)
+        need(rc == 2 and out.startswith("REVIEW: ERROR --budget must be a finite 0 or more") and not caps,
+             f"--budget {bad} (negative or not finite) was not refused: exit {rc}, {tail(out + err)}")
     rc, out, err, caps = review("HEAD~2..HEAD~1", mode="cap")
     first = next((ln for ln in out.splitlines() if ln.startswith("REVIEW:")), "")
     need(rc == 2 and first.startswith("REVIEW: ERROR reviewer reached the spending cap $4.00 per call; no findings "
-                                      "kept: run again once with --budget 8 ->"),
+                                      "kept from that call: run again once with --budget 8 ->"),
          f"a stop at the cap: exit {rc}, {first or tail(out + err)}")
 
 

@@ -210,7 +210,7 @@ def reviewer(cwd, prompt, schema, model, budget, cost, allow_key):
     out = j.get("structured_output")
     if j.get("subtype") == "error_max_budget_usd":
         # the program's documented result for this stop carries no answer (no result, no structured output)
-        raise Fail(f"reviewer reached the spending cap ${budget:.2f} per call; no findings kept: "
+        raise Fail(f"reviewer reached the spending cap ${budget:.2f} per call; no findings kept from that call: "
                    f"run again once with --budget {rerun_budget(budget)}")
     if j.get("is_error") or not isinstance(out, dict):
         raise Fail(f"reviewer {j.get('subtype')}: {str(j.get('result'))[:300]}")
@@ -406,8 +406,8 @@ def main(argv=None):
     ap.add_argument("--no-model", action="store_true")
     ap.add_argument("--allow-api-key", action="store_true")
     a = ap.parse_args(argv)   # usage errors exit 2 here
-    if a.budget is not None and not a.budget >= 0:
-        print(f"REVIEW: ERROR --budget must be 0 or more USD, got {a.budget}", flush=True)
+    if a.budget is not None and not (a.budget >= 0 and a.budget != float("inf")):   # nan fails >= too
+        print(f"REVIEW: ERROR --budget must be a finite 0 or more USD, got {a.budget}", flush=True)
         return 2
     try:
         return review(a)
