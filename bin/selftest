@@ -514,11 +514,14 @@ def check_strays(tmp):
         now = time.time()
         write(tmp / "table.json", json.dumps({"system": "nt", "delay": 3, "procs": [
             [10, 4, "harness.exe", now - 900, "harness"],
-            [20, 10, "bash.exe", now - 4.5, 'bash -c "n=0; until [ \\"$n\\" = never ]; do sleep 1; done # old"'],
-            [21, 10, "bash.exe", now - 0.5, 'bash -c "n=0; until [ \\"$n\\" = never ]; do sleep 1; done # young"']]}))
+            # each command line quoted as Windows stores it (Python's Popen quotes so: backslash before a quote)
+            [20, 10, "bash.exe", now - 4.5, subprocess.list2cmdline([r"C:\Git\bin\bash.exe", "-c", loop + " old"])],
+            [21, 10, "bash.exe", now - 0.5, subprocess.list2cmdline([r"C:\Git\bin\bash.exe", "-c", loop + " young"])]]}))
         rc, out, _ = py("strays", "--root", 10, "--min-age", 0.04, env={"PLAYBOOK_STRAYS_TABLE": str(tmp / "table.json")})
         rows = [x.split()[0] for x in out.strip().splitlines()[:-1]]
         need(rc == 1 and rows == ["20"], f"a slow query aged the young loop: want only 20, got {rows}, {tail(out)}")
+        need('until [ "$n" = never ]' in out and "\\" not in out,
+             f"the condition is not shown as the shell received it: {tail(out)}")
     finally:
         for p in (old, young):
             if p:

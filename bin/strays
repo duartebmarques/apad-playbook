@@ -119,6 +119,67 @@ def find_root(procs, me):
     return pid if pid and pid not in procs and pid > 1 else None  # a root of another user: still a root
 
 
+def windows_args(cmdline):
+    """A Windows command line as its program receives it, by the system's argument rules, joined by spaces.
+
+    Outside the program name: 2n backslashes before a quote give n backslashes and the quote opens or closes a
+    quoted part; 2n+1 give n backslashes and a literal quote; `""` inside a quoted part is a literal quote;
+    other backslashes stay as they are. The program name ends at the next quote if quoted, else at a blank.
+    """
+    args, i, n = [], 0, len(cmdline)
+    while i < n and cmdline[i] in " \t":
+        i += 1
+    if i < n and cmdline[i] == '"':
+        j = cmdline.find('"', i + 1)
+        j = n if j < 0 else j
+        args.append(cmdline[i + 1:j])
+        i = j + 1
+    else:
+        j = i
+        while j < n and cmdline[j] not in " \t":
+            j += 1
+        args.append(cmdline[i:j])
+        i = j
+    cur, quoted, have = [], False, False
+    while i < n:
+        c = cmdline[i]
+        if c == "\\":
+            j = i
+            while j < n and cmdline[j] == "\\":
+                j += 1
+            if j < n and cmdline[j] == '"':
+                cur.append("\\" * ((j - i) // 2))
+                if (j - i) % 2:
+                    cur.append('"')
+                    i = j + 1
+                else:
+                    i = j  # the quote toggles below
+                have = True
+                continue
+            cur.append(cmdline[i:j])
+            i, have = j, True
+            continue
+        if c == '"':
+            if quoted and i + 1 < n and cmdline[i + 1] == '"':
+                cur.append('"')
+                i += 2
+            else:
+                quoted, i = not quoted, i + 1
+            have = True
+            continue
+        if c in " \t" and not quoted:
+            if have:
+                args.append("".join(cur))
+            cur, have = [], False
+        else:
+            cur.append(c)
+            have = True
+        i += 1
+    if have:
+        args.append("".join(cur))
+    return " ".join(args)
+
+
 def waits_on(cmdline):
     loops = [lp for lp in LOOP_RE.findall(cmdline) if lp[1].strip() not in (":", "true")]
     if loops:
@@ -184,6 +245,8 @@ def main(argv):
             raise Usage(f"{a} needs a {'non-negative number of minutes' if a == '--min-age' else 'process id'}")
     now = time.time()  # the snapshot's moment: before the read, which takes seconds on Windows
     system, procs = table()
+    if system == "nt":  # show and match the text as the program received it, not as its starter quoted it
+        procs = {p: (q, n, st, windows_args(c)) for p, (q, n, st, c) in procs.items()}
     me = os.getpid()
     if root is None:
         root = find_root(procs, me)
