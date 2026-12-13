@@ -18,6 +18,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   path) and `pkill -f <text>` is refused on every call, for the coordinator and a helper, naming SG8 or SG10 and the
   editor-tool way past a false alarm; bracket, anchored, whole-match and variable patterns, pid and `timeout` waits,
   `ps | grep`, a loop with a deadline on a file and text written by an editor tool pass;
+  bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
+  OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
   bin/stages: a fixture project's stage map gives the due stages in pipeline order (rename, nested pattern,
   file-name pattern, a folder pattern only at the project root, no change, product between ux and release), the default map without one, and
   ERROR on an unknown stage or a bad range; the stderr WARN line for changed work no pattern matches (not for
@@ -473,6 +475,48 @@ def check_wait_guard(tmp):
     need("SG8" not in err, f"text an editor tool writes into a file was refused: {tail(err)}")
 
 
+def check_strays(tmp):
+    """bin/strays lists an old shell loop of the session and not a young one; verdict line and exit code."""
+    bash = find_bash()
+    marker = f"stray-standin-{os.getpid()}"
+    loop = f'n=0; until [ "$n" = never ]; do sleep 1; done # {marker}'
+    old = subprocess.Popen([bash, "-c", loop + " old"], stdin=subprocess.DEVNULL)
+    young = None
+    try:
+        time.sleep(4)
+        young = subprocess.Popen([bash, "-c", loop + " young"], stdin=subprocess.DEVNULL)
+        time.sleep(0.5)
+        rc, out, err = py("strays", "--root", os.getpid(), "--min-age", 0.04, timeout=150)  # 2.4 s
+        lines = out.strip().splitlines()
+        need(rc == 1 and lines and lines[-1] == f"strays: STRAY — {len([x for x in lines[:-1] if x.strip()])} "
+             f"(session {os.getpid()})", f"exit {rc}, {tail(out + err)}")
+        mine = [x for x in lines[:-1] if x.split()[0] in (str(old.pid), str(young.pid))]
+        need(len(mine) == 1 and mine[0].split()[0] == str(old.pid) and 'until [ "$n" = never ]' in mine[0],
+             f"want only the old stand-in loop {old.pid} with its condition, got {mine}")
+        rc, out, err = py("strays", "--root", os.getpid(), "--min-age", 30, timeout=150)
+        need(rc == 0 and last_line(out) == f"strays: OK — none (session {os.getpid()})", f"exit {rc}, {tail(out + err)}")
+        rc, out, _ = py("strays", "--min-age", "soon")
+        need(rc == 2 and last_line(out).startswith("strays: ERROR — "), f"usage error: exit {rc}, {tail(out)}")
+        # the Windows branch, from a stand-in table: no visible shell gives BLIND, never OK; a seen loop is listed
+        now = time.time()
+        for procs, want in (([[10, 4, "harness.exe", now - 900, "harness"], [11, 10, "node.exe", now - 900, "node x"]],
+                             "strays: BLIND — "),
+                            ([[10, 4, "harness.exe", now - 900, "harness"],
+                              [12, 10, "bash.exe", now - 900, 'bash -c "until [ -f done ]; do sleep 5; done"'],
+                              [13, 10, "bash.exe", now - 5, 'bash -c "until [ -f young ]; do sleep 5; done"']],
+                             "strays: STRAY — 1 (session 10)")):
+            write(tmp / "table.json", json.dumps({"system": "nt", "procs": procs}))
+            rc, out, _ = py("strays", "--root", 10, env={"PLAYBOOK_STRAYS_TABLE": str(tmp / "table.json")})
+            need(rc in (1, 2) and last_line(out).startswith(want) and "young" not in out,
+                 f"stand-in Windows table: exit {rc}, {tail(out)}, want {want}")
+        need(out.splitlines()[0].startswith("12  15m") and "until [ -f done ]" in out, f"the seen loop: {tail(out)}")
+    finally:
+        for p in (old, young):
+            if p:
+                p.kill()
+                p.wait(timeout=30)
+
+
 def check_stages(tmp):
     d = tmp / "proj"
     d.mkdir()
@@ -679,6 +723,7 @@ CHECKS = [
     ("lock", check_lock),
     ("route-gate", check_route_gate),
     ("wait-guard", check_wait_guard),
+    ("strays", check_strays),
     ("stages", check_stages),
     ("idle-check", check_idle_check),
     ("adoption-check", check_adoption),

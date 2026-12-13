@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""strays — list the shell loops and background commands a session left running, before anyone says none run.
+
+usage: python3 strays [--min-age MINUTES] [--root PID]
+
+Lists, one line each, `<pid>  <age>  <what it waits on>`, every process older than --min-age (default 10 minutes)
+that descends from a shell the current session started, then one verdict line:
+  strays: OK — none (<scope>)          exit 0
+  strays: STRAY — <n> (<scope>)        exit 1
+  strays: BLIND — <why> (<scope>)      exit 2 (the process table showed no shell with its command line, so loops
+                                       and their conditions could not be seen: never a pass)
+  strays: ERROR — <why>                exit 2 (bad usage, or no process table: never a pass)
+Every line is read and decided: a program the session keeps on purpose (a server it still needs) is listed too;
+keep it, or stop it by its pid (`kill <pid>`; on Windows `taskkill /PID <pid>`).
+What it waits on: the condition of the last `while`/`until` loop in its command line, else the command line
+(cut to 120 characters).
+The session: walking up from this tool's own process, past shells and wrappers (timeout, env, nohup, nice, ...),
+the first other process is the session's root (the agent harness), or the one --root names. Its shell children
+(a helper's shells too: they share the root) and everything under them count, except this tool's own chain of
+callers; the root's other children (such as tool servers) do not. Scope `session <pid>`.
+Where descent cannot be told it falls back to the current user: a loop whose parent ended (adopted by the system,
+or on Windows a parent no longer running) is listed as `orphan` in any scope, and when the root is the system's
+first process or no root is found, every shell loop of the user older than the limit is listed (scope `user`).
+Linux reads /proc. Windows asks the built-in PowerShell for Win32_Process (process id, parent, start time, command
+line): it sees the user's own processes with their command lines, not other users' (no command line without
+rights), and a loop inside one Git Bash process shows as that bash.exe; a PowerShell loop is listed by its command
+line. When it sees no shell process with a command line at all (not even its caller's), it prints BLIND, never OK.
+Other systems: ERROR. PLAYBOOK_STRAYS_TABLE=<json file> replaces the process table ({"system": "nt"|"linux",
+"procs": [[pid, ppid, name, start epoch seconds, command line], ...]}): for the self-test only. Standard library only.
+"""
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+SHELLS = {"bash", "sh", "dash", "zsh", "ksh", "ash", "mksh", "fish", "busybox", "pwsh", "powershell", "cmd"}
+WRAPPERS = SHELLS | {"timeout", "env", "nohup", "nice", "stdbuf", "setsid", "time", "flock", "ionice", "python3",
+                     "python", "py"}
+SYSTEM_ROOTS = {"systemd", "init", "launchd", "explorer", "services", "wininit", "sshd", "login"}
+LOOP_RE = re.compile(r"(?<![\w-])(while|until)\s+(.*?)(?:;|\n)\s*do(?![\w-])", re.S)
+
+
+class Usage(Exception):
+    pass
+
+
+def base(name):
+    name = os.path.basename(str(name or "").replace("\\", "/")).lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def linux_table():
+    """pid -> (ppid, name, start epoch seconds, command line), the current user's processes only."""
+    tick = os.sysconf("SC_CLK_TCK")
+    with open("/proc/uptime") as f:
+        boot = time.time() - float(f.read().split()[0])
+    uid = os.getuid()
+    procs = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            if os.stat(f"/proc/{d}").st_uid != uid:
+                continue
+            with open(f"/proc/{d}/stat", "rb") as f:
+                stat = f.read().decode("utf-8", "replace")
+            with open(f"/proc/{d}/cmdline", "rb") as f:
+                argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+        except OSError:
+            continue  # ended meanwhile
+        name = stat[stat.index("(") + 1:stat.rindex(")")]
+        rest = stat[stat.rindex(")") + 2:].split()
+        procs[int(d)] = (int(rest[1]), name, boot + int(rest[19]) / tick, " ".join(argv) or f"[{name}]")
+    return procs
+
+
+def windows_table():
+    ps = ("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+          "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine } | ForEach-Object { [pscustomobject]@{ "
+          "p=[int]$_.ProcessId; q=[int]$_.ParentProcessId; n=[string]$_.Name; "
+          "s=[double]([DateTimeOffset]$_.CreationDate).ToUnixTimeSeconds(); c=[string]$_.CommandLine } } | "
+          "ConvertTo-Json -Compress")
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
+                       timeout=120, stdin=subprocess.DEVNULL)
+    if r.returncode != 0:
+        raise OSError(f"PowerShell exit {r.returncode}: {r.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    rows = json.loads(r.stdout.decode("utf-8-sig") or "[]")
+    rows = [rows] if isinstance(rows, dict) else rows
+    return {int(x["p"]): (int(x["q"]), str(x["n"]), float(x["s"]), str(x["c"])) for x in rows}
+
+
+def table():
+    fake = os.environ.get("PLAYBOOK_STRAYS_TABLE")
+    if fake:
+        with open(fake, encoding="utf-8") as f:
+            t = json.load(f)
+        return t["system"], {int(p): (int(q), str(n), float(st), str(c)) for p, q, n, st, c in t["procs"]}
+    if sys.platform.startswith("linux"):
+        return "linux", linux_table()
+    if os.name == "nt":
+        return "nt", windows_table()
+    raise OSError(f"no process table reader for {sys.platform} (Linux and Windows only)")
+
+
+def find_root(procs, me):
+    """The nearest caller of this tool that is not a shell or wrapper; None when none is visible."""
+    pid, seen = procs.get(me, (os.getppid(),))[0], set()
+    while pid in procs and pid not in seen:
+        seen.add(pid)
+        if base(procs[pid][1]) not in WRAPPERS:
+            return pid
+        pid = procs[pid][0]
+    return pid if pid and pid not in procs and pid > 1 else None  # a root of another user: still a root
+
+
+def waits_on(cmdline):
+    loops = [lp for lp in LOOP_RE.findall(cmdline) if lp[1].strip() not in (":", "true")]
+    if loops:
+        text = f"{loops[-1][0]} {loops[-1][1]}"
+    else:  # a harness wraps the command in a set-up script ending in `eval '<command>'`: show the command
+        text = cmdline.rsplit(" eval ", 1)[-1]
+    text = " ".join(text.split())
+    return text if len(text) <= 120 else text[:117] + "..."
+
+
+def strays(procs, root, min_age_s, me, now, system):
+    chain, pid = set(), me
+    while pid in procs and pid not in chain:
+        chain.add(pid)
+        pid = procs[pid][0]
+    kids = {}
+    for p, (q, *_rest) in procs.items():
+        kids.setdefault(q, []).append(p)
+    found = {}
+    if root and root > 1:
+        scope = f"session {root}"
+        stack = [p for p in kids.get(root, []) if base(procs[p][1]) in SHELLS]
+        while stack:
+            p = stack.pop()
+            stack += kids.get(p, [])
+            if p not in chain:
+                found[p] = ""
+    else:
+        scope = "user"
+        found = {p: "" for p, v in procs.items() if base(v[1]) in SHELLS and LOOP_RE.search(v[3])}
+    for p, (q, name, _, cmd) in procs.items():  # loops whose parent ended: whose session cannot be told
+        parent = procs.get(q)
+        gone = q not in procs if system == "nt" else (q == 1 or (parent and base(parent[1]) in SYSTEM_ROOTS))
+        if p not in chain and base(name) in SHELLS and LOOP_RE.search(cmd) and gone:
+            found.setdefault(p, "orphan ")
+    rows = [(p, now - procs[p][2], tag) for p, tag in found.items() if now - procs[p][2] >= min_age_s]
+    return scope, sorted(rows, key=lambda r: -r[1])
+
+
+def age_text(s):
+    s = int(s)
+    return f"{s // 3600}h{s % 3600 // 60:02d}m" if s >= 3600 else f"{s // 60}m{s % 60:02d}s"
+
+
+def main(argv):
+    min_age, root = 10.0, None
+    it = iter(argv)
+    for a in it:
+        if a in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        if a not in ("--min-age", "--root"):
+            raise Usage(f"unknown argument {a}")
+        v = next(it, None)
+        try:
+            if a == "--min-age":
+                min_age = float(v)
+                if min_age < 0:
+                    raise ValueError
+            else:
+                root = int(v)
+        except (TypeError, ValueError):
+            raise Usage(f"{a} needs a {'non-negative number of minutes' if a == '--min-age' else 'process id'}")
+    system, procs = table()
+    me = os.getpid()
+    if root is None:
+        root = find_root(procs, me)
+    scope, rows = strays(procs, root, min_age * 60, me, time.time(), system)
+    if system == "nt" and not any(base(v[1]) in SHELLS and v[3].strip() for v in procs.values()):
+        print(f"strays: BLIND — no shell with its command line was visible, so loops could not be seen ({scope})")
+        return 2
+    for p, age, tag in rows:
+        print(f"{p}  {age_text(age)}  {tag}{waits_on(procs[p][3])}")
+    if rows:
+        print(f"strays: STRAY — {len(rows)} ({scope})")
+        return 1
+    print(f"strays: OK — none ({scope})")
+    return 0
+
+
+if __name__ == "__main__":
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    try:
+        code = main(sys.argv[1:])
+    except Usage as e:
+        print(f"strays: ERROR — {e} (usage: python3 strays [--min-age MINUTES] [--root PID])")
+        code = 2
+    except Exception as e:  # a crash must never read as "none running"
+        print(f"strays: ERROR — {type(e).__name__}: {e}")
+        code = 2
+    sys.exit(code)
