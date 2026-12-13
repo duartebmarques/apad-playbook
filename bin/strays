@@ -26,7 +26,9 @@ line): it sees the user's own processes with their command lines, not other user
 rights), and a loop inside one Git Bash process shows as that bash.exe; a PowerShell loop is listed by its command
 line. When it sees no shell process with a command line at all (not even its caller's), it prints BLIND, never OK.
 Other systems: ERROR. PLAYBOOK_STRAYS_TABLE=<json file> replaces the process table ({"system": "nt"|"linux",
-"procs": [[pid, ppid, name, start epoch seconds, command line], ...]}): for the self-test only. Standard library only.
+"procs": [[pid, ppid, name, start epoch seconds, command line], ...], "delay": seconds the read takes}): for the
+self-test only. Ages count to the moment the table read starts, not to its end: the Windows query takes seconds,
+and a process that started just before it must not age by the query's own time. Standard library only.
 """
 import datetime
 import json
@@ -81,7 +83,7 @@ def windows_table():
     ps = ("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; "
           "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine } | ForEach-Object { [pscustomobject]@{ "
           "p=[int]$_.ProcessId; q=[int]$_.ParentProcessId; n=[string]$_.Name; "
-          "s=[double]([DateTimeOffset]$_.CreationDate).ToUnixTimeSeconds(); c=[string]$_.CommandLine } } | "
+          "s=[double]([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() / 1000; c=[string]$_.CommandLine } } | "
           "ConvertTo-Json -Compress")
     r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
                        timeout=120, stdin=subprocess.DEVNULL)
@@ -97,6 +99,7 @@ def table():
     if fake:
         with open(fake, encoding="utf-8") as f:
             t = json.load(f)
+        time.sleep(float(t.get("delay", 0)))  # stands in for a slow process query
         return t["system"], {int(p): (int(q), str(n), float(st), str(c)) for p, q, n, st, c in t["procs"]}
     if sys.platform.startswith("linux"):
         return "linux", linux_table()
@@ -179,11 +182,12 @@ def main(argv):
                 root = int(v)
         except (TypeError, ValueError):
             raise Usage(f"{a} needs a {'non-negative number of minutes' if a == '--min-age' else 'process id'}")
+    now = time.time()  # the snapshot's moment: before the read, which takes seconds on Windows
     system, procs = table()
     me = os.getpid()
     if root is None:
         root = find_root(procs, me)
-    scope, rows = strays(procs, root, min_age * 60, me, time.time(), system)
+    scope, rows = strays(procs, root, min_age * 60, me, now, system)
     if system == "nt" and not any(base(v[1]) in SHELLS and v[3].strip() for v in procs.values()):
         print(f"strays: BLIND — no shell with its command line was visible, so loops could not be seen ({scope})")
         return 2

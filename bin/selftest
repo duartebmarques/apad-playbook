@@ -510,6 +510,15 @@ def check_strays(tmp):
             need(rc in (1, 2) and last_line(out).startswith(want) and "young" not in out,
                  f"stand-in Windows table: exit {rc}, {tail(out)}, want {want}")
         need(out.splitlines()[0].startswith("12  15m") and "until [ -f done ]" in out, f"the seen loop: {tail(out)}")
+        # a slow query (PowerShell takes seconds) must not age a process that started just before it
+        now = time.time()
+        write(tmp / "table.json", json.dumps({"system": "nt", "delay": 3, "procs": [
+            [10, 4, "harness.exe", now - 900, "harness"],
+            [20, 10, "bash.exe", now - 4.5, 'bash -c "n=0; until [ \\"$n\\" = never ]; do sleep 1; done # old"'],
+            [21, 10, "bash.exe", now - 0.5, 'bash -c "n=0; until [ \\"$n\\" = never ]; do sleep 1; done # young"']]}))
+        rc, out, _ = py("strays", "--root", 10, "--min-age", 0.04, env={"PLAYBOOK_STRAYS_TABLE": str(tmp / "table.json")})
+        rows = [x.split()[0] for x in out.strip().splitlines()[:-1]]
+        need(rc == 1 and rows == ["20"], f"a slow query aged the young loop: want only 20, got {rows}, {tail(out)}")
     finally:
         for p in (old, young):
             if p:
