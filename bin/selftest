@@ -7,7 +7,9 @@ It works only in temporary folders, opens no window and changes nothing outside 
   bin/new-project twice (the second run only prints `skip` and `already on`; the routing hook is switched on) and
   with --adopt on an old-style CLAUDE.md;
   bin/code-review --no-model for PASS, FINDINGS and ERROR, the default checks script, "nothing reviewed", and a
-  range with shell characters refused;
+  range with shell characters refused; with a stand-in reviewer program, the spending cap per call sized from the
+  range between floor and ceiling (quick and deep) and named in the cost line, --budget overriding it, a negative
+  --budget refused, and a stop at the cap printing the cap and the --budget to rerun with;
   bin/lock: take, BUSY, release (only your own), a stale file raced by 12 takers, a command under the lock,
   and the hook: block, override, `take -- cmd` and chained commands blocked, stop tools allowed;
   bin/route-gate: a routed step is held back once naming its route file, never twice, never after the file was
@@ -279,6 +281,80 @@ def check_code_review(tmp):
     need(rc == 1 and out.startswith("REVIEW: FINDINGS 1"), f"default checks.py: exit {rc}, {tail(out + err)}")
     st = git(d, "status", "--porcelain")
     need(not st.strip(), f"a review report made the tree dirty: {tail(st)}")
+
+
+STANDIN_REVIEWER = r'''import json, os, sys
+# stand-in for the reviewer program: records the cap it was given, answers like the program does
+argv = sys.argv[1:]
+cap = argv[argv.index("--max-budget-usd") + 1]
+sys.stdin.read()
+with open(os.environ["STANDIN_LOG"], "a", encoding="utf-8") as f:
+    f.write(cap + "\n")
+base = {"type": "result", "total_cost_usd": 0.01, "num_turns": 2, "session_id": "s",
+        "usage": {"input_tokens": 10, "output_tokens": 5}}
+if os.environ.get("STANDIN_MODE") == "cap":   # the documented result of a stop at the cap: no answer in it
+    print(json.dumps({**base, "subtype": "error_max_budget_usd", "is_error": True, "total_cost_usd": float(cap),
+                      "errors": ["Reached maximum budget"]}))
+    sys.exit(1)
+print(json.dumps({**base, "subtype": "success", "is_error": False, "result": "",
+                  "structured_output": {"findings": [], "summary": "stand-in"}}))
+'''
+
+
+def standin_reviewer(tmp):
+    """-> path of an executable stand-in reviewer program for the CLAUDE_BIN variable."""
+    script = tmp / "standin_reviewer.py"
+    write(script, STANDIN_REVIEWER)
+    if os.name == "nt":
+        exe = tmp / "standin-reviewer.cmd"
+        write(exe, f'@"{sys.executable}" -B "{script}" %*\r\n')
+    else:
+        exe = tmp / "standin-reviewer"
+        write(exe, f"#!/bin/sh\nexec '{sys.executable}' -B '{script}' \"$@\"\n")
+        exe.chmod(0o755)
+    return exe
+
+
+def check_code_review_cap(tmp):
+    """The reviewer's spending cap is sized from the range within floor and ceiling; --budget overrides it;
+    a stop at the cap prints the cap and the --budget to rerun with."""
+    d = review_repo(tmp, "cap")
+    log = tmp / "caps.log"
+    env = {**GIT_ENV, "GIT_CONFIG_GLOBAL": str(tmp / "no-gitconfig"), "CLAUDE_BIN": str(standin_reviewer(tmp)),
+           "STANDIN_LOG": str(log), "STANDIN_MODE": "ok"}
+
+    def review(rng, *extra, mode="ok"):
+        if log.exists():
+            log.unlink()
+        rc, out, err = run([sys.executable, "-B", BIN / "code-review", rng, "--repo", d, "--out", tmp / "out",
+                            *extra], env={**env, "STANDIN_MODE": mode})
+        caps = log.read_text(encoding="utf-8").split() if log.exists() else []
+        return rc, out, err, caps
+    for i, n in ((1, 1200), (2, 20000)):   # a mid-sized and a very large change
+        write(d / f"big{i}.txt", "".join(f"line {k}\n" for k in range(n)))
+        git(d, "add", "-A")
+        git(d, "commit", "-q", "-m", f"test: big {i}")
+    want = {("HEAD~3..HEAD~2", "quick"): "1.0", ("HEAD~2..HEAD~1", "quick"): "4.0", ("HEAD~1..HEAD", "quick"): "5.0",
+            ("HEAD~3..HEAD~2", "deep"): "2.0", ("HEAD~2..HEAD~1", "deep"): "6.75", ("HEAD~1..HEAD", "deep"): "10.0"}
+    for (rng, level), cap in want.items():
+        rc, out, err, caps = review(rng, "--level", level)
+        need(rc == 0 and out.startswith("REVIEW: PASS"), f"{level} {rng} with the stand-in reviewer: exit {rc}, "
+                                                          f"{tail(out + err)}")
+        need(caps and set(caps) == {cap}, f"{level} {rng}: the reviewer was given cap {caps}, want {cap} (sized "
+                                          f"from the range, floor 1/2, ceiling 5/10)")
+        need(f"cap ${float(cap):.2f} per call (sized from" in out, f"{level} {rng}: the cost line does not name the "
+                                                                   f"cap: {tail(out)}")
+    rc, out, err, caps = review("HEAD~1..HEAD", "--budget", "0.3")
+    need(rc == 0 and caps == ["0.3"] and "cap $0.30 per call (--budget)" in out,
+         f"--budget 0.3 did not override the sized cap: exit {rc}, caps {caps}, {tail(out + err)}")
+    rc, out, err, caps = review("HEAD~1..HEAD", "--budget", "-1")
+    need(rc == 2 and out.startswith("REVIEW: ERROR --budget must be 0 or more") and not caps,
+         f"a negative --budget was not refused: exit {rc}, {tail(out + err)}")
+    rc, out, err, caps = review("HEAD~2..HEAD~1", mode="cap")
+    first = next((ln for ln in out.splitlines() if ln.startswith("REVIEW:")), "")
+    need(rc == 2 and first.startswith("REVIEW: ERROR reviewer reached the spending cap $4.00 per call; no findings "
+                                      "kept: run again once with --budget 8 ->"),
+         f"a stop at the cap: exit {rc}, {first or tail(out + err)}")
 
 
 def check_lock(tmp):
@@ -917,6 +993,7 @@ CHECKS = [
     ("stamper-adopt", check_stamper_adopt),
     ("stamper-links", check_stamper_links),
     ("code-review", check_code_review),
+    ("code-review-cap", check_code_review_cap),
     ("lock", check_lock),
     ("route-gate", check_route_gate),
     ("wait-guard", check_wait_guard),

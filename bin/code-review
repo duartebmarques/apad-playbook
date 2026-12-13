@@ -16,7 +16,11 @@ usage: code-review <range> [--prompt FILE] [--checks CMD] [--focus TEXT] [--leve
            concurrency, resources).
 --level    quick = one pass over the whole prompt; deep = one pass per deep pass, then a verify pass that
            tries to refute every candidate finding.
---budget   spending cap in USD per reviewer call (default 1 quick, 2 deep; 0 is honoured).
+--budget   spending cap in USD per reviewer call, overriding the sized default (0 is honoured). Default: sized
+           from the range, a guard against a runaway call, not an estimate: size = changed lines, or diff bytes
+           / 40 when larger; quick 1 + 0.25 per 100 size, at most 5; deep 2 + 0.40 per 100 size, at most 10
+           (rounded to 0.25). The report's cost line names the cap. A call that reaches it returns no findings
+           (`REVIEW: ERROR reviewer reached the spending cap ...`): run again once with the --budget it names.
 --model    reviewer model; default {model_env} (quick) or {deep_env} (deep), else the program's own default.
 --allow-api-key  keep API-key variables in the reviewer's environment (default: removed, so the
            reviewer runs on the logged-in account and an API key is never billed by accident).
@@ -90,6 +94,9 @@ REFUTE_RULES = (
 TOOLS = ["Read", "Grep", "Glob", "Bash(git show *)", "Bash(git diff *)", "Bash(git log *)",
          "Bash(git blame *)", "Bash(git grep *)"]
 MAX_INLINE_DIFF = 60_000
+# Default spending cap per reviewer call, by level: (floor, USD per 100 lines of size, ceiling); see --budget.
+CAP = {"quick": (1.0, 0.25, 5.0), "deep": (2.0, 0.40, 10.0)}
+BYTES_PER_LINE = 40
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_PROMPT = os.path.join(HERE, os.pardir, "templates", "project", "agent", "review", "REVIEW_PROMPT.md")
 
@@ -154,6 +161,25 @@ def passes_from(prompt):
     return p or DEFAULT_PASSES
 
 
+def sized_cap(level, lines, nbytes):
+    """-> cap in USD: grows with the range from the level's floor to its ceiling, rounded to 0.25."""
+    floor, per100, ceiling = CAP[level]
+    size = max(lines, nbytes // BYTES_PER_LINE)
+    return min(ceiling, round((floor + per100 * size / 100) * 4) / 4)
+
+
+def quarter_up(usd):
+    return -(-usd * 4 // 1) / 4
+
+
+def diff_lines(repo, base, end):
+    n = 0
+    for ln in git(repo, "diff", "--numstat", base, end).splitlines():
+        a, d = (ln.split("\t") + ["", ""])[:2]
+        n += (int(a) if a.isdigit() else 0) + (int(d) if d.isdigit() else 0)   # a binary file shows - -
+    return n
+
+
 def reviewer(cwd, prompt, schema, model, budget, cost, allow_key):
     name = os.environ.get(BIN_ENV) or BIN_DEFAULT
     exe = shutil.which(name)
@@ -182,9 +208,18 @@ def reviewer(cwd, prompt, schema, model, budget, cost, allow_key):
     cost["tok_out"] += u.get("output_tokens", 0) or 0
     cost["turns"] += j.get("num_turns", 0) or 0
     out = j.get("structured_output")
+    if j.get("subtype") == "error_max_budget_usd":
+        # the program's documented result for this stop carries no answer (no result, no structured output)
+        raise Fail(f"reviewer reached the spending cap ${budget:.2f} per call; no findings kept: "
+                   f"run again once with --budget {rerun_budget(budget)}")
     if j.get("is_error") or not isinstance(out, dict):
         raise Fail(f"reviewer {j.get('subtype')}: {str(j.get('result'))[:300]}")
     return out
+
+
+def rerun_budget(budget):
+    """The one value to rerun with after a cap hit: twice the cap (at least 1), rounded up to 0.25."""
+    return f"{max(1.0, quarter_up(2 * budget)):g}"
 
 
 def find_prompt(repo, given):
@@ -222,7 +257,7 @@ def review(a):
         report = os.path.join(outdir, f"{stamp}-{short}-{a.level}-{n}.md")
         n += 1
     model = a.model or os.environ.get(DEEP_MODEL_ENV if a.level == "deep" else MODEL_ENV, "")
-    budget = a.budget if a.budget is not None else (1.0 if a.level == "quick" else 2.0)
+    budget, cap_why = a.budget, "--budget"
     cost = {"usd": 0.0, "s": 0.0, "tok_in": 0, "tok_out": 0, "turns": 0}
     mech, notes, errors, model_findings, refuted = [], [], [], [], []
     t0 = time.time()
@@ -258,6 +293,11 @@ def review(a):
         prompt_file = find_prompt(repo, a.prompt)
         prompt = read(prompt_file)
         notes.append(f"NOTE prompt: {shown(prompt_file)}; model: {model or 'reviewer default'}")
+        full = git(repo, "diff", base, end)
+        if budget is None:
+            lines = diff_lines(repo, base, end)
+            budget = sized_cap(a.level, lines, len(full.encode("utf-8")))
+            cap_why = f"sized from {lines} changed lines, {len(full.encode('utf-8'))} bytes"
         same = len(files) <= 200 and run(["git", "-C", repo, "diff", "--quiet", end, "--", *files]).returncode == 0
         cwd = repo
         try:
@@ -266,7 +306,6 @@ def review(a):
                 git(repo, "worktree", "add", "-q", "--detach", wt, end)
                 cwd = wt
             diff = git(repo, "diff", "--stat", base, end) + "\n"
-            full = git(repo, "diff", base, end)
             diff += full if len(full) <= MAX_INLINE_DIFF else \
                 f"(diff {len(full)} bytes: too large to inline, read it with `git diff {base} {end} -- <file>`)\n"
             mtxt = "\n".join(f"- {f['severity']} {f['file']}:{f['line']} {f['title']}" for f in mech) or "none"
@@ -322,7 +361,8 @@ def review(a):
     wall = time.time() - t0
     cstr = (f"estimated cost ${cost['usd']:.2f} (charged only with an API key), {wall:.0f}s, "
             f"tok in {cost['tok_in']} out {cost['tok_out']}, turns {cost['turns']}, "
-            f"model {'none' if a.no_model else model or 'reviewer default'}")
+            f"model {'none' if a.no_model else model or 'reviewer default'}"
+            + (f", cap ${budget:.2f} per call ({cap_why})" if budget is not None and not a.no_model else ""))
     order = {s: i for i, s in enumerate(SEVS)}
     findings.sort(key=lambda f: order.get(f.get("severity"), len(SEVS)))
     md = [f"# Review {rng} ({a.level})", "", verdict, "", f"Cost: {cstr}", f"Focus: {a.focus or 'none'}",
@@ -366,6 +406,9 @@ def main(argv=None):
     ap.add_argument("--no-model", action="store_true")
     ap.add_argument("--allow-api-key", action="store_true")
     a = ap.parse_args(argv)   # usage errors exit 2 here
+    if a.budget is not None and not a.budget >= 0:
+        print(f"REVIEW: ERROR --budget must be 0 or more USD, got {a.budget}", flush=True)
+        return 2
     try:
         return review(a)
     except Fail as e:
