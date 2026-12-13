@@ -3,10 +3,13 @@
 
 usage: python3 report-defect --component COMPONENT --where WHERE --kind KIND
 COMPONENT  playbook (this playbook), host (the agent program that runs you), or the name the launching product
-           gives in $PLAYBOOK_FAULT_PRODUCT (^[a-z][a-z0-9-]{1,30}$). A defect of the project itself is no report.
-WHERE      a rule id (^[A-Z]{2,3}[0-9]{1,3}$, e.g. CO13) or a file relative to the root of that component
-           (bin/lock, patterns/state-files.md); at most 120 characters of letters, digits, . _ - and /. No absolute
-           path, drive, .. or spaces: the record carries no path of this computer.
+           gives in $PLAYBOOK_FAULT_PRODUCT (^[a-z][a-z0-9-]{1,30}$; trusted: the launching program sets it).
+           A defect of the project itself is no report.
+WHERE      playbook: a rule id that one of its rule files defines (CO13) or a file of its own tree, relative to its
+           root (bin/lock, patterns/state-files.md). host or product: a file relative to that program's root.
+           At most 120 characters of letters, digits, . _ - and /; no absolute path, drive, spaces or part made only
+           of dots: the record carries no path of this computer. The playbook cannot know another program's files:
+           the program reading the record must check `where` against its own file list before it uses it.
 KIND       wrong-rule | contradiction | missing-route | tool-bug | host-bug
 Free text is not taken: the record holds only these fields, so it can travel without private words.
 
@@ -17,8 +20,10 @@ same folder and renamed into place (an existing name: the time moves on by 1 ms)
   agent's report {"v":1,"source":"agent","kind":"agent-report","component":C,"defect":KIND,"where":WHERE,
                   "errorClass":"","errno":"","message":"","frames":[],"time":MS}
   tool crash     {"v":1,"source":"playbook","kind":"tool-crash","errorClass":"<exception class>","errno":"<E-name or
-                  empty>","message":"<first line, at most 300 characters>","frames":["bin/<tool>:<function>",...],
+                  empty>","message":"","frames":["bin/<tool>:<function>",...],
                   "where":"bin/<tool>","time":MS}
+                 (message stays empty: an exception's text can hold paths, names and secrets; <tool> is a tool of
+                 this bin/ folder, else `unknown`)
 A tool crash record is written by each Python tool in bin/ from its top-level crash handler through crash() below,
 only when $PLAYBOOK_FAULT_DIR is set; frames are the playbook's own files only (relative to its root), innermost
 first, at most 8. Writing it never raises: the tool's own line and exit code stay as they were.
@@ -42,7 +47,9 @@ FIXED_COMPONENTS = ("playbook", "host")
 PRODUCT_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 RULE_RE = re.compile(r"^[A-Z]{2,3}[0-9]{1,3}$")
 REL_RE = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$")
-MAX_WHERE, MAX_MESSAGE, MAX_FRAMES, MAX_BYTES = 120, 300, 8, 8192
+RULE_LINE = re.compile(r"^- ([A-Z]{2,3}[0-9]{1,3}) (?:HARD )?WHEN ", re.M)
+TOOL_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
+MAX_WHERE, MAX_FRAMES, MAX_BYTES = 120, 8, 8192
 PLAYBOOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 USAGE = "usage: python3 report-defect --component COMPONENT --where WHERE --kind KIND (see --help)"
 
@@ -56,13 +63,51 @@ def components():
     return FIXED_COMPONENTS + ((product,) if PRODUCT_RE.match(product) and product not in FIXED_COMPONENTS else ())
 
 
-def check_where(where):
-    if RULE_RE.match(where):
-        return where
+def playbook_rules():
+    """Rule ids the playbook's rule files define (lines `- XX9 WHEN ...`; templates and tests define none)."""
+    ids = set()
+    for d, dirs, files in os.walk(PLAYBOOK):
+        dirs[:] = [x for x in dirs if not x.startswith(".") and not (d == PLAYBOOK and x in ("templates", "tests"))]
+        for n in files:
+            if n.endswith(".md"):
+                try:
+                    with open(os.path.join(d, n), encoding="utf-8") as f:
+                        ids.update(RULE_LINE.findall(f.read()))
+                except (OSError, UnicodeDecodeError):
+                    pass
+    return ids
+
+
+def playbook_file(rel):
+    """True when rel names a file of the playbook's own tree, letter case as on disk, outside hidden folders."""
+    d, parts = PLAYBOOK, rel.split("/")
+    for i, part in enumerate(parts):
+        try:
+            if part.startswith(".") or part not in os.listdir(d):
+                return False
+        except OSError:
+            return False
+        d = os.path.join(d, part)
+        if i < len(parts) - 1 and (os.path.islink(d) or not os.path.isdir(d)):
+            return False
+    return os.path.isfile(d) and not os.path.islink(d)
+
+
+def check_where(where, component):
     w = where.replace("\\", "/")
-    if (len(w) > MAX_WHERE or not REL_RE.match(w) or any(p in (".", "..") for p in w.split("/"))):
-        raise Usage("--where takes a rule id (CO13) or a file relative to the component's root (bin/lock), "
-                    f"at most {MAX_WHERE} characters of letters, digits, . _ - and /")
+    shape = len(w) <= MAX_WHERE and REL_RE.match(w) and not any(set(p) == {"."} for p in w.split("/"))
+    if component == "playbook":
+        if RULE_RE.match(where):
+            if where not in playbook_rules():
+                raise Usage(f"--where {where}: no rule of the playbook has this id")
+            return where
+        if not shape or not playbook_file(w):
+            raise Usage("--where for the playbook takes one of its rule ids (CO13) or one of its files, relative to "
+                        "its root (bin/lock)")
+        return w
+    if not shape:
+        raise Usage("--where takes a file relative to the program's root (src/app.py), at most "
+                    f"{MAX_WHERE} characters of letters, digits, . _ - and /, no part made only of dots")
     return w
 
 
@@ -117,12 +162,15 @@ def crash(exc, tool=None):
     try:
         if not os.environ.get(ENV_DIR) or isinstance(exc, (KeyboardInterrupt, SystemExit)):
             return None
-        tool = tool or os.path.basename(sys.argv[0] or "")
+        tool = str(tool or os.path.basename(sys.argv[0] or ""))
+        if not (TOOL_RE.match(tool) and os.path.isfile(os.path.join(PLAYBOOK, "bin", tool))):
+            tool = "unknown"
         en = getattr(exc, "errno", None)
-        msg = (str(exc).strip().splitlines() or [""])[0][:MAX_MESSAGE]
-        rec = {"v": 1, "source": "playbook", "kind": "tool-crash", "errorClass": type(exc).__name__[:100],
+        cls = type(exc).__name__
+        rec = {"v": 1, "source": "playbook", "kind": "tool-crash",
+               "errorClass": cls if re.match(r"^[A-Za-z_][A-Za-z0-9_]{0,99}$", cls) else "Unknown",
                "errno": errno_mod.errorcode.get(en, "") if isinstance(en, int) else "",
-               "message": msg, "frames": frames_of(exc.__traceback__), "where": f"bin/{tool}"[:300],
+               "message": "", "frames": frames_of(exc.__traceback__), "where": f"bin/{tool}",
                "time": int(time.time() * 1000)}
         return write_record(rec)
     except Exception:
@@ -150,7 +198,7 @@ def parse(argv):
         raise Usage(f"--component must be one of {', '.join(components())}")
     if a["kind"] not in KINDS:
         raise Usage(f"--kind must be one of {', '.join(KINDS)}")
-    a["where"] = check_where(a["where"])
+    a["where"] = check_where(a["where"], a["component"])
     return a
 
 

@@ -32,7 +32,10 @@ It works only in temporary folders, opens no window and changes nothing outside 
   bin/report-defect: SKIP and no record without PLAYBOOK_FAULT_DIR, one exact record with it (also for a product
   named in PLAYBOOK_FAULT_PRODUCT), ERROR and no record for an absolute path, drive, .., spaces, free text, a missing
   argument or folder; a crash planted in a copy of each Python tool (and the lock hook) keeps its line and exit code
-  and, with the folder set, leaves exactly one tool-crash record whose frames are the playbook's own relative files.
+  and, with the folder set, leaves exactly one tool-crash record whose frames are the playbook's own relative files,
+  with no message: a planted path, user name, token and allowed-looking words in the exception appear nowhere in it;
+  --where for the playbook only names its own rules and files; a tool name not in bin/ is recorded as the tool `unknown`;
+  every tool's fault_record() is the same text.
 Last line, always exactly one:
   selftest: OK — <n> checks                 exit 0
   selftest: FAIL — <check>: <why>           exit 1 (the first failing check; --verbose lists every check)
@@ -778,8 +781,12 @@ def check_report_defect(tmp):
     rc, out, err = py("report-defect", "--component", "prod", "--where", "src\\app.py", "--kind", "tool-bug",
                       env=dict(on, PLAYBOOK_FAULT_PRODUCT="prod"))
     need(rc == 0, f"product component: exit {rc}: {last_line(out) or tail(err)}")
+    for args in (["--component", "playbook", "--where", "bin/lock", "--kind", "tool-bug"],
+                 ["--component", "host", "--where", "src/app.py", "--kind", "host-bug"]):
+        rc, out, err = py("report-defect", *args, env=on)
+        need(rc == 0, f"{args}: exit {rc}: {last_line(out) or tail(err)}")
     recs = records(faults)
-    need(len(recs) == 2, f"want 2 records, got {len(recs)}")
+    need(len(recs) == 4, f"want 4 records, got {len(recs)}")
     want = {"v": 1, "source": "agent", "kind": "agent-report", "component": "playbook", "defect": "wrong-rule",
             "where": "CO13", "errorClass": "", "errno": "", "message": "", "frames": []}
     got = [{k: v for k, v in r.items() if k != "time"} for r in recs]
@@ -792,6 +799,11 @@ def check_report_defect(tmp):
            ["--component", "playbook", "--where", "D:\\data\\x.md", "--kind", "wrong-rule"],
            ["--component", "playbook", "--where", "../x.md", "--kind", "wrong-rule"],
            ["--component", "playbook", "--where", "my notes", "--kind", "wrong-rule"],
+           ["--component", "playbook", "--where", "alice-secret/home.md", "--kind", "wrong-rule"],  # not its file
+           ["--component", "playbook", "--where", "XQ99", "--kind", "wrong-rule"],  # no such rule
+           ["--component", "playbook", "--where", "bin", "--kind", "tool-bug"],  # a folder
+           ["--component", "host", "--where", "...", "--kind", "host-bug"],
+           ["--component", "host", "--where", "src/../x.py", "--kind", "host-bug"],
            ["--component", "playbook", "--where", "CO13", "--kind", "free text"],
            ["--component", "playbook", "--where", "CO13"], ["--component", "playbook", "--where", "CO13", "--kind"],
            ["--message", "anything"]]
@@ -823,12 +835,54 @@ def check_report_defect(tmp):
         need(len(recs) == 1, f"{site}: want 1 crash record, got {len(recs)}")
         r = recs[0]
         need(r["source"] == "playbook" and r["kind"] == "tool-crash" and r["errorClass"] == "RuntimeError"
-             and r["message"] == "planted crash" and r["where"] == f"bin/{tool}" and r["errno"] == ""
+             and r["message"] == "" and r["where"] == f"bin/{tool}" and r["errno"] == ""
              and r["frames"][:1] == [f"bin/{tool}:{fn}"] and "component" not in r and "defect" not in r
              and all(not os.path.isabs(f.rsplit(":", 1)[0]) for f in r["frames"]), f"{site}: record {r}")
         for f in os.listdir(faults):
             os.remove(faults / f)
     need(not (pb / "bin" / "__pycache__").exists(), "loading bin/report-defect left compiled files in the bin folder")
+    # SA11: an exception text with a path, a user name, a token shape and allowed-looking words leaves none of them
+    home = os.sep.join(["", "home", "canaryuser", "Projects", "secret-proj", "x.txt"])
+    canaries = [home, "canaryuser", "secret-proj", "ghp_" + "Zx9" * 12, "token", "verdict", "coordinator", "hold"]
+    text = (BIN / "strays").read_text(encoding="utf-8")
+    plant = (f"def main(*a, **k):\n    raise OSError(2, {'token=' + canaries[3] + ' user canaryuser verdict hold coordinator'!r}, "
+             f"{home!r})\n\n\n")
+    write(pb / "bin" / "strays", re.sub(r'(?m)^if __name__ == "__main__":$', lambda m: plant + m.group(0), text, count=1))
+    run([sys.executable, pb / "bin" / "strays"], cwd=pb, env=on)
+    names = os.listdir(faults)
+    need(len(names) == 1, f"canary crash: want 1 record, got {names}")
+    raw = (faults / names[0]).read_text(encoding="utf-8")
+    leaked = [c for c in canaries if c.lower() in raw.lower()]
+    need(not leaked and json.loads(raw)["errno"] == "ENOENT", f"canary crash record leaks {leaked}: {raw}")
+    os.remove(faults / names[0])
+    # a tool name that is no tool of bin/ is recorded as the tool `unknown`
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    sys.dont_write_bytecode = True
+    loader = SourceFileLoader("report_defect_check", str(BIN / "report-defect"))
+    mod = module_from_spec(spec_from_loader("report_defect_check", loader))
+    loader.exec_module(mod)
+    old = os.environ.get("PLAYBOOK_FAULT_DIR")
+    os.environ["PLAYBOOK_FAULT_DIR"] = str(faults)
+    try:
+        for bad_tool in ("../x", "no-such-tool", "Lock x"):
+            mod.crash(RuntimeError("x"), bad_tool)
+    finally:
+        if old is None:
+            os.environ.pop("PLAYBOOK_FAULT_DIR", None)
+        else:
+            os.environ["PLAYBOOK_FAULT_DIR"] = old
+    wheres = [r["where"] for r in records(faults)]
+    need(wheres == ["bin/" + "unknown"] * 3, f"unknown tool names: {wheres}")
+    for f in os.listdir(faults):
+        os.remove(faults / f)
+    # the copies of fault_record() in the tools are one text: a fix must reach every tool
+    blocks = {}
+    for tool in sorted({s.split()[0] for s in CRASH_SITES} - {"report-defect"}):
+        m = re.search(r"(?ms)^def fault_record\(e\):\n.*?(?=^\S)", (BIN / tool).read_text(encoding="utf-8"))
+        need(m is not None, f"bin/{tool}: no fault_record()")
+        blocks.setdefault(m.group(0).rstrip(), []).append(tool)
+    need(len(blocks) == 1, f"fault_record() differs between tools: {sorted(blocks.values())}")
 
 
 CHECKS = [

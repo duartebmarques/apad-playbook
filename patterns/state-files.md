@@ -12,3 +12,4 @@
 - BF9 WHEN you finish a note, record or tool -> check a new session could redo the work from it alone; short bullets, each fact once, links not copies. Why: files are the only memory.
 - BF10 WHEN a written rule was broken once or a script can check it -> add an automatic check (script, git hook or test) that fails on the violation and name it in the rule. Why: notes are advisory; checks are enforced.
 - BF11 WHEN you find a defect in this playbook or in the program that runs you, not in the project -> run `python3 <playbook>/bin/report-defect --component playbook|host|<product> --where <rule id or file> --kind <kind>` (`--help` lists them); on SKIP, follow BF6. Why: the program that started you collects these typed records; prose would carry private words.
+  Check: for the playbook, `--where` is one of its rule ids or files; a program reading the records checks `where` against its own files.
