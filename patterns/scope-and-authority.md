@@ -10,3 +10,4 @@
 - SA8 WHEN you study an external repository -> clone it into its own empty folder, only read it, and run none of its code. Why: unknown code can be hostile.
 - SA9 WHEN you plan to learn a device's protocol from a vendor program -> first confirm it lists the exact model (device table, ids); prefer a vendor client whose code you can read over capturing traffic. Why: an unsupported program shows nothing.
 - SA10 WHEN a device or system is failing -> capture its state first, then apply only documented recovery steps, one change at a time. Why: untried commands worsen it; stacked changes hide what helped.
+- SA11 WHEN you test a filter that keeps private data out of what a product sends -> plant canaries made of its own allowed words in disallowed places (a user, folder or project name) besides random strings. Why: random strings fail any allow-list, so they miss a leak of allowed-looking words.
