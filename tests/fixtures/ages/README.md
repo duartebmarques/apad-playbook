@@ -1,0 +1,2 @@
+# ages — projects set up by older versions of the playbook, for bin/selftest's checks of bin/update-project
+Each `v<n>` folder was stamped by the bin/new-project of template version n in templates/history.txt, then edited as a user would (a filled STATUS, a custom rule, extra lines and an edited block line in CLAUDE.md, a task file); `before-history` is the layout before the first version, rebuilt from the retired stamp lines. `{{PLAYBOOK}}` and `{{TODAY}}` are filled in by the self-test; v2 points to a playbook folder that no longer exists.

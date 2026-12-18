@@ -32,6 +32,13 @@ It works only in temporary folders, opens no window and changes nothing outside 
   folder of tracked work files, or the root's work files, with no file the stage map matches; SKIP without work files); --templates
   runs only A3-A5, A12, A13 and fails only on a template defect;
   bin/stamp-history: --check passes on this tree and fails on a copy with one template byte changed;
+  bin/update-project on the projects of tests/fixtures/ages (the layout before the first template version, and
+  versions 1, 2 and 4 with a user's edits): each plan's age and actions, apply, adoption-check --templates OK after
+  it and `nothing to do` on a second run; retired lines (also with a dash) removed, an edited block line a choice that
+  stays without --take and is replaced with it, a one-character edit kept with its line suggested, a stale playbook
+  path fixed, CRLF and a missing final newline kept; a changed plan refused by --plan-hash, a file with uncommitted
+  changes skipped, --undo leaving a file edited after the update, apply without git, a folder never set up and bad
+  arguments refused;
   bin/report-defect: SKIP and no record without PLAYBOOK_FAULT_DIR, one exact record with it (also for a product
   named in PLAYBOOK_FAULT_PRODUCT), ERROR and no record for an absolute path, drive, .., spaces, free text, a missing
   argument or folder; a crash planted in a copy of each Python tool (and the lock hook) keeps its line and exit code
@@ -823,11 +830,57 @@ def check_adoption(tmp):
 
 REC_NAME = re.compile(r"^\d+-\d+\.json$")
 # tool -> (function the planted crash replaces, arguments that reach it, exit code and line start of the crash)
+AGES = PB / "tests" / "fixtures" / "ages"
+
+
+def age_copy(name, dst, git_repo=True):
+    """A project set up by an older playbook (tests/fixtures/ages), pointing at this playbook, committed."""
+    src = AGES / name
+    need(src.is_dir(), f"fixture {name} is missing")
+    here, today = PB.as_posix(), datetime.date.today().isoformat()
+    for p in sorted(src.rglob("*")):
+        if p.is_file():
+            data = p.read_bytes().replace(b"{{PLAYBOOK}}", here.encode("utf-8")).replace(b"{{TODAY}}", today.encode())
+            q = dst / p.relative_to(src)
+            q.parent.mkdir(parents=True, exist_ok=True)
+            q.write_bytes(data)
+    if git_repo:
+        git(dst, "init", "-q")
+        commit_all(dst)
+    return dst
+
+
+def commit_all(d):
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "--allow-empty", "-m", "test: state")
+
+
+def up_plan(d, *args):
+    rc, out, err = py("update-project", d, "--json", *args)
+    need(rc in (0, 1), f"{d.name}: plan exit {rc}: {last_line(out) or tail(err)}")
+    try:
+        plan = json.loads(out)
+    except ValueError:
+        raise Failed(f"{d.name}: --json printed no JSON: {tail(out)}")
+    need(rc == (0 if plan["verdict"].startswith("update-project: OK") else 1), f"{d.name}: exit {rc} for {plan['verdict']}")
+    return plan, {i["id"]: i for i in plan["items"]}
+
+
+def up_run(d, *args):
+    rc, out, err = py("update-project", d, *args)
+    return rc, out, last_line(out) or tail(err)
+
+
+def templates_ok(d):
+    rc, out, _ = py("adoption-check", d, "--templates")
+    return rc == 0, last_line(out)
+
+
 def check_stamp_history(tmp):
     rc, out, err = py("stamp-history", "--check")
     need(rc == 0 and last_line(out).startswith("stamp-history: OK"), f"--check: exit {rc}: {last_line(out) or tail(err)}")
     pb = tmp / "pb"
-    for rel in ("bin/stamp-history", "bin/adoption-check", "templates/history.txt"):
+    for rel in ("bin/stamp-history", "bin/update-project", "bin/adoption-check", "templates/history.txt"):
         write(pb / rel, (PB / rel).read_text(encoding="utf-8"))
     shutil.copytree(PB / "templates" / "project", pb / "templates" / "project")
     rc, out, _ = run([sys.executable, "-B", pb / "bin" / "stamp-history", "--check"])
@@ -839,6 +892,132 @@ def check_stamp_history(tmp):
          f"a changed template passes --check: exit {rc}: {last_line(out)}")
     rc, out, _ = py("stamp-history", "--bogus")
     need(rc == 2 and last_line(out).startswith("stamp-history: ERROR"), f"unknown argument: exit {rc}: {last_line(out)}")
+
+
+def check_update_project(tmp):
+    here = PB.as_posix()
+    # ---- the oldest layout: no pointer, retired stamp lines (one with a list dash)
+    d = age_copy("before-history", tmp / "oldest")
+    plan, items = up_plan(d)
+    need(plan["age"]["version"] is None and plan["age"]["basis"] == "retired lines", f"oldest: age {plan['age']}")
+    need(items.get("CLAUDE.md:3", {}).get("action") == "remove" and items.get("CLAUDE.md:4", {}).get("action") == "remove",
+         "oldest: the retired lines (plain and with a dash) are not plan items")
+    need(items["CLAUDE.md#playbook-defaults"]["action"] == "add" and items["CLAUDE.md#playbook-defaults"]["level"] == 3,
+         "oldest: the missing pointer is not an add of level 3")
+    need(items["agent/STATUS.md"]["action"] == "keep" and items["agent/RULES.md"]["action"] == "add",
+         "oldest: the filled STATUS is not kept or a missing file not added")
+    rc, out, last = up_run(d, "--apply")
+    need(rc == 0 and last.startswith("update-project: APPLIED — "), f"oldest: apply exit {rc}: {last}")
+    lines = (d / "CLAUDE.md").read_text(encoding="utf-8").split("\n")
+    need(lines[:2] == ["# Notes service", "Run `make check` before each commit."] and lines[2].startswith(
+        "Playbook (defaults): ") and not any("Reusable lessons" in ln or "Session start" in ln for ln in lines),
+         f"oldest: CLAUDE.md after apply: {lines!r}")
+    ok, last = templates_ok(d)
+    need(ok, f"oldest: after apply {last}")
+    commit_all(d)
+    rc, _, last = up_run(d)
+    need(rc == 0 and last == "update-project: OK — nothing to do", f"oldest: second run: {last}")
+    # set up without a pointer and without retired lines: the known first line of a state file is enough
+    e = age_copy("before-history", tmp / "firstlines", git_repo=False)
+    write(e / "CLAUDE.md", "# Notes service\n")
+    plan, _ = up_plan(e)
+    need(plan["age"]["basis"] == "first lines", f"first lines: age {plan['age']}")
+    status = (e / "agent" / "STATUS.md").read_text(encoding="utf-8")
+    write(e / "agent" / "STATUS.md", "# Status\n" + status.split("\n", 1)[1])
+    rc, _, last = up_run(e)
+    need(rc == 2 and "not set up with the playbook" in last, f"a folder never set up: exit {rc}: {last}")
+    # ---- v1: old pointer line, CRLF instruction file without a final newline, a one-character edit
+    d = age_copy("v1", tmp / "v1")
+    before = (d / "CLAUDE.md").read_bytes()
+    plan, items = up_plan(d)
+    need(plan["age"]["version"] == 1 and plan["age"]["change"] and not plan["age"]["current"], f"v1: age {plan['age']}")
+    need(items["CLAUDE.md#playbook-defaults"]["action"] == "replace" and items["CLAUDE.md#playbook-defaults"]["level"] == 3,
+         f"v1: the old pointer line: {items['CLAUDE.md#playbook-defaults']['action']}")
+    k = items["agent/KNOWN_ISSUES.md"]
+    need(k["action"] == "keep" and len(k["suggested"]) == 1 and k["suggested"][0].startswith("# KNOWN_ISSUES"),
+         f"v1: a one-character edit is not kept with the new line suggested: {k['action']} {k['suggested']}")
+    need(items["agent/PIPELINE.md"]["action"] == "replace" and items["agent/README.md"]["action"] == "same",
+         "v1: an untouched old file is not replaced, or a current one not same")
+    ki = (d / "agent" / "KNOWN_ISSUES.md").read_bytes()
+    rc, out, last = up_run(d, "--apply")
+    need(rc == 0, f"v1: apply exit {rc}: {last}")
+    after = (d / "CLAUDE.md").read_bytes()
+    need(b"\r\n" in after and after.count(b"\n") == after.count(b"\r\n") and not after.endswith(b"\n"),
+         "v1: CRLF line ends or the missing final newline were not kept")
+    need(after.split(b"\r\n")[:2] == before.split(b"\r\n")[:2] and after.split(b"\r\n")[-1] == before.split(b"\r\n")[-1],
+         "v1: the user's lines in CLAUDE.md changed")
+    need((d / "agent" / "KNOWN_ISSUES.md").read_bytes() == ki, "v1: the edited file was written")
+    ok, last = templates_ok(d)
+    need(ok, f"v1: after apply {last}")
+    commit_all(d)
+    rc, _, last = up_run(d)
+    need(rc == 0 and last == "update-project: OK — nothing to do", f"v1: second run: {last}")
+    # ---- v2: stale path, an edited block line (a choice), a retired line with a dash
+    d = age_copy("v2", tmp / "v2")
+    plan, items = up_plan(d)
+    need(plan["age"]["version"] == 2, f"v2: age {plan['age']}")
+    c = items.get("CLAUDE.md#playbook-state", {})
+    need(c.get("action") == "choice" and c.get("new") and c.get("yours") and "kept short" in c["yours"],
+         f"v2: the edited `Playbook state:` line is not a choice: {c.get('action')}")
+    need(plan["summary"]["choice"] == 1 and plan["verdict"].endswith("1 need a choice"), f"v2: {plan['verdict']}")
+    rc, out, last = up_run(d, "--apply")
+    need(rc == 0, f"v2: apply exit {rc}: {last}")
+    text = (d / "CLAUDE.md").read_text(encoding="utf-8")
+    need(c["yours"] in text.split("\n") and c["new"] not in text, "v2: the choice was changed without --take")
+    need(f"Playbook (defaults): {here} — " in text and "moved-away" not in text and
+         "moved-away" not in (d / "agent" / "README.md").read_text(encoding="utf-8"), "v2: the stale path was not fixed")
+    commit_all(d)
+    plan, items = up_plan(d)
+    need(plan["verdict"] == "update-project: PLAN — 0 to change, 1 kept, 1 need a choice", f"v2: then {plan['verdict']}")
+    rc, out, last = up_run(d, "--apply", "--take", "CLAUDE.md#playbook-state", "--plan-hash", plan["plan_hash"])
+    need(rc == 0, f"v2: apply --take exit {rc}: {last}")
+    need(c["new"] in (d / "CLAUDE.md").read_text(encoding="utf-8").split("\n"), "v2: --take did not use the new text")
+    bdir = last.rsplit("backup: ", 1)[-1]
+    need(c["yours"] in Path(bdir, "CLAUDE.md").read_text(encoding="utf-8"), "v2: the backup lacks the user's line")
+    ok, last = templates_ok(d)
+    need(ok, f"v2: after apply {last}")
+    commit_all(d)
+    rc, _, last = up_run(d)
+    need(rc == 0 and last == "update-project: OK — nothing to do", f"v2: second run: {last}")
+    # ---- v4: plan hash refused, a dirty file skipped, undo after a later user edit, no git, bad arguments
+    d = age_copy("v4", tmp / "v4")
+    plan, items = up_plan(d)
+    need(plan["age"]["version"] == 4, f"v4: age {plan['age']}")
+    write(d / "agent" / "RULES.md", (d / "agent" / "RULES.md").read_text(encoding="utf-8") + "- allowed: push\n")
+    snap = snapshot(d)
+    rc, _, last = up_run(d, "--apply", "--plan-hash", plan["plan_hash"])
+    need(rc == 3 and last.startswith("update-project: REFUSED — "), f"v4: changed plan: exit {rc}: {last}")
+    need(snapshot(d) == snap, "v4: a refused apply wrote files")
+    dplan, ditems = up_plan(d)
+    need(ditems["agent/RULES.md"]["dirty"] and not ditems["agent/LEARNINGS.md"]["dirty"], "v4: dirty marks wrong")
+    learn = d / "agent" / "LEARNINGS.md"
+    git(d, "rm", "-q", "--cached", "agent/LEARNINGS.md")  # untracked now: an uncommitted change
+    old_learn = learn.read_bytes()
+    rc, out, last = up_run(d, "--apply")
+    need(rc == 1 and "1 skipped" in last and "skip    agent/LEARNINGS.md: uncommitted changes" in out,
+         f"v4: a dirty file was not skipped: exit {rc}: {last}")
+    need(learn.read_bytes() == old_learn, "v4: the dirty file was written")
+    pipe = d / "agent" / "PIPELINE.md"
+    need(pipe.read_bytes() != snap["agent/PIPELINE.md"], "v4: PIPELINE.md was not updated")
+    bdir = Path(last.rsplit("backup: ", 1)[-1])
+    write(pipe, pipe.read_text(encoding="utf-8") + "- `api/` -> reviewer\n")  # the user edits after the update
+    rc, out, last = up_run(d, "--undo", bdir)
+    need(rc == 1 and "left    agent/PIPELINE.md: changed since the update" in out, f"v4: undo exit {rc}: {last}")
+    need(pipe.read_text(encoding="utf-8").endswith("- `api/` -> reviewer\n"), "v4: undo overwrote a later edit")
+    need(not (d / ".claude" / "settings.local.json").exists(), "v4: undo left the hook file it added")
+    need((bdir.parent / ".gitignore").read_text(encoding="utf-8") == "*\n", "v4: the backup folder is not git-ignored")
+    e = age_copy("v4", tmp / "nogit", git_repo=False)
+    rc, out, last = up_run(e, "--apply", "--backup", tmp / "bk")
+    need(rc == 0 and (tmp / "bk" / "update.json").is_file() and (tmp / "bk" / "agent" / "PIPELINE.md").is_file(),
+         f"no git: apply exit {rc}: {last}")
+    plan, _ = up_plan(e)
+    need(plan["git"] is False and plan["verdict"] == "update-project: OK — nothing to do", f"no git: {plan['verdict']}")
+    for args, why in ((["--bogus"], "unknown"), (["--take"], "needs a value"), (["--plan-hash", "x"], "need --apply"),
+                      (["--take", "nope"], "not a choice"), (["--apply", "--json"], "plan only")):
+        rc, _, last = up_run(e, *args)
+        need(rc == 2 and last.startswith("update-project: ERROR — ") and why in last, f"{args}: exit {rc}: {last}")
+    rc, _, last = up_run(tmp / "missing")
+    need(rc == 2 and "not a folder" in last, f"a missing folder: exit {rc}: {last}")
 
 
 CRASH_SITES = {
@@ -853,6 +1032,7 @@ CRASH_SITES = {
     "stages": ("main", [], 2, "stages: ERROR — RuntimeError"),
     "strays": ("main", [], 2, "strays: ERROR — RuntimeError"),
     "stamp-history": ("main", [], 2, "stamp-history: ERROR — RuntimeError"),
+    "update-project": ("main", ["."], 2, "update-project: ERROR — RuntimeError"),
     "report-defect": ("main", [], 2, "report-defect: ERROR — RuntimeError"),
 }
 
@@ -1023,6 +1203,7 @@ CHECKS = [
     ("idle-check", check_idle_check),
     ("adoption-check", check_adoption),
     ("stamp-history", check_stamp_history),
+    ("update-project", check_update_project),
     ("report-defect", check_report_defect),
 ]
 
