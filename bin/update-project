@@ -1,50 +1,75 @@
 #!/usr/bin/env python3
 """Bring a project set up with an older playbook up to the current stamp, without losing the user's edits.
 
-usage: python3 update-project <folder> [--json] [--take ID]...
-       python3 update-project <folder> --apply [--plan-hash H] [--take ID]... [--backup DIR]
+usage: python3 update-project <folder> [--check] [--json] [--take ID]...
+       python3 update-project <folder> --apply [--safe] [--plan-hash H] [--take ID]... [--backup DIR]
        python3 update-project <folder> --undo <backup dir>
 Plan (the default; writes nothing): one item per file of templates/project, per `Playbook ` line of the block that
-bin/new-project writes into CLAUDE.md, per retired stamp line and for the routing hook. Actions:
-  add      missing: the template is written
-  replace  the project's copy equals a copy some playbook version wrote (untouched): the new one replaces it
-  remove   a retired stamp line (also with a leading `- `) or a second copy of a block line: the block replaces it
-  keep     edited by the user: never replaced; the template lines it lacks are listed as suggestions, not applied
-  choice   an edited block line: --take ID uses the new text (yours is kept in the backup); otherwise yours stays
-  same     nothing to do
-A stale path on the `Playbook (defaults):` line (no CORE.md and patterns/ there) is replaced by this playbook's
-path, also inside an edited line kept as a choice. Lines it does not recognise are the user's and stay as they are.
-Each item has a plain reason and a level: 3 = sessions here do not load the core rules, 2 = a hook or a file
-sessions use is off or missing, 1 = wording only. The age is the newest playbook version (templates/history.txt)
-whose fingerprints match: informative only. A folder with no pointer counts as set up when it holds a retired stamp
-line or an agent/ file whose first line a playbook version wrote; else it is refused (adopt it instead).
---json prints the plan as one JSON object (shape below) instead of text; --take ID marks a choice item as taken.
+bin/new-project writes, per retired stamp line, per second copy of a block line and for the routing hook. Actions:
+  add      missing: the template (or the block line) is written; nothing of the user's changes
+  replace  the project's copy equals, as normalised below, a copy some playbook version wrote: the new one replaces
+           it; or only its playbook path is stale (no CORE.md and patterns/ there): the path is corrected
+  remove   a retired stamp line exactly as a playbook version wrote it (also with a leading `- `), or a second copy
+           of a block line with the same text as the first; the item's `removed` holds the line's full text
+  keep     the user's: never written; an edited file lists the template lines it lacks as suggestions; a link, a
+           file that is not text, a settings file that is not JSON and a second block line with other text are kept
+  choice   an edited block line: --take ID writes the new text (yours is kept in the backup); else yours stays
+  same     nothing to do; also a block line that holds the whole current line followed by your own text
+Anything the tool does not recognise exactly is the user's and stays as it is: lines inside fenced code blocks, quotes,
+a line that only begins like a retired one, a second block line with other text. A link (a symlink or junction,
+anywhere on the way from the folder to the file) is never written through or over, wherever it leads.
+The instruction file is the one bin/adoption-check reads: the first of CLAUDE.md and AGENTS.md that holds a
+`Playbook (defaults):` line outside code blocks; else the first that exists; else CLAUDE.md, which is then added.
+No second instruction file is added beside the one in use.
+Normalised before comparing (bin/stamp-history's norm_text, and only this): CRLF as LF, trailing line ends cut to one
+final newline, a path to a folder named agentic-pipeline-playbook (or the path the project names) as {{PLAYBOOK}},
+each date YYYY-MM-DD as {{TODAY}}, and for a single line its trailing white space. So a copy that differs from an old
+version only in its date, line ends or trailing blank lines counts as untouched and is replaced.
+Each item has a plain reason, a level (3 = sessions here do not load the core rules, 2 = a hook or a file sessions
+use is off or missing, 1 = wording only), `safe` and `for_you`. Safe: it cannot lose or change the user's text and
+needs no judgement (add, replace and remove above, the path correction, the hook when the settings file is a JSON
+object: bin/route-gate keeps the entries there). Not safe: a choice, a keep, an item on a file with uncommitted git
+changes (untracked included). for_you: what only the user can settle: a choice not taken, a change to a file with
+uncommitted changes, a second block line with other text, a settings file that is not JSON, a linked instruction file.
+State, in the verdict and the JSON: up-to-date (nothing to do), can-update (only changes the tool may make: run
+--apply --safe), needs-you (something for you; the safe changes are counted too). --check prints only the verdict:
+it reads templates/history.txt and the project, runs `git status` once, walks no history and writes nothing.
 --apply writes the plan: refused (exit 3) when --plan-hash H is given and the plan's hash is not H; a file with
-uncommitted git changes (untracked included) is skipped and named; without git, apply still works. Each file it
-changes is first copied to the backup folder (default agent/.update-backup/<UTC time>/, kept out of git by
-agent/.update-backup/.gitignore; --backup DIR overrides) with update.json, the record --undo reads. It makes no
-commit and switches no branch: the caller commits. A second run prints `nothing to do`.
---undo DIR restores each file of that backup that is still exactly what the update wrote (deletes one it added);
-a file changed since is left and named.
-JSON: {"tool": "update-project", "format": 1, "folder", "playbook", "git": bool, "plan_hash",
-  "age": {"version": int|null (null: older than every recorded one), "versions": int (how many are recorded),
-          "change": str|null (subject of the change that made that version; null for the current one),
-          "current": bool, "basis": "fingerprints"|"retired lines"|"first lines", "matched": int, "text"},
-  "summary": {"change", "keep", "choice", "same"}, "worst": 0-3 (highest level of an item still to do),
+uncommitted changes is skipped and named. --safe applies only the safe items (no --take) and is what a host runs
+unattended: it never asks, and running it again changes nothing. An apply without --take keeps each edited block
+line as written: that is your choice for that run. Each file it changes is first copied to the backup folder
+(default agent/.update-backup/<UTC time>/, kept out of git by agent/.update-backup/.gitignore; --backup DIR must be
+new or empty and gets its own .gitignore) with update.json, written before the first change, so one --undo puts
+every file back. Each file is reported as it is written; a failure is named and the rest go on. It makes no commit.
+--undo DIR checks every entry of that backup first, then restores each file still exactly as the update wrote it
+(deletes one it added); a file changed since is left and named.
+JSON (format 2): {"tool": "update-project", "format": 2, "folder", "playbook", "instruction_file", "git": bool,
+  "plan_hash", "state": "up-to-date"|"can-update"|"needs-you", "consequence": str|null (the most important effect of
+  not updating, plain words; null when only wording differs), "age": {"version": int|null (null: older than every
+  recorded one, or unknown), "versions": int, "change": str|null, "current": bool,
+  "basis": "fingerprints"|"retired lines"|"first lines"|"none", "matched": int, "text"},
+  "summary": {"change", "safe", "keep", "choice", "for_you", "same"}, "worst": 0-3 (highest level not done),
   "items": [{"id", "path", "kind": "file"|"block-line"|"retired-line"|"hook", "action", "level", "impact",
-             "reason", "dirty": bool, "have": sha256 of the file now|null, "want": sha256 of what apply writes|null,
-             "line": int|null (1-based, in the file now), "new": str|null, "yours": str|null (choice items),
-             "suggested": [str] (keep items), "take": bool}], "verdict"}
-plan_hash: 16 characters (sha256, base32) over the items without "take" (compact JSON, keys sorted), so a plan
-made without --take and applied with it matches.
+             "reason", "safe": bool, "for_you": bool, "dirty": bool, "have": sha256 of the file now|null,
+             "want": sha256 of what apply writes|null, "line": int|null (1-based, in the file now),
+             "new": str|null, "yours": str|null, "loses": str|null (choice items: what keeping yours costs),
+             "removed": str|null (remove items: the line's full text), "suggested": [str], "take": bool}],
+  "verdict"}
+plan_hash: 16 characters (sha256, base32) over the items without "take" and "for_you" (compact JSON, keys sorted),
+so a plan made without --take and applied with it matches.
 Last line, always exactly one:
-  update-project: OK — nothing to do                                         exit 0
-  update-project: PLAN — <n> to change, <m> kept, <k> need a choice          exit 1 (plan only)
-  update-project: APPLIED — <n> changed, <m> kept, <k> need a choice[, <s> skipped][, <e> failed]; backup: <dir>
-                                                                             exit 0, or 1 when skipped or failed
-  update-project: UNDONE — <n> restored, <m> left (changed since the update) exit 0, or 1 when m > 0
-  update-project: REFUSED — <why>                                            exit 3 (plan changed since --plan-hash)
-  update-project: ERROR — <why>                                              exit 2 (bad arguments, not set up, crash)
+  update-project: OK — up-to-date                                              exit 0
+  update-project: OK — <k> line(s) kept as you wrote it[; the project does not load <what>]   exit 0 (--apply)
+  update-project: PLAN — can-update: <n> to change, all safe; run --apply --safe   exit 1 (plan, --check)
+  update-project: PLAN — needs-you: <k> for you (<ids>); <n> safe to change         exit 1 (plan, --check)
+  update-project: APPLIED — <n> changed (safe), <k> left for you[: <ids>][, <e> failed]; backup: <dir|none>
+                                                                               exit 0, or 1 when one failed (--safe)
+  update-project: APPLIED — <n> changed, <m> kept[, <c> kept as you wrote it (…)][, <k> left for you: <ids>]
+                  [, <e> failed]; backup: <dir|none>                           exit 0, or 1 when left or failed
+  update-project: UNDONE — <n> restored, <m> left (changed since the update)    exit 0, or 1 when m > 0
+  update-project: REFUSED — <why>                                               exit 3 (plan changed since --plan-hash)
+  update-project: ERROR — <why>                                                 exit 2 (bad arguments, not set up)
+  update-project: ERROR — internal: <exception class>                           exit 2 (a defect of this tool)
 Standard library only; Linux and Windows (line ends and the final newline of each file are kept).
 """
 import datetime
@@ -57,13 +82,17 @@ import subprocess
 import sys
 
 PB = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-INSTR = "CLAUDE.md"
+TPL_INSTR = "CLAUDE.md"  # the template of the block, whichever instruction file the project uses
 DEFAULTS = "Playbook (defaults):"
 HOOK = ".claude/settings.local.json"
 BACKUPS = "agent/.update-backup"
 IMPACT = {3: "sessions here do not load the core rules", 2: "a hook or a file sessions use is off or missing",
           1: "wording only", 0: "nothing to do"}
+CONSEQUENCE = {3: "Sessions in this project do not load the playbook's core rules until it is updated.",
+               2: "A hook or a file that sessions in this project use is off or missing until it is updated."}
+CHANGE = ("add", "replace", "remove")
 MAX_TEXT = 2_000_000
+MAX_IDS = 5
 
 
 class Error(Exception):
@@ -74,29 +103,31 @@ class Refused(Exception):
     pass
 
 
-# ---------------------------------------------------------------- fingerprints: bin/stamp-history owns them
-FINGERPRINTS = ("norm_text", "norm_line", "fp", "label_of", "read_templates", "load_history")
+# ---------------------------------------------------------------- shared code: one definition, in its owner
+FINGERPRINTS = ("norm_text", "norm_line", "fp", "label_of", "read_templates", "load_history")  # bin/stamp-history
+ADOPTION = ("instruction_file", "outside_fences", "hook_state")  # bin/adoption-check
 
 
-def load_fingerprints():
-    """Bind the fingerprint functions of bin/stamp-history here; they raise this tool's Error."""
+def load_shared():
+    """Bind the fingerprint functions of bin/stamp-history and the file rules of bin/adoption-check here."""
     from importlib.machinery import SourceFileLoader
     from importlib.util import module_from_spec, spec_from_loader
     sys.dont_write_bytecode = True
-    path = os.path.join(PB, "bin", "stamp-history")
-    if not os.path.isfile(path):
-        raise Error("bin/stamp-history is missing next to this tool")
-    loader = SourceFileLoader("stamp_history", path)
-    mod = module_from_spec(spec_from_loader("stamp_history", loader))
-    loader.exec_module(mod)
-    mod.Error = Error
-    globals().update({n: getattr(mod, n) for n in FINGERPRINTS})
+    for tool, names in (("stamp-history", FINGERPRINTS), ("adoption-check", ADOPTION)):
+        path = os.path.join(PB, "bin", tool)
+        if not os.path.isfile(path):
+            raise Error("bin/%s is missing next to this tool" % tool)
+        loader = SourceFileLoader(tool.replace("-", "_"), path)
+        mod = module_from_spec(spec_from_loader(tool.replace("-", "_"), loader))
+        loader.exec_module(mod)
+        if hasattr(mod, "Error"):
+            mod.Error = Error
+        globals().update({n: getattr(mod, n) for n in names})
 
 
 def slug(label):
     """`Playbook (defaults):` -> `playbook-defaults`: an item id without spaces."""
     return re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
-
 
 
 # ---------------------------------------------------------------- reading the project
@@ -114,13 +145,25 @@ def read_bytes(path):
     return None
 
 
+def same(a, b):
+    return os.path.normcase(a) == os.path.normcase(b)
+
+
 def inside(root, path):
-    """The real path of a project file, refused when a link takes it outside the folder."""
-    real, top = os.path.realpath(path), os.path.realpath(root)
-    if real != top and not real.startswith(top.rstrip(os.sep) + os.sep):
-        raise Error("%s is a link that leads outside the folder; nothing written"
-                    % os.path.relpath(path, root).replace(os.sep, "/"))
-    return real
+    """True when the real path of path is the folder root or lies in it (case as the system compares it)."""
+    real, top = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(root))
+    return real == top or real.startswith(top.rstrip(os.sep) + os.sep)
+
+
+def linked(root, rel):
+    """None when no link (symlink or junction) is on the way from root to rel; else where it leads, in words."""
+    top = os.path.realpath(root)
+    p = os.path.join(root, *rel.split("/"))
+    if same(os.path.realpath(p), os.path.join(top, *rel.split("/"))):
+        return None
+    if not inside(root, p):
+        return "a link that leads outside the folder"
+    return "a link to %s" % os.path.relpath(os.path.realpath(p), top).replace(os.sep, "/")
 
 
 def git_dirty(root, rels):
@@ -174,16 +217,26 @@ def purpose(text):
     return re.split(r"\. |; | \(", first.split(" — ", 1)[1])[0].rstrip(".")
 
 
+def undash(line):
+    return line[2:] if line.startswith("- ") else line
+
+
+def ids_text(ids):
+    return ", ".join(ids[:MAX_IDS]) + (" and %d more" % (len(ids) - MAX_IDS) if len(ids) > MAX_IDS else "")
+
+
 # ---------------------------------------------------------------- the plan
 class Plan:
     def __init__(self, root, takes=()):
         self.root, self.today = root, datetime.date.today().isoformat()
         self.tpl = read_templates()
-        self.versions, self.retired, self.retired_prefix = load_history()
-        self.items, self.writes = [], {}  # writes: rel -> bytes (or the hook marker)
+        self.versions, retired = load_history()
+        self.retired = {norm_line(r) for r in retired}
+        self.items, self.writes = [], {}  # writes: rel -> bytes (or None: bin/route-gate writes it)
         self.evidence = []  # sets of version numbers, one per recognised fingerprint
         self.first_evidence, self.retired_seen = [], False
-        self.instr_lines = self.instr_eol = None
+        self.instr = instruction_file(root)
+        self.instr_lines = None
         self.read_instruction_file()
         self.choose_path()
         self.plan_block()
@@ -200,11 +253,13 @@ class Plan:
                 raise Error("--take %s: not a choice of this plan (choices: %s)" % (t, ", ".join(sorted(choices))
                                                                                      or "none"))
         self.build_instruction_file()  # the hash is of the plan without any --take, so a caller can choose later
-        self.hash = fp(json.dumps([{k: v for k, v in i.items() if k != "take"} for i in self.items],
+        self.hash = fp(json.dumps([{k: v for k, v in i.items() if k not in ("take", "for_you")} for i in self.items],
                                   sort_keys=True, separators=(",", ":")))
+        for i in self.items:
+            i["take"] = i["action"] == "choice" and i["id"] in takes
+            if i["action"] == "choice":
+                i["for_you"] = i["dirty"] or not i["take"]
         if takes:
-            for i in self.items:
-                i["take"] = i["action"] == "choice" and i["id"] in takes
             self.build_instruction_file()
 
     # ---- helpers
@@ -213,8 +268,9 @@ class Plan:
 
     def item(self, rel, kind, action, level, reason, **kw):
         it = {"id": kw.pop("id", rel), "path": rel, "kind": kind, "action": action, "level": level,
-              "impact": IMPACT[level], "reason": reason, "dirty": False, "have": None, "want": None, "line": None,
-              "new": None, "yours": None, "suggested": [], "take": False}
+              "impact": IMPACT[level], "reason": reason, "safe": action in CHANGE or action == "same",
+              "for_you": False, "dirty": False, "have": None, "want": None, "line": None, "new": None, "yours": None,
+              "loses": None, "removed": None, "suggested": [], "take": False}
         it.update(kw)
         self.items.append(it)
         return it
@@ -227,27 +283,27 @@ class Plan:
 
     # ---- the instruction file and the playbook path
     def read_instruction_file(self):
-        p = self.path(INSTR)
-        self.instr_real = inside(self.root, p) if os.path.lexists(p) else None
-        data = read_bytes(self.instr_real) if self.instr_real else None
-        self.pointer = None
+        self.pointer, self.instr_link = None, linked(self.root, self.instr)
+        if self.instr_link and "outside" in self.instr_link:
+            return  # never read through a link that leads out of the folder
+        p = self.path(self.instr)
+        data = read_bytes(p)
         if data is None:
-            if self.instr_real and os.path.exists(self.instr_real):
-                raise Error("%s is not a readable text file" % INSTR)
+            if os.path.lexists(p):
+                raise Error("%s is not a readable text file" % self.instr)
             return
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
-            raise Error("%s is not UTF-8 text" % INSTR)
+            raise Error("%s is not UTF-8 text" % self.instr)
         self.instr_have = sha(data)
         self.instr_eol = "\r\n" if "\r\n" in text.split("\n", 1)[0] + "\n" else "\n"
         self.instr_endnl = text.endswith("\n") or not text
         body = text[:-1] if text.endswith("\n") else text
         self.instr_lines = [l[:-1] if l.endswith("\r") else l for l in body.split("\n")] if text else []
-        for l in self.instr_lines:
-            s = l[2:] if l.startswith("- ") else l
-            if s.startswith(DEFAULTS):
-                self.pointer = pointer_path(s)
+        for _, l in outside_fences(self.instr_lines):
+            if undash(l).startswith(DEFAULTS):
+                self.pointer = pointer_path(undash(l))
                 break
 
     def choose_path(self):
@@ -262,59 +318,82 @@ class Plan:
             self.pbval = here
         self.paths = [p for p in (self.pointer, self.pbval, here, PB) if p]
 
-    # ---- the playbook block in CLAUDE.md
+    def fix_path(self, line):
+        """The line with a stale playbook path replaced by this playbook's, where it names the playbook."""
+        if not self.stale or not self.pointer:
+            return line
+        return re.sub(r"(?<![^\s(@`'\"])" + re.escape(self.pointer) + r"(?=[/\\]| —)", lambda m: self.pbval, line)
+
+    # ---- the playbook block in the instruction file
     def plan_block(self):
-        tlines = [l for l in self.tpl[INSTR].replace("\r\n", "\n").split("\n")[1:] if l.strip()]
+        I = self.instr
+        tlines = [l for l in self.tpl[TPL_INSTR].replace("\r\n", "\n").split("\n")[1:] if l.strip()]
         self.tblock = [(label_of(l), l) for l in tlines]
+        if self.instr_link:
+            self.item(I, "file", "keep", 2, "%s is %s: the playbook block in it is not checked or written; make it a "
+                      "file, then run again" % (I, self.instr_link), safe=False, for_you=True)
+            self.tblock = []
+            return
         if self.instr_lines is None:
-            want = self.render(self.tpl[INSTR]).encode("utf-8")
-            self.writes[INSTR] = want
-            self.item(INSTR, "file", "add", 3, "there is no CLAUDE.md: sessions here do not load the playbook",
+            want = self.render(self.tpl[TPL_INSTR]).encode("utf-8")
+            self.writes[I] = want
+            self.item(I, "file", "add", 3, "there is no %s: sessions here do not load the playbook" % I,
                       want=sha(want))
+            self.tblock = []
             return
         known = {lab for lab, _ in self.tblock} | {k for v in self.versions for k in v["block"]}
-        self.marks = {}  # line index -> True for each line the block replaces
+        self.marks = set()  # indexes of the lines the block replaces
         self.final = {}  # label -> the line the rewritten block holds
         found = {}
-        for i, l in enumerate(self.instr_lines):
-            s = l[2:] if l.startswith("- ") else l
+        for i, l in outside_fences(self.instr_lines):
+            s = undash(l)
             if s.startswith("Playbook ") and label_of(s) in known:
                 lab = label_of(s)
-                self.marks[i] = True
-                if lab in found:
-                    self.item(INSTR, "block-line", "remove", 1, "a second copy of the `%s` line" % lab,
-                              id="%s:%d" % (INSTR, i + 1), line=i + 1)
-                else:
+                if lab not in found:
                     found[lab] = (i, l, s)
-            elif s in self.retired or s.startswith(tuple(self.retired_prefix)):
-                self.marks[i] = True
+                    self.marks.add(i)
+                elif norm_line(s, self.paths) == norm_line(found[lab][2], self.paths):
+                    self.marks.add(i)
+                    self.item(I, "block-line", "remove", 1, "a second copy of the `%s` line, the same text as line "
+                              "%d: removed: %s" % (lab, found[lab][0] + 1, l), id="%s:%d" % (I, i + 1), line=i + 1,
+                              removed=l)
+                else:
+                    # behind a list dash it is the user's note (the checks skip it); without one A4 sees two lines
+                    self.item(I, "block-line", "keep", 1, "a second `%s` line with other text than line %d: left as "
+                              "it is%s" % (lab, found[lab][0] + 1, "" if l.startswith("- ") else
+                                           "; sessions read both and adoption-check A4 fails, so remove the one you do "
+                                           "not mean"), id="%s:%d" % (I, i + 1), line=i + 1, safe=False,
+                              for_you=not l.startswith("- "))
+            elif norm_line(s) in self.retired:
+                self.marks.add(i)
                 self.retired_seen = True
-                self.item(INSTR, "retired-line", "remove", 1, "a retired stamp line: the playbook block holds what "
-                          "it said", id="%s:%d" % (INSTR, i + 1), line=i + 1)
+                self.item(I, "retired-line", "remove", 1, "a retired stamp line, exactly as a playbook version wrote "
+                          "it (the block holds what it said): removed: %s" % l, id="%s:%d" % (I, i + 1), line=i + 1,
+                          removed=l)
         for lab, tline in self.tblock:
             new = self.render(tline)
-            iid = "%s#%s" % (INSTR, slug(lab))
+            iid = "%s#%s" % (I, slug(lab))
             if lab not in found:
                 self.final[lab] = new
                 if lab == DEFAULTS:
-                    self.item(INSTR, "block-line", "add", 3, "CLAUDE.md does not point to the playbook, so sessions "
-                              "here do not load its core rules", id=iid, new=new)
+                    self.item(I, "block-line", "add", 3, "%s does not point to the playbook, so sessions here do not "
+                              "load its core rules" % I, id=iid, new=new)
                 else:
-                    self.item(INSTR, "block-line", "add", 2, "the `%s` line is missing from CLAUDE.md" % lab,
-                              id=iid, new=new)
+                    self.item(I, "block-line", "add", 2, "the `%s` line is missing from %s" % (lab, I), id=iid, new=new)
                 continue
             i, raw, s = found[lab]
-            h, cur = fp(norm_line(s, self.paths)), fp(norm_line(tline))
+            ns, nt = norm_line(s, self.paths), norm_line(tline)
+            h, cur = fp(ns), fp(nt)
             past = {v["number"] for v in self.versions if v["block"].get(lab) == h}
             if past:
                 self.evidence.append(past)
-            no_import = lab == DEFAULTS and "@{{PLAYBOOK}}/CORE.md" not in norm_line(s, self.paths)
             stale = lab == DEFAULTS and self.stale
-            why_stale = ("the folder this line names holds no playbook (no CORE.md and patterns/ there), so "
-                         "sessions here load no rules; it is replaced by %s" % self.pbval)
+            why_stale = ("the folder this line names holds no playbook (no CORE.md and patterns/ there), so sessions "
+                         "here load no rules: the path becomes %s" % self.pbval)
+            extended = ns.startswith(nt) and ns[len(nt):len(nt) + 1].isspace()
             if raw == new:
                 self.final[lab] = new
-                self.item(INSTR, "block-line", "same", 0, "current", id=iid, line=i + 1)
+                self.item(I, "block-line", "same", 0, "current", id=iid, line=i + 1)
             elif h == cur or past:
                 self.final[lab] = new
                 if stale:
@@ -323,30 +402,47 @@ class Plan:
                     level, why = 1, "the line is current but starts with a list dash, which hides it from the checks"
                 elif h == cur:
                     self.final[lab] = raw
-                    self.item(INSTR, "block-line", "same", 0, "current", id=iid, line=i + 1)
+                    self.item(I, "block-line", "same", 0, "current", id=iid, line=i + 1)
                     continue
-                elif no_import:
-                    level, why = 3, ("this older line asks sessions to read the rules themselves; the new line "
-                                     "loads the core rules into every session (@-import of CORE.md)")
+                elif lab == DEFAULTS and "@{{PLAYBOOK}}/CORE.md" not in ns:
+                    level, why = 3, ("this older line asks sessions to read the rules themselves; the new line loads "
+                                     "the core rules into every session (@-import of CORE.md)")
                 else:
                     level, why = 1, "an older wording of this block line, untouched: the new one replaces it"
-                self.item(INSTR, "block-line", "replace", level, why, id=iid, line=i + 1, new=new)
+                self.item(I, "block-line", "replace", level, why, id=iid, line=i + 1, new=new)
+            elif extended and not raw.startswith("- "):
+                self.final[lab] = self.fix_path(raw)
+                if stale:
+                    self.item(I, "block-line", "replace", 3, why_stale + "; the rest of your line stays", id=iid,
+                              line=i + 1, new=self.final[lab])
+                else:
+                    self.item(I, "block-line", "same", 0, "extended by you: the whole current line is there, with "
+                              "your text after it", id=iid, line=i + 1)
             else:
-                yours = s.replace(self.pointer, self.pbval) if stale else s
-                level = 3 if (no_import or stale) else 1
-                why = "you edited this line: --take %s uses the new text (yours is kept in the backup); " \
-                      "without it yours stays" % iid
+                yours = self.fix_path(raw)
+                no_import = lab == DEFAULTS and "@{{PLAYBOOK}}/CORE.md" not in norm_line(undash(yours), self.paths)
+                if extended:  # the whole current line and more, behind a list dash
+                    new = undash(yours)
+                    why = ("your line holds the whole current line and more, but starts with a list dash, which "
+                           "hides it from the checks: --take %s removes the dash and keeps your text" % iid)
+                else:
+                    why = "you edited this line: --take %s writes the new text (yours is kept in the backup); " \
+                          "without it yours stays" % iid
                 if stale:
                     why += "; " + why_stale + ", also in yours"
+                loses = ("the playbook's core rules: your line does not @-import CORE.md, so sessions here do not "
+                         "load them" if no_import else "the checks' view of this line: it starts with a list dash"
+                         if extended else "the current wording of this line: " + new)
                 self.final[lab] = yours  # the kept text; build_instruction_file() puts the new one in if taken
-                self.item(INSTR, "block-line", "choice", level, why, id=iid, line=i + 1, new=new, yours=yours)
+                self.item(I, "block-line", "choice", 3 if (no_import or stale) else 1, why, id=iid, line=i + 1,
+                          new=new, yours=yours, loses=loses, safe=False, for_you=True)
 
     def build_instruction_file(self):
-        if self.instr_lines is None:
+        if self.instr_lines is None or not self.tblock:
             return
         block = []
-        for lab, tline in self.tblock:
-            it = next(x for x in self.items if x["id"] == "%s#%s" % (INSTR, slug(lab)))
+        for lab, _ in self.tblock:
+            it = next(x for x in self.items if x["id"] == "%s#%s" % (self.instr, slug(lab)))
             block.append(it["new"] if it["take"] else self.final[lab])
         out, placed = [], False
         for i, l in enumerate(self.instr_lines):
@@ -362,24 +458,28 @@ class Plan:
         text = eol.join(out) + (eol if self.instr_endnl else "")
         want = text.encode("utf-8")
         for it in self.items:
-            if it["path"] == INSTR:
+            if it["path"] == self.instr:
                 it["have"] = self.instr_have
-                it["want"] = sha(want)
-        self.writes.pop(INSTR, None)
-        if want != read_bytes(self.instr_real):
-            self.writes[INSTR] = want
+                it["want"] = sha(want) if it["action"] != "keep" else None
+        self.writes.pop(self.instr, None)
+        if want != read_bytes(self.path(self.instr)):
+            self.writes[self.instr] = want
 
     # ---- the other files of templates/project
     def plan_files(self):
-        for rel in sorted(r for r in self.tpl if r != INSTR):
+        for rel in sorted(r for r in self.tpl if r != TPL_INSTR):
             tpl = self.tpl[rel]
             p = self.path(rel)
-            real = inside(self.root, p) if os.path.lexists(p) else None
-            data = read_bytes(real) if real else None
+            link = linked(self.root, rel)
+            if link:
+                self.item(rel, "file", "keep", 1, "%s is %s: never written through or over; left as it is"
+                          % (rel, link), safe=False)
+                continue
+            data = read_bytes(p)
             new = self.render(tpl)
             if data is None:
-                if real and os.path.exists(real):
-                    self.item(rel, "file", "keep", 1, "not a readable file: left as it is")
+                if os.path.lexists(p):
+                    self.item(rel, "file", "keep", 1, "not a readable file: left as it is", safe=False)
                     continue
                 want = new.encode("utf-8")
                 self.writes[rel] = want
@@ -390,7 +490,7 @@ class Plan:
             try:
                 text = data.decode("utf-8")
             except UnicodeDecodeError:
-                self.item(rel, "file", "keep", 1, "not UTF-8 text: left as it is", have=sha(data))
+                self.item(rel, "file", "keep", 1, "not UTF-8 text: left as it is", have=sha(data), safe=False)
                 continue
             first = fp(norm_line(text.replace("\r\n", "\n").split("\n")[0], self.paths))
             seen = self.versions_with("first", rel, first)
@@ -425,7 +525,7 @@ class Plan:
                                                      "not applied)" % (len(sug), "" if len(sug) == 1 else "s",
                                                                        "is" if len(sug) == 1 else "are")
                                                      if sug else "")
-                self.item(rel, "file", "keep", 1, why, have=sha(data), suggested=sug)
+                self.item(rel, "file", "keep", 1, why, have=sha(data), suggested=sug, safe=False)
 
     def suggest(self, tpl, text):
         have = [norm_line(l, self.paths) for l in text.replace("\r\n", "\n").split("\n")]
@@ -443,23 +543,45 @@ class Plan:
 
     # ---- the routing hook (bin/route-gate --install)
     def plan_hook(self):
-        p = self.path(HOOK)
-        real = inside(self.root, p) if os.path.lexists(p) else None
-        data = read_bytes(real) if real else None
-        if data is not None and b"route-gate" in data:
-            self.item(HOOK, "hook", "same", 0, "current", id=HOOK + "#route-gate", have=sha(data))
+        iid, p = HOOK + "#route-gate", self.path(HOOK)
+        link = linked(self.root, HOOK)
+        if link:
+            self.item(HOOK, "hook", "keep", 2, "%s is %s: never written through or over, so the routing hook is not "
+                      "switched on here; make it a file, then run again" % (HOOK, link), id=iid, safe=False,
+                      for_you=True)
             return
-        self.writes[HOOK] = None  # bin/route-gate writes it
+        data = read_bytes(p)
+        if data is None and os.path.lexists(p):
+            self.item(HOOK, "hook", "keep", 2, "%s is not a readable file: the routing hook stays off" % HOOK, id=iid,
+                      safe=False, for_you=True)
+            return
+        try:
+            state = hook_state(data.decode("utf-8")) if data is not None else False
+        except UnicodeDecodeError:
+            state = None
+        if state:
+            self.item(HOOK, "hook", "same", 0, "current", id=iid, have=sha(data))
+            return
+        if state is None:
+            self.item(HOOK, "hook", "keep", 2, "%s is not a JSON object, so bin/route-gate does not change it and the "
+                      "routing hook stays off: fix the file, then run again" % HOOK, id=iid, have=sha(data),
+                      safe=False, for_you=True)
+            return
+        self.writes[HOOK] = None  # bin/route-gate writes it, keeping every entry already there
         self.item(HOOK, "hook", "add", 2, "the routing hook is off: sessions here are not sent to the rule file a "
-                  "step needs (bin/route-gate)", id=HOOK + "#route-gate", have=sha(data) if data is not None else None)
+                  "step needs (bin/route-gate)", id=iid, have=sha(data) if data is not None else None)
 
-    # ---- git, age, summary
+    # ---- git, age, state
     def mark_dirty(self):
         rels = sorted({i["path"] for i in self.items})
         self.dirty = git_dirty(self.root, rels)
         self.git = self.dirty is not None
         for i in self.items:
             i["dirty"] = bool(self.dirty and i["path"] in self.dirty)
+            if i["dirty"] and i["action"] in CHANGE + ("choice",):
+                i["safe"] = False
+                i["for_you"] = True
+                i["reason"] += " (uncommitted changes in this file: commit them, then run again)"
 
     def find_age(self):
         by = {v["number"]: v for v in self.versions}
@@ -485,50 +607,73 @@ class Plan:
         if self.retired_seen:
             return {"version": None, "versions": newest, "change": None, "current": False, "basis": "retired lines",
                     "matched": 0, "text": "older than the first recorded template version"}
-        return pick(self.first_evidence, "first lines")
+        if self.first_evidence:
+            return pick(self.first_evidence, "first lines")
+        return {"version": None, "versions": newest, "change": None, "current": False, "basis": "none",
+                "matched": 0, "text": "unknown: no file or line here matches a recorded template version"}
 
-    def counts(self):
-        change = sum(1 for i in self.items if i["action"] in ("add", "replace", "remove") or
-                     (i["action"] == "choice" and (i["take"] or i["yours"] != self.original(i))))
-        keep = sum(1 for i in self.items if i["action"] == "keep")
-        choice = sum(1 for i in self.items if i["action"] == "choice" and not i["take"])
-        same = sum(1 for i in self.items if i["action"] == "same")
-        return change, keep, choice, same
+    def changes(self, it):
+        """True when applying writes something for this item."""
+        if it["action"] in CHANGE:
+            return True
+        return it["action"] == "choice" and (it["take"] or it["yours"] != self.instr_lines[it["line"] - 1])
 
-    def original(self, it):
-        raw = self.instr_lines[it["line"] - 1]
-        return raw[2:] if raw.startswith("- ") else raw
+    def summary(self):
+        change = [i for i in self.items if self.changes(i)]
+        return {"change": len(change),
+                "safe": sum(1 for i in change if i["safe"] or (i["action"] == "choice" and not i["take"])),
+                "keep": sum(1 for i in self.items if i["action"] == "keep"),
+                "choice": sum(1 for i in self.items if i["action"] == "choice" and not i["take"]),
+                "for_you": sum(1 for i in self.items if i["for_you"]),
+                "same": sum(1 for i in self.items if i["action"] == "same")}
+
+    def for_you(self):
+        return [i["id"] for i in self.items if i["for_you"]]
+
+    def state(self):
+        s = self.summary()
+        return "needs-you" if s["for_you"] else "can-update" if s["change"] else "up-to-date"
 
     def worst(self):
-        return max([i["level"] for i in self.items if i["action"] in ("add", "replace", "remove", "choice")] or [0])
+        return max([i["level"] for i in self.items if self.changes(i) or i["for_you"]] or [0])
 
     def verdict(self):
-        n, m, k, _ = self.counts()
-        if not n and not k:
-            return "update-project: OK — nothing to do", 0
-        return "update-project: PLAN — %d to change, %d kept, %d need a choice" % (n, m, k), 1
+        s, state = self.summary(), self.state()
+        if state == "up-to-date":
+            return "update-project: OK — up-to-date", 0
+        if state == "can-update":
+            if s["safe"] == s["change"]:
+                return "update-project: PLAN — can-update: %d to change, all safe; run --apply --safe" % s["change"], 1
+            return "update-project: PLAN — can-update: %d to change (%d safe, %d you took); run --apply with the " \
+                   "same --take" % (s["change"], s["safe"], s["change"] - s["safe"]), 1
+        ids = self.for_you()
+        return "update-project: PLAN — needs-you: %d for you (%s); %d safe to change" % (
+            len(ids), ids_text(ids), s["safe"]), 1
 
     def as_json(self):
-        n, m, k, s = self.counts()
-        return {"tool": "update-project", "format": 1, "folder": self.root, "playbook": PB.replace("\\", "/"),
-                "git": self.git, "plan_hash": self.hash, "age": self.age,
-                "summary": {"change": n, "keep": m, "choice": k, "same": s}, "worst": self.worst(),
-                "items": self.items, "verdict": self.verdict()[0]}
+        return {"tool": "update-project", "format": 2, "folder": self.root, "playbook": PB.replace("\\", "/"),
+                "instruction_file": self.instr, "git": self.git, "plan_hash": self.hash, "state": self.state(),
+                "consequence": CONSEQUENCE.get(self.worst()), "age": self.age, "summary": self.summary(),
+                "worst": self.worst(), "items": self.items, "verdict": self.verdict()[0]}
 
     def print_text(self):
         a = self.age
         print("age: %s (from %s)" % (a["text"], a["basis"] if not a["matched"] else
                                        "%d %s" % (a["matched"], a["basis"])))
+        if CONSEQUENCE.get(self.worst()):
+            print("until updated: " + CONSEQUENCE[self.worst()])
         for i in self.items:
-            if i["action"] == "same":
+            if i["action"] == "same" and i["reason"] == "current":
                 continue
-            print("%-7s %s [%d] — %s%s" % (i["action"], i["id"], i["level"], i["reason"],
-                                           " (uncommitted changes: apply skips it)" if i["dirty"] else ""))
+            print("%-7s %s [%d%s] — %s" % (i["action"], i["id"], i["level"], ", safe" if i["safe"] and
+                                           i["action"] != "same" else ", for you" if i["for_you"] else "",
+                                           i["reason"]))
             for s in i["suggested"]:
                 print("  + " + s)
             if i["action"] == "choice":
                 print("  new:   " + i["new"])
                 print("  yours: " + i["yours"])
+                print("  keeping yours loses " + i["loses"])
 
 
 # ---------------------------------------------------------------- writing
@@ -548,19 +693,29 @@ def write_file(path, data):
             os.remove(tmp)
 
 
+def ignore_all(d):
+    ign = os.path.join(d, ".gitignore")
+    if not os.path.exists(ign):
+        with open(ign, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("*\n")
+
+
 def new_backup_dir(root, given):
     if given:
         d = os.path.abspath(given)
         if os.path.isdir(d) and os.listdir(d):
             raise Error("--backup %s: the folder is not empty" % given)
         os.makedirs(d, exist_ok=True)
+        if inside(root, d):
+            ignore_all(d)  # a backup inside the project stays out of git
         return d
+    link = linked(root, BACKUPS)
+    if link:
+        raise Error("%s is %s: no backup is written through it, so nothing is written (give --backup DIR)"
+                    % (BACKUPS, link))
     home = os.path.join(root, *BACKUPS.split("/"))
     os.makedirs(home, exist_ok=True)
-    ign = os.path.join(home, ".gitignore")
-    if not os.path.exists(ign):
-        with open(ign, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write("*\n")
+    ignore_all(home)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     d, n = os.path.join(home, stamp), 1
     while os.path.exists(d):
@@ -575,25 +730,32 @@ def save_manifest(bdir, root, files):
         {"tool": "update-project", "format": 1, "folder": root, "files": files}, indent=1) + "\n").encode("utf-8"))
 
 
-def apply(plan, backup):
-    n, m, k, _ = plan.counts()
-    if not n:
-        if not k:
-            return "update-project: OK — nothing to do", 0
-        return "update-project: APPLIED — 0 changed, %d kept, %d need a choice; backup: none" % (m, k), 0
-    todo, skipped = [], []
+def kept_text(plan, kept):
+    """('<k> line(s) kept as you wrote it', 'the project does not load <what>' or '') for the choices kept."""
+    loses = [i for i in plan.items if i["id"] in kept and i["level"] >= 2]
+    return ("%d line%s kept as you wrote %s" % (len(kept), "" if len(kept) == 1 else "s",
+                                                "it" if len(kept) == 1 else "them"),
+            "the project does not load %s" % loses[0]["loses"].split(":")[0] if loses else "")
+
+
+def apply(plan, backup, safe_only):
+    kept = [i["id"] for i in plan.items if i["action"] == "choice" and not i["take"] and not i["dirty"]]
+    left = [i for i in plan.for_you() if safe_only or i not in kept]
+    m = plan.summary()["keep"]
+    todo = []
     for rel in sorted(plan.writes):
         if plan.dirty and rel in plan.dirty:
-            skipped.append(rel)
             print("skip    %s: uncommitted changes; commit them, then run again" % rel)
         else:
             todo.append(rel)
-    failed, files, done = [], [], 0
+    for i in plan.items:
+        if i["for_you"] and i["id"] in left:
+            print("left    %s: %s" % (i["id"], i["reason"]))
+    failed, files, done, bdir = [], [], 0, None
     if todo:
         bdir = new_backup_dir(plan.root, backup)
         for rel in todo:
-            p = plan.instr_real if rel == INSTR and plan.instr_real else plan.path(rel)
-            data = read_bytes(p)
+            data = read_bytes(plan.path(rel))
             if data is not None:
                 write_file(os.path.join(bdir, *rel.split("/")), data)
             want = plan.writes[rel]
@@ -602,8 +764,10 @@ def apply(plan, backup):
         save_manifest(bdir, plan.root, files)  # before any write: an interrupted run can still be undone
         for f in files:
             rel = f["path"]
-            p = plan.instr_real if rel == INSTR and plan.instr_real else plan.path(rel)
+            p = plan.path(rel)
             try:
+                if linked(plan.root, rel):
+                    raise OSError("it became a link since the plan; left as it is")
                 if rel == HOOK:
                     r = subprocess.run([sys.executable, "-B", os.path.join(PB, "bin", "route-gate"), "--install",
                                         plan.root], capture_output=True, encoding="utf-8", errors="replace",
@@ -616,34 +780,72 @@ def apply(plan, backup):
                 f["written"] = True
                 done += 1
                 print("%-7s %s" % ("add" if not f["existed"] else "update", rel))
-            except OSError as e:
+            except Exception as e:  # one file's failure is named; the others go on
                 failed.append(rel)
-                print("error   %s: %s" % (rel, e.strerror or e))
-        save_manifest(bdir, plan.root, files)
-    else:
-        bdir = None
-    tail = "".join([", %d skipped" % len(skipped) if skipped else "", ", %d failed" % len(failed) if failed else ""])
-    line = "update-project: APPLIED — %d changed, %d kept, %d need a choice%s; backup: %s" % (
-        done, m, k, tail, bdir.replace("\\", "/") if bdir else "none")
-    return line, 1 if skipped or failed else 0
+                print("error   %s: %s" % (rel, getattr(e, "strerror", None) or e))
+            save_manifest(bdir, plan.root, files)
+    where = "; backup: %s" % (bdir.replace("\\", "/") if bdir else "none")
+    fail = ", %d failed" % len(failed) if failed else ""
+    if safe_only:
+        if not done and not left and not failed:
+            return "update-project: OK — up-to-date", 0
+        return ("update-project: APPLIED — %d changed (safe), %d left for you%s%s%s" % (
+            done, len(left), ": " + ids_text(left) if left else "", fail, where), 1 if failed else 0)
+    count, loss = kept_text(plan, kept)
+    if not todo and not left:
+        if kept:
+            return "update-project: OK — " + count + ("; " + loss if loss else ""), 0
+        return "update-project: OK — up-to-date", 0
+    line = "update-project: APPLIED — %d changed, %d kept%s%s%s%s" % (
+        done, m, ", " + count + (" (%s)" % loss if loss else "") if kept else "",
+        ", %d left for you: %s" % (len(left), ids_text(left)) if left else "", fail, where)
+    return line, 1 if left or failed else 0
 
 
-def undo(root, bdir):
+def read_manifest(root, bdir):
+    """Every entry of update.json, checked before anything is restored."""
     man = os.path.join(bdir, "update.json")
     try:
         with open(man, encoding="utf-8") as fh:
             files = json.load(fh)["files"]
+        if not isinstance(files, list):
+            raise TypeError("files is not a list")
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise Error("--undo %s: no readable update.json there (%s)" % (bdir, e))
+    for n, f in enumerate(files, 1):
+        bad = None
+        if not isinstance(f, dict) or not isinstance(f.get("path"), str) or not f["path"]:
+            bad = "no path"
+        else:
+            rel = f["path"]
+            parts = rel.split("/")
+            if (rel.startswith("/") or "\\" in rel or ":" in rel or any(p in ("", ".", "..") for p in parts)):
+                bad = "the path %s is not a plain path inside the folder" % rel[:80]
+            elif not all(isinstance(f.get(k), bool) for k in ("existed", "written")):
+                bad = "existed or written is not true or false"
+            elif not all(f.get(k) is None or (isinstance(f.get(k), str) and re.fullmatch(r"[0-9a-f]{64}", f[k]))
+                         for k in ("before", "after")):
+                bad = "before or after is not a sha256"
+            elif f["existed"] and f["written"] and not f.get("before"):
+                bad = "a file that existed has no before"
+            elif linked(root, rel):
+                bad = "%s is %s now" % (rel, linked(root, rel))
+        if bad:
+            raise Error("--undo %s: entry %d of update.json: %s; nothing restored" % (bdir, n, bad))
+    return files
+
+
+def undo(root, bdir):
+    files = read_manifest(root, bdir)
     restored, left = 0, []
     for f in files:
         rel = f["path"]
-        if not f.get("written"):
+        if not f["written"]:
             continue
-        p = inside(root, os.path.join(root, *rel.split("/")))
+        p = os.path.join(root, *rel.split("/"))
         data = read_bytes(p)
         now = sha(data) if data is not None else None
-        if now == f.get("before"):
+        if now == f["before"]:
             continue
         if now != f["after"]:
             left.append(rel)
@@ -668,12 +870,13 @@ def undo(root, bdir):
 
 
 # ---------------------------------------------------------------- command line
-USAGE = ("usage: update-project <folder> [--json] [--take ID]... | <folder> --apply [--plan-hash H] [--take ID]... "
-         "[--backup DIR] | <folder> --undo <backup dir>")
+USAGE = ("usage: update-project <folder> [--check] [--json] [--take ID]... | <folder> --apply [--safe] [--plan-hash H] "
+         "[--take ID]... [--backup DIR] | <folder> --undo <backup dir>")
 
 
 def main(argv):
-    folder, js, do_apply, takes, backup, want_hash, undo_dir = None, False, False, [], None, None, None
+    folder, js, check, do_apply, safe, takes, backup, want_hash, undo_dir = (None, False, False, False, False, [],
+                                                                            None, None, None)
     it = iter(argv)
     for a in it:
         if a in ("-h", "--help"):
@@ -691,10 +894,9 @@ def main(argv):
                 want_hash = v
             else:
                 undo_dir = v
-        elif a == "--json":
-            js = True
-        elif a == "--apply":
-            do_apply = True
+        elif a in ("--json", "--check", "--apply", "--safe"):
+            js, check, do_apply, safe = (js or a == "--json", check or a == "--check", do_apply or a == "--apply",
+                                         safe or a == "--safe")
         elif a.startswith("-") or folder is not None:
             return verdict("ERROR — unknown argument %s (%s)" % (a, USAGE), 2)
         else:
@@ -703,25 +905,28 @@ def main(argv):
         return verdict("ERROR — " + USAGE, 2)
     if not os.path.isdir(folder):
         return verdict("ERROR — not a folder: %s" % folder, 2)
-    if undo_dir is not None and (do_apply or takes or backup or want_hash or js):
+    if undo_dir is not None and (do_apply or takes or backup or want_hash or js or check or safe):
         return verdict("ERROR — --undo takes no other option", 2)
-    if not do_apply and (backup or want_hash):
-        return verdict("ERROR — --backup and --plan-hash need --apply", 2)
-    if do_apply and js:
-        return verdict("ERROR — --json is for the plan only (without --apply)", 2)
+    if not do_apply and (backup or want_hash or safe):
+        return verdict("ERROR — --backup, --plan-hash and --safe need --apply", 2)
+    if do_apply and (js or check):
+        return verdict("ERROR — --json and --check are for the plan only (without --apply)", 2)
+    if safe and takes:
+        return verdict("ERROR — --safe takes no --take: a choice is yours, not a safe change", 2)
     root = os.path.abspath(folder)
-    load_fingerprints()
+    load_shared()
     if undo_dir is not None:
         return finish(undo(root, undo_dir))
     plan = Plan(root, set(takes))
     if do_apply:
         if want_hash is not None and want_hash != plan.hash:
             raise Refused("the plan changed since %s (it is now %s): look at it again" % (want_hash, plan.hash))
-        return finish(apply(plan, backup))
+        return finish(apply(plan, backup, safe))
     if js:
         print(json.dumps(plan.as_json(), indent=1, ensure_ascii=False))
         return plan.verdict()[1]
-    plan.print_text()
+    if not check:
+        plan.print_text()
     return finish(plan.verdict())
 
 
@@ -766,8 +971,8 @@ if __name__ == "__main__":
         code = verdict("ERROR — %s" % e, 2)
     except Refused as e:
         code = verdict("REFUSED — %s" % e, 3)
-    except Exception as e:  # a crash must never look like a verdict
+    except Exception as e:  # a crash must never look like a verdict, nor end in a traceback
         fault_record(e)
         sys.stdout.flush()
-        code = verdict("ERROR — %s: %s" % (type(e).__name__, e), 2)
+        code = verdict("ERROR — internal: %s" % type(e).__name__, 2)
     sys.exit(code)

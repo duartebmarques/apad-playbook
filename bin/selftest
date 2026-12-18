@@ -31,14 +31,24 @@ It works only in temporary folders, opens no window and changes nothing outside 
   flips its check (A12: CLAUDE.md without a working @-import of CORE.md; A13: no route-gate hook; A14: a top-level
   folder of tracked work files, or the root's work files, with no file the stage map matches; SKIP without work files); --templates
   runs only A3-A5, A12, A13 and fails only on a template defect;
-  bin/stamp-history: --check passes on this tree and fails on a copy with one template byte changed;
+  bin/stamp-history: --check passes on this tree and fails on a copy with one template byte changed; writing is
+  refused, the file left as it is, in a copy without git history and in one with a history of its own;
   bin/update-project on the projects of tests/fixtures/ages (the layout before the first template version, and
-  versions 1, 2 and 4 with a user's edits): each plan's age and actions, apply, adoption-check --templates OK after
-  it and `nothing to do` on a second run; retired lines (also with a dash) removed, an edited block line a choice that
-  stays without --take and is replaced with it, a one-character edit kept with its line suggested, a stale playbook
-  path fixed, CRLF and a missing final newline kept; a changed plan refused by --plan-hash, a file with uncommitted
-  changes skipped, --undo leaving a file edited after the update, apply without git, a folder never set up and bad
-  arguments refused;
+  versions 1, 2 and 4 with a user's edits): each plan's age, actions and state (can-update, needs-you, up-to-date),
+  --check printing the plan's verdict alone, apply or --apply --safe, adoption-check --templates OK after it and
+  up-to-date after; a retired line removed only when exact (with its text named), an edited block line a choice that
+  names its loss, left by --safe (twice, the second changing nothing; --undo after it puts every file back), kept by
+  --apply as your choice and replaced with --take; a one-character edit kept with its line suggested, a stale
+  playbook path fixed, CRLF and a missing final newline kept; a changed plan refused by --plan-hash, a file with
+  uncommitted changes left for you, --undo leaving a file edited after the update, apply without git, a folder never
+  set up and bad arguments refused;
+  its edge cases: lines in a code block, a quote and a line that only begins like a retired one untouched, a block
+  line extended by the user `same` (and A4 passes), a dashed second copy removed when the same and kept when not,
+  a second copy the checks see left for you, the text route-gate outside a hook not taken for the hook and the
+  settings kept, a settings file that is not JSON for you, links inside and leading out kept and never written
+  through (untested where symlinks need a privilege), a backup inside the project ignored, a tampered undo manifest
+  refused before any restore, a pointer with nothing known giving the age none without a traceback, a block in
+  AGENTS.md updated there with no CLAUDE.md added;
   bin/report-defect: SKIP and no record without PLAYBOOK_FAULT_DIR, one exact record with it (also for a product
   named in PLAYBOOK_FAULT_PRODUCT), ERROR and no record for an absolute path, drive, .., spaces, free text, a missing
   argument or folder; a crash planted in a copy of each Python tool (and the lock hook) keeps its line and exit code
@@ -876,15 +886,34 @@ def templates_ok(d):
     return rc == 0, last_line(out)
 
 
+def up_check(d):
+    rc, out, _ = py("update-project", d, "--check")
+    plan, _ = up_plan(d)
+    need(last_line(out) == plan["verdict"] and len(out.strip().splitlines()) == 1,
+         f"{d.name}: --check is not the plan's verdict alone: {tail(out)}")
+    return plan["state"], rc
+
+
 def check_stamp_history(tmp):
     rc, out, err = py("stamp-history", "--check")
     need(rc == 0 and last_line(out).startswith("stamp-history: OK"), f"--check: exit {rc}: {last_line(out) or tail(err)}")
     pb = tmp / "pb"
-    for rel in ("bin/stamp-history", "bin/update-project", "bin/adoption-check", "templates/history.txt"):
+    for rel in ("bin/stamp-history", "bin/adoption-check", "templates/history.txt"):
         write(pb / rel, (PB / rel).read_text(encoding="utf-8"))
     shutil.copytree(PB / "templates" / "project", pb / "templates" / "project")
     rc, out, _ = run([sys.executable, "-B", pb / "bin" / "stamp-history", "--check"])
     need(rc == 0, f"a copy of the playbook fails --check: {last_line(out)}")
+    hist = (pb / "templates" / "history.txt").read_bytes()
+    # writing needs the playbook's own full history: a packaged copy, then one with a history of its own, are refused
+    rc, out, _ = run([sys.executable, "-B", pb / "bin" / "stamp-history"])
+    need(rc == 2 and "left as it is" in last_line(out), f"a copy without git history writes: exit {rc}: {last_line(out)}")
+    git(pb, "init", "-q")
+    git(pb, "add", "-A")
+    git(pb, "commit", "-q", "-m", "test: packaged copy")
+    rc, out, _ = run([sys.executable, "-B", pb / "bin" / "stamp-history"])
+    need(rc == 2 and "has 1 versions" in last_line(out) and "left as it is" in last_line(out),
+         f"a copy with one commit of history writes: exit {rc}: {last_line(out)}")
+    need((pb / "templates" / "history.txt").read_bytes() == hist, "a refused write changed templates/history.txt")
     f = pb / "templates" / "project" / "agent" / "RULES.md"
     f.write_bytes(f.read_bytes().replace(b"RULES", b"RULEZ", 1))  # one template byte changed
     rc, out, _ = run([sys.executable, "-B", pb / "bin" / "stamp-history", "--check"])
@@ -896,27 +925,34 @@ def check_stamp_history(tmp):
 
 def check_update_project(tmp):
     here = PB.as_posix()
-    # ---- the oldest layout: no pointer, retired stamp lines (one with a list dash)
+    # ---- the oldest layout: no pointer, a retired stamp line, a line that only begins like a retired one
     d = age_copy("before-history", tmp / "oldest")
     plan, items = up_plan(d)
     need(plan["age"]["version"] is None and plan["age"]["basis"] == "retired lines", f"oldest: age {plan['age']}")
-    need(items.get("CLAUDE.md:3", {}).get("action") == "remove" and items.get("CLAUDE.md:4", {}).get("action") == "remove",
-         "oldest: the retired lines (plain and with a dash) are not plan items")
+    r = items.get("CLAUDE.md:3", {})
+    need(r.get("action") == "remove" and r.get("safe") and r.get("removed", "").startswith("Session start: read"),
+         f"oldest: the retired line is not a safe remove naming its text: {r}")
+    need("CLAUDE.md:4" not in items, "oldest: a line that only begins like a retired one is a plan item")
     need(items["CLAUDE.md#playbook-defaults"]["action"] == "add" and items["CLAUDE.md#playbook-defaults"]["level"] == 3,
          "oldest: the missing pointer is not an add of level 3")
     need(items["agent/STATUS.md"]["action"] == "keep" and items["agent/RULES.md"]["action"] == "add",
          "oldest: the filled STATUS is not kept or a missing file not added")
-    rc, out, last = up_run(d, "--apply")
-    need(rc == 0 and last.startswith("update-project: APPLIED — "), f"oldest: apply exit {rc}: {last}")
+    need(plan["state"] == "can-update" and plan["consequence"] and "core rules" in plan["consequence"],
+         f"oldest: state {plan['state']}, consequence {plan['consequence']}")
+    rc, out, last = up_run(d, "--apply", "--safe")
+    need(rc == 0 and last.startswith("update-project: APPLIED — ") and "(safe), 0 left for you; backup: " in last,
+         f"oldest: apply --safe exit {rc}: {last}")
     lines = (d / "CLAUDE.md").read_text(encoding="utf-8").split("\n")
     need(lines[:2] == ["# Notes service", "Run `make check` before each commit."] and lines[2].startswith(
-        "Playbook (defaults): ") and not any("Reusable lessons" in ln or "Session start" in ln for ln in lines),
+        "Playbook (defaults): ") and not any("Session start" in ln for ln in lines) and lines.count(
+        "- Reusable lessons (rules, workflows, tools another project could use) go to the playbook repository.") == 1,
          f"oldest: CLAUDE.md after apply: {lines!r}")
     ok, last = templates_ok(d)
     need(ok, f"oldest: after apply {last}")
     commit_all(d)
-    rc, _, last = up_run(d)
-    need(rc == 0 and last == "update-project: OK — nothing to do", f"oldest: second run: {last}")
+    need(up_check(d) == ("up-to-date", 0), "oldest: not up-to-date after the update")
+    rc, _, last = up_run(d, "--apply", "--safe")
+    need(rc == 0 and last == "update-project: OK — up-to-date", f"oldest: second --safe: {last}")
     # set up without a pointer and without retired lines: the known first line of a state file is enough
     e = age_copy("before-history", tmp / "firstlines", git_repo=False)
     write(e / "CLAUDE.md", "# Notes service\n")
@@ -938,6 +974,7 @@ def check_update_project(tmp):
          f"v1: a one-character edit is not kept with the new line suggested: {k['action']} {k['suggested']}")
     need(items["agent/PIPELINE.md"]["action"] == "replace" and items["agent/README.md"]["action"] == "same",
          "v1: an untouched old file is not replaced, or a current one not same")
+    need(up_check(d) == ("can-update", 1), "v1: not can-update")
     ki = (d / "agent" / "KNOWN_ISSUES.md").read_bytes()
     rc, out, last = up_run(d, "--apply")
     need(rc == 0, f"v1: apply exit {rc}: {last}")
@@ -950,25 +987,43 @@ def check_update_project(tmp):
     ok, last = templates_ok(d)
     need(ok, f"v1: after apply {last}")
     commit_all(d)
-    rc, _, last = up_run(d)
-    need(rc == 0 and last == "update-project: OK — nothing to do", f"v1: second run: {last}")
-    # ---- v2: stale path, an edited block line (a choice), a retired line with a dash
+    need(up_check(d) == ("up-to-date", 0), "v1: not up-to-date after the update")
+    # ---- v2: stale path, an edited block line (a choice), a retired line with a dash; --safe leaves the choice
     d = age_copy("v2", tmp / "v2")
     plan, items = up_plan(d)
     need(plan["age"]["version"] == 2, f"v2: age {plan['age']}")
     c = items.get("CLAUDE.md#playbook-state", {})
-    need(c.get("action") == "choice" and c.get("new") and c.get("yours") and "kept short" in c["yours"],
-         f"v2: the edited `Playbook state:` line is not a choice: {c.get('action')}")
-    need(plan["summary"]["choice"] == 1 and plan["verdict"].endswith("1 need a choice"), f"v2: {plan['verdict']}")
-    rc, out, last = up_run(d, "--apply")
-    need(rc == 0, f"v2: apply exit {rc}: {last}")
+    need(c.get("action") == "choice" and c.get("new") and c.get("yours") and "kept short" in c["yours"]
+         and not c["safe"] and c["for_you"] and c.get("loses", "").startswith("the current wording"),
+         f"v2: the edited `Playbook state:` line is not a choice that names its loss: {c}")
+    need(items.get("CLAUDE.md:2", {}).get("action") == "remove", "v2: the retired line with a dash is not removed")
+    need(plan["state"] == "needs-you" and plan["verdict"].startswith(
+        "update-project: PLAN — needs-you: 1 for you (CLAUDE.md#playbook-state); "), f"v2: {plan['verdict']}")
+    snap = snapshot(d)
+    rc, out, last = up_run(d, "--apply", "--safe")
+    need(rc == 0 and "(safe), 1 left for you: CLAUDE.md#playbook-state; backup: " in last
+         and "left    CLAUDE.md#playbook-state: " in out, f"v2: apply --safe exit {rc}: {last}")
     text = (d / "CLAUDE.md").read_text(encoding="utf-8")
-    need(c["yours"] in text.split("\n") and c["new"] not in text, "v2: the choice was changed without --take")
+    need(c["yours"] in text.split("\n") and c["new"] not in text, "v2: --safe changed the edited line")
     need(f"Playbook (defaults): {here} — " in text and "moved-away" not in text and
          "moved-away" not in (d / "agent" / "README.md").read_text(encoding="utf-8"), "v2: the stale path was not fixed")
+    bdir = Path(last.rsplit("backup: ", 1)[-1])
+    snap2 = snapshot(d)
+    rc, out, last = up_run(d, "--apply", "--safe")
+    need(rc == 0 and last == "update-project: APPLIED — 0 changed (safe), 1 left for you: CLAUDE.md#playbook-state; "
+         "backup: none" and snapshot(d) == snap2, f"v2: a second --safe: exit {rc}: {last}")
+    rc, out, last = up_run(d, "--undo", bdir)
+    need(rc == 0 and last.startswith("update-project: UNDONE — ") and snapshot(d) == {
+        k: v for k, v in snapshot(d).items() if k.startswith("agent/.update-backup/")} | snap,
+         f"v2: undo after --safe did not put every file back: {last}")
+    rc, out, last = up_run(d, "--apply", "--safe")
+    need(rc == 0, f"v2: --safe again: {last}")
+    commit_all(d)
+    rc, out, last = up_run(d, "--apply")
+    need(rc == 0 and last == "update-project: OK — 1 line kept as you wrote it", f"v2: apply keeping the line: {last}")
     commit_all(d)
     plan, items = up_plan(d)
-    need(plan["verdict"] == "update-project: PLAN — 0 to change, 1 kept, 1 need a choice", f"v2: then {plan['verdict']}")
+    need(plan["state"] == "needs-you" and plan["summary"]["safe"] == 0, f"v2: then {plan['verdict']}")
     rc, out, last = up_run(d, "--apply", "--take", "CLAUDE.md#playbook-state", "--plan-hash", plan["plan_hash"])
     need(rc == 0, f"v2: apply --take exit {rc}: {last}")
     need(c["new"] in (d / "CLAUDE.md").read_text(encoding="utf-8").split("\n"), "v2: --take did not use the new text")
@@ -977,12 +1032,11 @@ def check_update_project(tmp):
     ok, last = templates_ok(d)
     need(ok, f"v2: after apply {last}")
     commit_all(d)
-    rc, _, last = up_run(d)
-    need(rc == 0 and last == "update-project: OK — nothing to do", f"v2: second run: {last}")
-    # ---- v4: plan hash refused, a dirty file skipped, undo after a later user edit, no git, bad arguments
+    need(up_check(d) == ("up-to-date", 0), "v2: not up-to-date after the update")
+    # ---- v4: plan hash refused, a dirty file left for you, undo after a later user edit, no git, bad arguments
     d = age_copy("v4", tmp / "v4")
     plan, items = up_plan(d)
-    need(plan["age"]["version"] == 4, f"v4: age {plan['age']}")
+    need(plan["age"]["version"] == 4 and plan["state"] == "can-update", f"v4: age {plan['age']}, {plan['state']}")
     write(d / "agent" / "RULES.md", (d / "agent" / "RULES.md").read_text(encoding="utf-8") + "- allowed: push\n")
     snap = snapshot(d)
     rc, _, last = up_run(d, "--apply", "--plan-hash", plan["plan_hash"])
@@ -992,10 +1046,13 @@ def check_update_project(tmp):
     need(ditems["agent/RULES.md"]["dirty"] and not ditems["agent/LEARNINGS.md"]["dirty"], "v4: dirty marks wrong")
     learn = d / "agent" / "LEARNINGS.md"
     git(d, "rm", "-q", "--cached", "agent/LEARNINGS.md")  # untracked now: an uncommitted change
+    dplan, ditems = up_plan(d)
+    need(dplan["state"] == "needs-you" and ditems["agent/LEARNINGS.md"]["for_you"]
+         and not ditems["agent/LEARNINGS.md"]["safe"], f"v4: a dirty file's change is not for you: {dplan['verdict']}")
     old_learn = learn.read_bytes()
     rc, out, last = up_run(d, "--apply")
-    need(rc == 1 and "1 skipped" in last and "skip    agent/LEARNINGS.md: uncommitted changes" in out,
-         f"v4: a dirty file was not skipped: exit {rc}: {last}")
+    need(rc == 1 and "1 left for you: agent/LEARNINGS.md" in last and "skip    agent/LEARNINGS.md: uncommitted changes"
+         in out, f"v4: a dirty file was not skipped: exit {rc}: {last}")
     need(learn.read_bytes() == old_learn, "v4: the dirty file was written")
     pipe = d / "agent" / "PIPELINE.md"
     need(pipe.read_bytes() != snap["agent/PIPELINE.md"], "v4: PIPELINE.md was not updated")
@@ -1011,13 +1068,127 @@ def check_update_project(tmp):
     need(rc == 0 and (tmp / "bk" / "update.json").is_file() and (tmp / "bk" / "agent" / "PIPELINE.md").is_file(),
          f"no git: apply exit {rc}: {last}")
     plan, _ = up_plan(e)
-    need(plan["git"] is False and plan["verdict"] == "update-project: OK — nothing to do", f"no git: {plan['verdict']}")
+    need(plan["git"] is False and plan["verdict"] == "update-project: OK — up-to-date", f"no git: {plan['verdict']}")
     for args, why in ((["--bogus"], "unknown"), (["--take"], "needs a value"), (["--plan-hash", "x"], "need --apply"),
-                      (["--take", "nope"], "not a choice"), (["--apply", "--json"], "plan only")):
+                      (["--take", "nope"], "not a choice"), (["--apply", "--json"], "plan only"),
+                      (["--safe"], "need --apply"), (["--apply", "--safe", "--take", "x"], "takes no --take")):
         rc, _, last = up_run(e, *args)
         need(rc == 2 and last.startswith("update-project: ERROR — ") and why in last, f"{args}: exit {rc}: {last}")
     rc, _, last = up_run(tmp / "missing")
     need(rc == 2 and "not a folder" in last, f"a missing folder: exit {rc}: {last}")
+
+
+EDGE_CLAUDE = """# Service
+```
+Playbook state: an example inside a code block
+Session start: read `agent/STATUS.md`, `agent/README.md`, `agent/TOOLS.md`, open `agent/tasks/*.md`.
+```
+> Session start: read `agent/STATUS.md`, `agent/README.md`, `agent/TOOLS.md`, open `agent/tasks/*.md`.
+Reusable lessons (rules, workflows, tools another project could use) go to the playbook. Ours go to docs/LESSONS.md.
+{defaults}
+{state} Also: agent/NOTES.md holds drafts.
+{missing}
+- {missing}
+- Playbook state: my own second note.
+"""
+
+
+def check_update_edges(tmp):
+    """Lines and files bin/update-project must leave alone: fences, quotes, near-retired lines, links, a hook text."""
+    here = PB.as_posix()
+    tpl = [ln.replace("{{PLAYBOOK}}", here) for ln in (PB / "templates" / "project" / "CLAUDE.md").read_text(
+        encoding="utf-8").split("\n")[1:4]]
+    d = age_copy("v4", tmp / "edge")
+    text = EDGE_CLAUDE.format(defaults=tpl[0], state=tpl[1], missing=tpl[2])
+    write(d / "CLAUDE.md", text)
+    write(d / ".claude" / "settings.local.json", '{"note": "route-gate is planned", "permissions": {"allow": ["x"]}}\n')
+    commit_all(d)
+    plan, items = up_plan(d)
+    lines = text.split("\n")
+    acts = {i["line"]: i["action"] for i in plan["items"] if i["path"] == "CLAUDE.md" and i["line"]}
+    need(not any(n in acts for n in (3, 4, 6, 7)), f"a line in a code block, a quote or a near-retired line is a plan "
+         f"item: {acts}")
+    need(items["CLAUDE.md#playbook-state"]["action"] == "same" and "extended by you" in
+         items["CLAUDE.md#playbook-state"]["reason"], f"an extended block line: {items['CLAUDE.md#playbook-state']}")
+    need(acts.get(11) == "remove" and items["CLAUDE.md:11"]["removed"] == lines[10],
+         f"a dashed copy with the same text is not removed with its text: {acts.get(11)}")
+    need(acts.get(12) == "keep" and not items["CLAUDE.md:12"]["for_you"], f"a dashed line with other text: {acts.get(12)}")
+    need(items[".claude/settings.local.json#route-gate"]["action"] == "add",
+         "the text route-gate outside a hook counts as the hook")
+    rc, out, last = up_run(d, "--apply", "--safe")
+    need(rc == 0 and "(safe), 0 left for you; " in last, f"edge: apply --safe exit {rc}: {last}")
+    after = (d / "CLAUDE.md").read_text(encoding="utf-8").split("\n")
+    need(after == lines[:10] + lines[11:], f"edge: CLAUDE.md after apply: {after!r}")
+    hook = json.loads((d / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
+    need(hook.get("note") == "route-gate is planned" and hook["permissions"] == {"allow": ["x"]} and
+         "route-gate" in json.dumps(hook.get("hooks")), f"edge: the settings after apply: {hook}")
+    rc, out, _ = py("adoption-check", d, "--templates", "--list")
+    need(rc == 0, f"edge: adoption-check sees the code block or not the extension: {tail(out, 600)}")
+    commit_all(d)
+    need(up_check(d) == ("up-to-date", 0), "edge: not up-to-date after the update")
+    write(d / "CLAUDE.md", "\n".join(after[:10] + [after[10][2:]] + after[11:]))  # the second line without its dash
+    plan, items = up_plan(d)
+    need(items["CLAUDE.md:11"]["action"] == "keep" and items["CLAUDE.md:11"]["for_you"] and plan["state"] == "needs-you",
+         f"edge: a second block line the checks see: {items.get('CLAUDE.md:11')}")
+    write(d / "CLAUDE.md", "\n".join(after))
+    commit_all(d)
+    # a settings file that is not JSON is the user's to fix
+    write(d / ".claude" / "settings.local.json", "{not json\n")
+    plan, items = up_plan(d)
+    h = items[".claude/settings.local.json#route-gate"]
+    need(h["action"] == "keep" and h["for_you"] and plan["state"] == "needs-you", f"edge: a broken settings file: {h}")
+    # links: one inside the folder, one leading out: each a kept item, the rest planned; nothing written through them
+    try:
+        (d / "agent" / "other.md").write_bytes((d / "agent" / "LEARNINGS.md").read_bytes())
+        (d / "agent" / "LEARNINGS.md").unlink()
+        os.symlink("other.md", d / "agent" / "LEARNINGS.md")
+        out_file = tmp / "outside-rules.md"
+        out_file.write_bytes((d / "agent" / "RULES.md").read_bytes())
+        (d / "agent" / "RULES.md").unlink()
+        os.symlink(out_file, d / "agent" / "RULES.md")
+        links = True
+    except OSError:
+        links = False  # no symlinks without the privilege on this system: the case is untested here
+    if links:
+        write(d / ".claude" / "settings.local.json", "{}\n")
+        before = (d / "agent" / "other.md").read_bytes(), out_file.read_bytes()
+        plan, items = up_plan(d)
+        for rel in ("agent/LEARNINGS.md", "agent/RULES.md"):
+            need(items[rel]["action"] == "keep" and "link" in items[rel]["reason"], f"edge: the link {rel}: {items[rel]}")
+        need("outside" in items["agent/RULES.md"]["reason"] and items["agent/PIPELINE.md"]["action"] in ("replace", "same"),
+             f"edge: a link leading out stops the plan: {items['agent/RULES.md']['reason']} {items['agent/PIPELINE.md']}")
+        rc, out, last = up_run(d, "--apply", "--safe")
+        need(rc == 0 and (d / "agent" / "LEARNINGS.md").is_symlink() and (d / "agent" / "RULES.md").is_symlink()
+             and ((d / "agent" / "other.md").read_bytes(), out_file.read_bytes()) == before,
+             f"edge: a link was written through or over: {last}")
+    # a backup inside the project is ignored; a tampered manifest is refused before anything is restored
+    e = age_copy("v4", tmp / "tamper")
+    rc, out, last = up_run(e, "--apply", "--backup", e / "bk")
+    need(rc == 0 and (e / "bk" / ".gitignore").is_file(), f"tamper: apply exit {rc}: {last}")
+    st = run(["git", "-C", e, "status", "--porcelain", "--", "bk"])[1]
+    need(not st.strip(), f"tamper: the backup inside the project is not ignored: {st}")
+    man = json.loads((e / "bk" / "update.json").read_text(encoding="utf-8"))
+    man["files"].append({"path": "../outside.md", "existed": False, "before": None, "after": None, "written": True})
+    write(e / "bk" / "update.json", json.dumps(man))
+    snap = snapshot(e)
+    rc, out, last = up_run(e, "--undo", e / "bk")
+    need(rc == 2 and "nothing restored" in last and snapshot(e) == snap, f"tamper: undo exit {rc}: {last}")
+    # a pointer and nothing the history knows: an age of none, no traceback
+    f = tmp / "pointer-only"
+    f.mkdir()
+    write(f / "CLAUDE.md", "Playbook (defaults): %s — our own words for it\n" % here)
+    rc, out, err = py("update-project", f, "--json")
+    need(rc in (0, 1) and json.loads(out)["age"]["basis"] == "none" and "Traceback" not in out + err,
+         f"pointer only: exit {rc}: {tail(out + err)}")
+    # the block in AGENTS.md: updated there, no CLAUDE.md beside it
+    g = age_copy("v4", tmp / "agents")
+    (g / "CLAUDE.md").rename(g / "AGENTS.md")
+    commit_all(g)
+    plan, _ = up_plan(g)
+    need(plan["instruction_file"] == "AGENTS.md", f"agents: instruction file {plan['instruction_file']}")
+    rc, out, last = up_run(g, "--apply", "--safe")
+    ok, tl = templates_ok(g)
+    need(rc == 0 and not (g / "CLAUDE.md").exists() and ok, f"agents: exit {rc}: {last}; {tl}")
 
 
 CRASH_SITES = {
@@ -1032,7 +1203,7 @@ CRASH_SITES = {
     "stages": ("main", [], 2, "stages: ERROR — RuntimeError"),
     "strays": ("main", [], 2, "strays: ERROR — RuntimeError"),
     "stamp-history": ("main", [], 2, "stamp-history: ERROR — RuntimeError"),
-    "update-project": ("main", ["."], 2, "update-project: ERROR — RuntimeError"),
+    "update-project": ("main", ["."], 2, "update-project: ERROR — internal: RuntimeError"),
     "report-defect": ("main", [], 2, "report-defect: ERROR — RuntimeError"),
 }
 
@@ -1204,6 +1375,7 @@ CHECKS = [
     ("adoption-check", check_adoption),
     ("stamp-history", check_stamp_history),
     ("update-project", check_update_project),
+    ("update-edges", check_update_edges),
     ("report-defect", check_report_defect),
 ]
 
