@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Bring a project set up with an older playbook up to the current stamp, without losing the user's edits.
 
-usage: python3 update-project <folder> [--check] [--json] [--take ID]... [--take-all]
-       python3 update-project <folder> --apply [--safe] [--plan-hash H] [--take ID]... [--take-all] [--backup DIR]
+usage: python3 update-project <folder> [--check] [--json] [--take ID]...
+       python3 update-project <folder> --apply [--safe] [--plan-hash H] [--take ID]... [--backup DIR]
        python3 update-project <folder> --undo <backup dir>
 Host contract (a program that keeps projects current; it never needs a terminal for the user):
   1. `update-project <folder> --check --json`: cheap (reads templates/history.txt and the project, one `git status`,
@@ -27,7 +27,9 @@ bin/new-project writes, per retired stamp line, per second copy of a block line 
   choice   an edited block line: --take ID writes the new text (yours is kept in the backup); else yours stays;
            also the line `@AGENTS.md` for a CLAUDE.md that the agent program reads instead of the AGENTS.md with the block
   same     nothing to do; also a block line that holds the whole current line followed by your own text
---take-all takes every choice (bin/new-project --adopt on a project already set up runs --apply --take-all).
+A choice is taken only by a --take ID the caller names (bin/new-project --adopt on a project already set up runs
+--apply and takes none). Apply prints one line per choice it leaves: `choice  <id> — yours: "…"; new: "…"; keeping
+yours loses …; to take the new text: python3 <playbook>/bin/update-project <folder> --apply --take <id>`.
 Anything the tool does not recognise exactly is the user's and stays as it is: lines inside fenced code blocks, quotes,
 a line that only begins like a retired one, a second block line with other text. A link (a symlink or junction,
 anywhere on the way from the folder to the file) is never written through or over; a link to a file inside the
@@ -279,7 +281,7 @@ def ids_text(ids):
 
 # ---------------------------------------------------------------- the plan
 class Plan:
-    def __init__(self, root, takes=(), safe_only=False, take_all=False, backup=None):
+    def __init__(self, root, takes=(), safe_only=False, backup=None):
         self.root, self.today, self.safe_only = root, datetime.date.today().isoformat(), safe_only
         self.tpl = read_templates()
         self.versions, retired = load_history()
@@ -302,8 +304,6 @@ class Plan:
         self.plan_preconditions(backup)
         self.age = self.find_age()
         choices = {i["id"] for i in self.items if i["action"] == "choice"}
-        if take_all:
-            takes = set(takes) | choices
         for t in takes:
             if t not in choices:
                 raise Error("--take %s: not a choice of this plan (choices: %s)" % (t, ", ".join(sorted(choices))
@@ -907,7 +907,12 @@ def apply(plan, backup, safe_only):
         else:
             todo.append(rel)
     for i in plan.items:
-        if i["for_you"] and i["id"] in left:
+        if i["action"] == "choice" and not i["take"] and (i["id"] in kept or i["id"] in left):
+            print('choice  %s — yours: "%s"; new: "%s"; keeping yours loses %s; to take the new text: python3 %s/bin/'
+                  'update-project %s --apply --take %s' % (i["id"], i["yours"] or "(no such line)", i["new"],
+                                                         i["loses"], PB.replace("\\", "/"),
+                                                         plan.root.replace("\\", "/"), i["id"]))
+        elif i["for_you"] and i["id"] in left:
             print("left    %s: %s" % (i["id"], i["reason"]))
     failed, files, done, bdir = [], [], 0, None
     if todo:
@@ -1046,7 +1051,6 @@ def main(argv):
     JSON_OUT = "--json" in argv
     folder, js, check, do_apply, safe, takes, backup, want_hash, undo_dir = (None, False, False, False, False, [],
                                                                             None, None, None)
-    take_all = False
     it = iter(argv)
     for a in it:
         if a in ("-h", "--help"):
@@ -1064,8 +1068,6 @@ def main(argv):
                 want_hash = v
             else:
                 undo_dir = v
-        elif a == "--take-all":
-            take_all = True
         elif a in ("--json", "--check", "--apply", "--safe"):
             js, check, do_apply, safe = (js or a == "--json", check or a == "--check", do_apply or a == "--apply",
                                          safe or a == "--safe")
@@ -1077,13 +1079,13 @@ def main(argv):
         return verdict("ERROR — " + USAGE, 2)
     if not os.path.isdir(folder):
         return verdict("ERROR — not a folder: %s" % folder, 2)
-    if undo_dir is not None and (do_apply or takes or take_all or backup or want_hash or js or check or safe):
+    if undo_dir is not None and (do_apply or takes or backup or want_hash or js or check or safe):
         return verdict("ERROR — --undo takes no other option", 2)
     if not do_apply and (backup or want_hash or safe):
         return verdict("ERROR — --backup, --plan-hash and --safe need --apply", 2)
     if do_apply and (js or check):
         return verdict("ERROR — --json and --check are for the plan only (without --apply)", 2)
-    if safe and (takes or take_all):
+    if safe and takes:
         return verdict("ERROR — --safe takes no --take: a choice is yours, not a safe change", 2)
     root = os.path.abspath(folder)
     load_shared()
@@ -1091,12 +1093,12 @@ def main(argv):
         return finish(locked(root, lambda: undo(root, undo_dir)))
     if do_apply:
         def run():
-            plan = Plan(root, set(takes), safe_only=safe, take_all=take_all, backup=backup)
+            plan = Plan(root, set(takes), safe_only=safe, backup=backup)
             if want_hash is not None and want_hash != plan.hash:
                 raise Refused("the plan changed since %s (it is now %s): look at it again" % (want_hash, plan.hash))
             return apply(plan, backup, safe)
         return finish(locked(root, run))
-    plan = Plan(root, set(takes), take_all=take_all, backup=backup)
+    plan = Plan(root, set(takes), backup=backup)
     if js:
         print(json.dumps(plan.as_json(), indent=1, ensure_ascii=False))
         return plan.verdict()[1]

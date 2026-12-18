@@ -5,7 +5,8 @@ usage: python3 bin/selftest [--verbose]
 It works only in temporary folders, opens no window and changes nothing outside them. It runs:
   the rule lint on this tree (--strict) and the lint's own proofs (--selftest, with its leak corpus);
   bin/new-project twice (the second run only prints `skip` and `already on`; the routing hook is switched on) and
-  with --adopt: a project already set up handed to bin/update-project (and up-to-date on a second run), one never
+  with --adopt: a project already set up handed to bin/update-project, which takes no choice (an edited block line
+  stays byte for byte, named with its --take; a second run changes nothing), one never
   set up merged with a near-retired line and a code block kept, a block in AGENTS.md updated there without a
   CLAUDE.md, a CLAUDE.md link to AGENTS.md kept with AGENTS.md updated;
   bin/code-review --no-model for PASS, FINDINGS and ERROR, the default checks script, "nothing reviewed", and a
@@ -222,20 +223,25 @@ def check_stamper_adopt(tmp):
          f"adopt run exit {rc}: {tail(err or out)}")
     got = (d / "CLAUDE.md").read_text(encoding="utf-8").split("\n")
     tpl = (PB / "templates" / "project" / "CLAUDE.md").read_text(encoding="utf-8").split("\n")[1:]
-    block = [re.compile("^" + re.escape(t).replace(re.escape("{{PLAYBOOK}}"), ".+").replace(
-        re.escape("{{TODAY}}"), ".+") + "$") for t in tpl if t]
-    keep = ["# Example project", "Build with the project's own script.", "Never edit generated files."]
-    others = [ln for ln in got if not ln.startswith("Playbook ")]
-    need(others == keep[:2] + [keep[2], ""], f"other lines changed: {others!r}")
-    blines = [ln for ln in got if ln.startswith("Playbook ")]
-    need(len(blines) == len(block) and all(rx.match(ln) for rx, ln in zip(block, blines)),
-         "the playbook block is not the current template block exactly once")
-    need(got.index(blines[0]) == 2, "the block is not where the old pointer line stood")
+    pointer = "Playbook (defaults): %s — old wording of the pointer." % PB.as_posix()  # only the stale path fixed
+    need(got[:3] == ["# Example project", "Build with the project's own script.", pointer] and "Never edit generated "
+         "files." in got and not any(ln.startswith("Reusable lessons") for ln in got) and
+         got.count(tpl[1].replace("{{PLAYBOOK}}", PB.as_posix())) == 1, f"adopt: CLAUDE.md after it: {got!r}")
+    need('choice  CLAUDE.md#playbook-defaults — yours: "%s"' % pointer in out and "--apply --take "
+         "CLAUDE.md#playbook-defaults" in out, f"adopt: the edited pointer line is not named with its take: {tail(out)}")
     need(not (d / ".git").exists(), "--adopt ran git init")
     before = project_files(d)
     rc, out, err = stamper(d, "--adopt")
-    need(rc == 0 and last_line(out) == "update-project: OK — up-to-date", f"second adopt run printed: {tail(out)}")
+    need(rc == 0 and last_line(out).startswith("update-project: OK — 1 line kept as you wrote it"),
+         f"second adopt run printed: {tail(out)}")
     need(project_files(d) == before, "second adopt run changed files")
+    # the age fixture with an edited `Playbook state:` line: --adopt leaves it byte for byte and names it
+    v = age_copy("v2", tmp / "adopt-v2")
+    line = next(ln for ln in (v / "CLAUDE.md").read_bytes().split(b"\n") if ln.startswith(b"Playbook state:"))
+    rc, out, err = stamper(v, "--adopt")
+    need(rc == 0 and line in (v / "CLAUDE.md").read_bytes().split(b"\n") and 'choice  CLAUDE.md#playbook-state — '
+         'yours: "%s"' % line.decode("utf-8") in out and "keeping yours loses the current wording" in out and
+         "--apply --take CLAUDE.md#playbook-state" in out, f"adopt v2: exit {rc}: {tail(out, 600)}")
     # never set up: merged here; a line that only begins like a retired one and a code block stay the user's
     f = tmp / "adopt-fresh"
     mine = "Reusable lessons (rules, workflows, tools another project could use) -> mine, in docs/LESSONS.md."
@@ -280,7 +286,8 @@ def check_stamper_links(tmp):
     rc, out, err = stamper(d, "--adopt")
     need(rc == 0 and last_line(out).startswith("update-project: APPLIED"),
          f"links inside the folder: exit {rc}: {tail(err or out)}")
-    need((d / "CLAUDE.md").is_symlink() and "core rules: @" in (d / "AGENTS.md").read_text(encoding="utf-8"),
+    need((d / "CLAUDE.md").is_symlink() and "Playbook (defaults): %s — " % PB.as_posix() in
+         (d / "AGENTS.md").read_text(encoding="utf-8"),
          "a CLAUDE.md link inside the folder was replaced instead of updating the file it names")
     d = tmp / "links-folder"  # never set up, agent/ -> docs/: the stamp follows a folder link inside the folder
     write(d / "CLAUDE.md", "# Fresh\n")
@@ -1044,7 +1051,7 @@ def check_update_project(tmp):
     snap = snapshot(d)
     rc, out, last = up_run(d, "--apply", "--safe")
     need(rc == 0 and "(safe), 1 left for you: CLAUDE.md#playbook-state; backup: " in last
-         and "left    CLAUDE.md#playbook-state: " in out, f"v2: apply --safe exit {rc}: {last}")
+         and "choice  CLAUDE.md#playbook-state — yours: " in out, f"v2: apply --safe exit {rc}: {last}")
     text = (d / "CLAUDE.md").read_text(encoding="utf-8")
     need(c["yours"] in text.split("\n") and c["new"] not in text, "v2: --safe changed the edited line")
     need(f"Playbook (defaults): {here} — " in text and "moved-away" not in text and

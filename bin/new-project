@@ -3,8 +3,9 @@
 # Usage: new-project <folder> [--no-git] [--adopt]   (options in any order)
 # The contract is templates/README.md; every other stamper follows it, and the output lines are stable.
 # --adopt (existing project): no git init; also inserts the playbook block into an existing CLAUDE.md. A project
-# already set up with the playbook (bin/update-project knows it) is handed to `bin/update-project <folder> --apply
-# --take-all`, the one owner of the block merge: its output and exit code are this run's. --adopt needs Python.
+# already set up with the playbook (bin/update-project knows it) is handed to `bin/update-project <folder> --apply`,
+# the one owner of the block merge: it takes no choice (a line the user edited stays theirs; it prints how to take the
+# new text), and its output and exit code are this run's. --adopt needs Python.
 set -euo pipefail
 usage() { echo "usage: new-project <folder> [--no-git] [--adopt]" >&2; exit 2; }
 d=; git=1; adopt=0
@@ -81,7 +82,7 @@ if ((adopt)); then
   set +e; chk=$("$py" "$pb/bin/update-project" "$dw" --check 2>&1); rc=$?; set -e
   if [[ $rc != 2 ]]; then
     echo "new-project: this project is already set up with the playbook: bin/update-project updates it"
-    set +e; "$py" "$pb/bin/update-project" "$dw" --apply --take-all; rc=$?; set -e; exit $rc
+    set +e; "$py" "$pb/bin/update-project" "$dw" --apply; rc=$?; set -e; exit $rc
   fi
   [[ $chk == *"not set up with the playbook"* ]] || { printf '%s\n' "$chk" >&2; exit 2; }
 fi
