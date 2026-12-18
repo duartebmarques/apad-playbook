@@ -5,7 +5,9 @@ usage: python3 bin/selftest [--verbose]
 It works only in temporary folders, opens no window and changes nothing outside them. It runs:
   the rule lint on this tree (--strict) and the lint's own proofs (--selftest, with its leak corpus);
   bin/new-project twice (the second run only prints `skip` and `already on`; the routing hook is switched on) and
-  with --adopt on an old-style CLAUDE.md;
+  with --adopt: a project already set up handed to bin/update-project (and up-to-date on a second run), one never
+  set up merged with a near-retired line and a code block kept, a block in AGENTS.md updated there without a
+  CLAUDE.md, a CLAUDE.md link to AGENTS.md kept with AGENTS.md updated;
   bin/code-review --no-model for PASS, FINDINGS and ERROR, the default checks script, "nothing reviewed", and a
   range with shell characters refused; with a stand-in reviewer program, the spending cap per call sized from the
   range between floor and ceiling (quick and deep) and named in the cost line, --budget overriding it, a negative or
@@ -49,6 +51,12 @@ It works only in temporary folders, opens no window and changes nothing outside 
   through (untested where symlinks need a privilege), a backup inside the project ignored, a tampered undo manifest
   refused before any restore, a pointer with nothing known giving the age none without a traceback, a block in
   AGENTS.md updated there with no CLAUDE.md added;
+  its guards: a run stopped between two writes (a test switch) holding its lock until stale, then undone by bytes;
+  a stale path fixed after an extended line's template part, the user's text after it unchanged, and only in the
+  template's positions of an edited line; an unfinished merge in a worktree, a fresh lock and a backup folder linked
+  out each needs-you in --check with apply refused (exit 3); a stale lock not stopping it; bytes changed after the
+  plan not written; an old untouched copy behind a link for you; a CLAUDE.md beside an AGENTS.md holding the block
+  failing A12 and offered `@AGENTS.md` as a choice; an error under --json a JSON object;
   bin/report-defect: SKIP and no record without PLAYBOOK_FAULT_DIR, one exact record with it (also for a product
   named in PLAYBOOK_FAULT_PRODUCT), ERROR and no record for an absolute path, drive, .., spaces, free text, a missing
   argument or folder; a crash planted in a copy of each Python tool (and the lock hook) keeps its line and exit code
@@ -63,7 +71,9 @@ Last line, always exactly one:
   selftest: ERROR — <why>                   exit 2 (the self-test itself crashed: never a pass)
 Needs git, and bash for bin/new-project (Git for Windows provides it on Windows). Standard library only.
 """
+import contextlib
 import datetime
+import io
 import json
 import os
 import re
@@ -207,8 +217,9 @@ OLD_POINTER = ("# Example project\n"
 def check_stamper_adopt(tmp):
     d = tmp / "adopt"
     write(d / "CLAUDE.md", OLD_POINTER)
-    rc, out, err = stamper(d, "--adopt")
-    need(rc == 0 and "merge CLAUDE.md" in out.splitlines(), f"adopt run exit {rc}: {tail(err or out)}")
+    rc, out, err = stamper(d, "--adopt")  # set up already (a pointer): bin/update-project updates it
+    need(rc == 0 and "bin/update-project updates it" in out and last_line(out).startswith("update-project: APPLIED"),
+         f"adopt run exit {rc}: {tail(err or out)}")
     got = (d / "CLAUDE.md").read_text(encoding="utf-8").split("\n")
     tpl = (PB / "templates" / "project" / "CLAUDE.md").read_text(encoding="utf-8").split("\n")[1:]
     block = [re.compile("^" + re.escape(t).replace(re.escape("{{PLAYBOOK}}"), ".+").replace(
@@ -221,10 +232,28 @@ def check_stamper_adopt(tmp):
          "the playbook block is not the current template block exactly once")
     need(got.index(blines[0]) == 2, "the block is not where the old pointer line stood")
     need(not (d / ".git").exists(), "--adopt ran git init")
-    before = snapshot(d)
+    before = project_files(d)
     rc, out, err = stamper(d, "--adopt")
-    need(rc == 0 and "skip CLAUDE.md" in out.splitlines(), f"second adopt run printed: {tail(out)}")
-    need(snapshot(d) == before, "second adopt run changed files")
+    need(rc == 0 and last_line(out) == "update-project: OK — up-to-date", f"second adopt run printed: {tail(out)}")
+    need(project_files(d) == before, "second adopt run changed files")
+    # never set up: merged here; a line that only begins like a retired one and a code block stay the user's
+    f = tmp / "adopt-fresh"
+    mine = "Reusable lessons (rules, workflows, tools another project could use) -> mine, in docs/LESSONS.md."
+    fresh = "# Fresh\n" + mine + "\n```\nPlaybook state: an example in a code block\n```\n"
+    write(f / "CLAUDE.md", fresh)
+    rc, out, err = stamper(f, "--adopt")
+    got = (f / "CLAUDE.md").read_text(encoding="utf-8")
+    need(rc == 0 and "merge CLAUDE.md" in out.splitlines() and got.startswith(fresh) and
+         got.count("Playbook (defaults): ") == 1, f"fresh adopt: exit {rc}: {got!r} {tail(err)}")
+    # set up with the block in AGENTS.md: updated there, no CLAUDE.md added, the user's near-retired line kept
+    g = tmp / "adopt-agents"
+    old = [ln.replace("{{PLAYBOOK}}", PB.as_posix()) for ln in (AGES / "v4" / "CLAUDE.md").read_text(
+        encoding="utf-8").split("\n")]
+    write(g / "AGENTS.md", "\n".join(old[:2] + [mine] + old[2:]))
+    rc, out, err = stamper(g, "--adopt")
+    ok, last = templates_ok(g)
+    need(rc == 0 and not (g / "CLAUDE.md").exists() and mine in (g / "AGENTS.md").read_text(encoding="utf-8") and ok,
+         f"agents adopt: exit {rc}: {tail(out)}; {last}")
 
 
 def check_stamper_links(tmp):
@@ -245,16 +274,20 @@ def check_stamper_links(tmp):
         need(not snapshot(d) or name == "pointer", f"{name}: files were written despite the refusal")
     need(sorted(p.name for p in out_dir.iterdir()) == ["notes.md"], "the stamp wrote outside the folder")
     need((out_dir / "notes.md").read_text(encoding="utf-8") == "# private\n", "the outside file changed")
-    d = tmp / "links-inside"
+    d = tmp / "links-inside"  # set up, CLAUDE.md -> AGENTS.md: bin/update-project updates AGENTS.md, the link stays
     write(d / "AGENTS.md", OLD_POINTER)
-    (d / "docs").mkdir()
     os.symlink("AGENTS.md", d / "CLAUDE.md")
+    rc, out, err = stamper(d, "--adopt")
+    need(rc == 0 and last_line(out).startswith("update-project: APPLIED"),
+         f"links inside the folder: exit {rc}: {tail(err or out)}")
+    need((d / "CLAUDE.md").is_symlink() and "core rules: @" in (d / "AGENTS.md").read_text(encoding="utf-8"),
+         "a CLAUDE.md link inside the folder was replaced instead of updating the file it names")
+    d = tmp / "links-folder"  # never set up, agent/ -> docs/: the stamp follows a folder link inside the folder
+    write(d / "CLAUDE.md", "# Fresh\n")
+    (d / "docs").mkdir()
     os.symlink("docs", d / "agent")
     rc, out, err = stamper(d, "--adopt")
-    need(rc == 0 and "merge CLAUDE.md" in out.splitlines(), f"links inside the folder: exit {rc}: {tail(err or out)}")
-    need((d / "CLAUDE.md").is_symlink() and "Playbook (defaults):" in (d / "AGENTS.md").read_text(encoding="utf-8"),
-         "a CLAUDE.md link inside the folder was replaced instead of merging the file it names")
-    need((d / "docs" / "STATUS.md").is_file(), "a folder link inside the folder was not followed")
+    need(rc == 0 and (d / "docs" / "STATUS.md").is_file(), f"a folder link inside was not followed: {tail(err or out)}")
 
 
 def review_repo(tmp, name):
@@ -886,6 +919,15 @@ def templates_ok(d):
     return rc == 0, last_line(out)
 
 
+def project_files_of(snap):
+    """A snapshot without update-project's own folder (backups and the lock, git-ignored)."""
+    return {k: v for k, v in snap.items() if not k.startswith("agent/.update-backup/")}
+
+
+def project_files(d):
+    return project_files_of(snapshot(d))
+
+
 def up_check(d):
     rc, out, _ = py("update-project", d, "--check")
     plan, _ = up_plan(d)
@@ -1041,7 +1083,7 @@ def check_update_project(tmp):
     snap = snapshot(d)
     rc, _, last = up_run(d, "--apply", "--plan-hash", plan["plan_hash"])
     need(rc == 3 and last.startswith("update-project: REFUSED — "), f"v4: changed plan: exit {rc}: {last}")
-    need(snapshot(d) == snap, "v4: a refused apply wrote files")
+    need(project_files(d) == project_files_of(snap), "v4: a refused apply wrote files")
     dplan, ditems = up_plan(d)
     need(ditems["agent/RULES.md"]["dirty"] and not ditems["agent/LEARNINGS.md"]["dirty"], "v4: dirty marks wrong")
     learn = d / "agent" / "LEARNINGS.md"
@@ -1071,8 +1113,17 @@ def check_update_project(tmp):
     need(plan["git"] is False and plan["verdict"] == "update-project: OK — up-to-date", f"no git: {plan['verdict']}")
     for args, why in ((["--bogus"], "unknown"), (["--take"], "needs a value"), (["--plan-hash", "x"], "need --apply"),
                       (["--take", "nope"], "not a choice"), (["--apply", "--json"], "plan only"),
+                      (["--json", "--take", "nope"], "not a choice"),
                       (["--safe"], "need --apply"), (["--apply", "--safe", "--take", "x"], "takes no --take")):
-        rc, _, last = up_run(e, *args)
+        rc, out, last = up_run(e, *args)
+        if "--json" in args:  # an error is a JSON object too
+            try:
+                obj = json.loads(out)
+            except ValueError:
+                raise Failed(f"{args}: --json printed no JSON on an error: {tail(out)}")
+            need(obj.get("state") == "error" and obj.get("format") == 2 and why in obj.get("error", ""),
+                 f"{args}: the JSON error: {obj}")
+            last = obj["verdict"]
         need(rc == 2 and last.startswith("update-project: ERROR — ") and why in last, f"{args}: exit {rc}: {last}")
     rc, _, last = up_run(tmp / "missing")
     need(rc == 2 and "not a folder" in last, f"a missing folder: exit {rc}: {last}")
@@ -1189,6 +1240,125 @@ def check_update_edges(tmp):
     rc, out, last = up_run(g, "--apply", "--safe")
     ok, tl = templates_ok(g)
     need(rc == 0 and not (g / "CLAUDE.md").exists() and ok, f"agents: exit {rc}: {last}; {tl}")
+
+
+def load_update_project():
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    loader = SourceFileLoader("update_project_t", str(BIN / "update-project"))
+    mod = module_from_spec(spec_from_loader("update_project_t", loader))
+    loader.exec_module(mod)
+    mod.load_shared()
+    return mod
+
+
+def check_update_guards(tmp):
+    """bin/update-project's preconditions and crash safety: a killed apply undone, a stale path fixed only where the
+    template puts it, an unfinished merge or another run refused and reported by --check, bytes changed after the plan
+    not written, an old copy behind a link for you, CLAUDE.md beside an AGENTS.md with the block."""
+    here = PB.as_posix()
+    # a run killed between two writes: undo judges by bytes and puts every file back
+    d = age_copy("v4", tmp / "killed")
+    snap = project_files(d)
+    rc, out, err = run([sys.executable, "-B", BIN / "update-project", d, "--apply", "--backup", tmp / "bk-killed"],
+                       env={"UPDATE_PROJECT_TEST_EXIT_AFTER": "1"})
+    need(rc == 9 and project_files(d) != snap, f"killed: the test switch did not stop after one write: {rc} {tail(out)}")
+    lock = d / "agent" / ".update-backup" / "update.lock"
+    need(lock.is_file(), "killed: the stopped run left no lock")
+    rc, out, last = up_run(d, "--undo", tmp / "bk-killed")
+    need(rc == 3 and "another update" in last, f"killed: undo while the stopped run's lock is fresh: {last}")
+    lock.write_text(re.sub(r"start=\d+", "start=%d" % (time.time() - 60), lock.read_text(encoding="utf-8")),
+                    encoding="utf-8")  # 60 s later: past its limit, its process gone, so it is stale
+    rc, out, last = up_run(d, "--undo", tmp / "bk-killed")
+    need(rc == 0 and project_files(d) == snap, f"killed: undo did not put the written file back: {last}")
+    # a stale path: replaced in the template's positions, never in the user's own text
+    e = age_copy("v4", tmp / "stale")
+    tpl = (PB / "templates" / "project" / "CLAUDE.md").read_text(encoding="utf-8").split("\n")[1]
+    old = "../gone/agentic-pipeline-playbook"
+    tail_text = " Our copy of %s/CORE.md is pinned." % old
+    lines = (e / "CLAUDE.md").read_text(encoding="utf-8").split("\n")
+    lines[2] = tpl.replace("{{PLAYBOOK}}", old) + tail_text
+    write(e / "CLAUDE.md", "\n".join(lines))
+    commit_all(e)
+    rc, out, last = up_run(e, "--apply", "--safe")
+    got = (e / "CLAUDE.md").read_text(encoding="utf-8").split("\n")[2]
+    need(rc == 0 and got == tpl.replace("{{PLAYBOOK}}", here) + tail_text, f"stale: the extended line became {got!r}")
+    lines[2] = "Playbook (defaults): %s — our rules: @%s/CORE.md (and %s/NOTES.md)" % (old, old, old)
+    write(e / "CLAUDE.md", "\n".join(lines))
+    commit_all(e)
+    plan, items = up_plan(e)
+    c = items["CLAUDE.md#playbook-defaults"]
+    need(c["action"] == "choice" and not c["safe"] and c["yours"] == "Playbook (defaults): %s — our rules: @%s/CORE.md "
+         "(and %s/NOTES.md)" % (here, here, old), f"stale: an edited pointer line: {c}")
+    # an unfinished merge (here in a worktree, whose .git is a file): --check says needs-you, apply is refused
+    w = tmp / "wt"
+    git(e, "worktree", "add", "-q", w)
+    gd = run(["git", "-C", w, "rev-parse", "--absolute-git-dir"])[1].strip()
+    write(Path(gd) / "MERGE_HEAD", "0" * 40 + "\n")
+    plan, items = up_plan(w)
+    need(plan["state"] == "needs-you" and plan["summary"]["safe"] == 0 and "unfinished merge" in
+         items.get("precondition#git-operation", {}).get("reason", ""), f"merge: {plan['verdict']}")
+    snap = project_files(w)
+    rc, out, last = up_run(w, "--apply", "--safe")
+    need(rc == 3 and "unfinished merge" in last and project_files(w) == snap, f"merge: apply exit {rc}: {last}")
+    # another run holds the lock: --check says so, apply is refused; a stale lock does not stop it
+    f = age_copy("v4", tmp / "lockd")
+    lock = f / "agent" / ".update-backup" / "update.lock"
+    write(lock, "pid=%d start=%d limit=30 owner=test\n" % (os.getpid(), int(time.time())))
+    plan, items = up_plan(f)
+    need(plan["state"] == "needs-you" and "precondition#lock" in items, f"lock: {plan['verdict']}")
+    rc, out, last = up_run(f, "--apply", "--safe")
+    need(rc == 3 and "another update" in last, f"lock: apply exit {rc}: {last}")
+    write(lock, "pid=999999999 start=%d limit=30 owner=test\n" % (int(time.time()) - 3600))
+    rc, out, last = up_run(f, "--apply", "--safe")
+    need(rc == 0 and "changed (safe)" in last and not lock.exists(), f"stale lock: apply exit {rc}: {last}")
+    # a backup folder that is a link leading out: --check is needs-you, so can-update stays a promise
+    h = age_copy("v4", tmp / "bklink")
+    try:
+        (tmp / "elsewhere").mkdir()
+        os.symlink(tmp / "elsewhere", h / "agent" / ".update-backup")
+        links = True
+    except OSError:
+        links = False  # no symlinks without the privilege on this system: the cases below are untested here
+    if links:
+        plan, items = up_plan(h)
+        need(plan["state"] == "needs-you" and "precondition#backup" in items, f"backup link: {plan['verdict']}")
+        rc, out, last = up_run(h, "--apply", "--safe")
+        need(rc == 3 and not any((tmp / "elsewhere").iterdir()), f"backup link: apply exit {rc}: {last}")
+        # an old untouched copy behind a link inside the folder: for you
+        k = age_copy("v1", tmp / "oldlink")
+        (k / "agent" / "LEARNINGS.md").rename(k / "agent" / "learnings-old.md")
+        os.symlink("learnings-old.md", k / "agent" / "LEARNINGS.md")
+        commit_all(k)
+        plan, items = up_plan(k)
+        it = items["agent/LEARNINGS.md"]
+        need(it["action"] == "keep" and it["for_you"] and "update its target yourself" in it["reason"],
+             f"old link: {it}")
+    # bytes changed after the plan are not written
+    m = age_copy("v4", tmp / "race")
+    up = load_update_project()
+    plan = up.Plan(str(m))
+    pipe = m / "agent" / "PIPELINE.md"
+    write(pipe, pipe.read_text(encoding="utf-8") + "- `x/` -> reviewer\n")
+    mine = pipe.read_bytes()
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        line, code = up.apply(plan, str(tmp / "bk-race"), True)
+    need(code == 1 and pipe.read_bytes() == mine and "agent/PIPELINE.md: its bytes changed since the plan" in
+         buf.getvalue(), f"race: {line}: {tail(buf.getvalue())}")
+    # CLAUDE.md beside an AGENTS.md with the block: the agent program reads CLAUDE.md only, so the import is offered
+    n = age_copy("v4", tmp / "both")
+    (n / "CLAUDE.md").rename(n / "AGENTS.md")
+    write(n / "CLAUDE.md", "# Notes\nKeep answers short.\n")
+    commit_all(n)
+    rc, out, _ = py("adoption-check", n, "--templates")
+    need(rc == 1 and "A12" in last_line(out) and "@AGENTS.md" in last_line(out), f"both: {last_line(out)}")
+    plan, items = up_plan(n)
+    c = items.get("CLAUDE.md#import-agents", {})
+    need(c.get("action") == "choice" and c.get("level") == 3 and plan["state"] == "needs-you", f"both: {c}")
+    rc, out, last = up_run(n, "--apply", "--take", "CLAUDE.md#import-agents")
+    ok, tl = templates_ok(n)
+    need(rc == 0 and (n / "CLAUDE.md").read_text(encoding="utf-8") == "# Notes\nKeep answers short.\n" + "@AGENTS.md\n"
+         and ok, f"both: after --take {last}; {tl}")
 
 
 CRASH_SITES = {
@@ -1376,6 +1546,7 @@ CHECKS = [
     ("stamp-history", check_stamp_history),
     ("update-project", check_update_project),
     ("update-edges", check_update_edges),
+    ("update-guards", check_update_guards),
     ("report-defect", check_report_defect),
 ]
 

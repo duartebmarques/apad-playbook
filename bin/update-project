@@ -1,23 +1,39 @@
 #!/usr/bin/env python3
 """Bring a project set up with an older playbook up to the current stamp, without losing the user's edits.
 
-usage: python3 update-project <folder> [--check] [--json] [--take ID]...
-       python3 update-project <folder> --apply [--safe] [--plan-hash H] [--take ID]... [--backup DIR]
+usage: python3 update-project <folder> [--check] [--json] [--take ID]... [--take-all]
+       python3 update-project <folder> --apply [--safe] [--plan-hash H] [--take ID]... [--take-all] [--backup DIR]
        python3 update-project <folder> --undo <backup dir>
+Host contract (a program that keeps projects current; it never needs a terminal for the user):
+  1. `update-project <folder> --check --json`: cheap (reads templates/history.txt and the project, one `git status`,
+     no history walk, writes nothing); exit 0 = state up-to-date, 1 = can-update or needs-you, 2 = error (the JSON
+     then is {"tool", "format", "state": "error", "error", "verdict"}). Show `state` and `consequence` as they are.
+  2. can-update guarantees that `--apply --safe` succeeds now: every precondition apply has (no unfinished merge or
+     rebase, no other update running, a backup folder it can write) is checked by --check too.
+  3. `update-project <folder> --apply --safe`: unattended, never asks, idempotent; exit 0 unless a file failed (1);
+     2 error; 3 refused (a precondition no longer holds: run --check again). It never commits: the host commits.
+  4. needs-you: show the for_you items (each with its reason, and `loses` for a choice); only the user settles them,
+     by --take ID, by editing, or by keeping theirs. Keep the backup path the verdict names: `--undo <dir>` reverts.
 Plan (the default; writes nothing): one item per file of templates/project, per `Playbook ` line of the block that
 bin/new-project writes, per retired stamp line, per second copy of a block line and for the routing hook. Actions:
   add      missing: the template (or the block line) is written; nothing of the user's changes
   replace  the project's copy equals, as normalised below, a copy some playbook version wrote: the new one replaces
-           it; or only its playbook path is stale (no CORE.md and patterns/ there): the path is corrected
+           it; or only its playbook path is stale (no CORE.md and patterns/ there): the path is corrected where the
+           template puts it (the value after `Playbook (defaults): ` and the `@…/CORE.md` import), never in your text
   remove   a retired stamp line exactly as a playbook version wrote it (also with a leading `- `), or a second copy
            of a block line with the same text as the first; the item's `removed` holds the line's full text
   keep     the user's: never written; an edited file lists the template lines it lacks as suggestions; a link, a
            file that is not text, a settings file that is not JSON and a second block line with other text are kept
-  choice   an edited block line: --take ID writes the new text (yours is kept in the backup); else yours stays
+  choice   an edited block line: --take ID writes the new text (yours is kept in the backup); else yours stays;
+           also the line `@AGENTS.md` for a CLAUDE.md that the agent program reads instead of the AGENTS.md with the block
   same     nothing to do; also a block line that holds the whole current line followed by your own text
+--take-all takes every choice (bin/new-project --adopt on a project already set up runs --apply --take-all).
 Anything the tool does not recognise exactly is the user's and stays as it is: lines inside fenced code blocks, quotes,
 a line that only begins like a retired one, a second block line with other text. A link (a symlink or junction,
-anywhere on the way from the folder to the file) is never written through or over, wherever it leads.
+anywhere on the way from the folder to the file) is never written through or over; a link to a file inside the
+folder whose target is an untouched copy of an older template version is for you (update the target yourself). The
+one exception is the instruction file: linked to a file inside the folder (CLAUDE.md -> AGENTS.md), that file is
+updated and the link stays.
 The instruction file is the one bin/adoption-check reads: the first of CLAUDE.md and AGENTS.md that holds a
 `Playbook (defaults):` line outside code blocks; else the first that exists; else CLAUDE.md, which is then added.
 No second instruction file is added beside the one in use.
@@ -27,37 +43,41 @@ each date YYYY-MM-DD as {{TODAY}}, and for a single line its trailing white spac
 version only in its date, line ends or trailing blank lines counts as untouched and is replaced.
 Each item has a plain reason, a level (3 = sessions here do not load the core rules, 2 = a hook or a file sessions
 use is off or missing, 1 = wording only), `safe` and `for_you`. Safe: it cannot lose or change the user's text and
-needs no judgement (add, replace and remove above, the path correction, the hook when the settings file is a JSON
-object: bin/route-gate keeps the entries there). Not safe: a choice, a keep, an item on a file with uncommitted git
-changes (untracked included). for_you: what only the user can settle: a choice not taken, a change to a file with
-uncommitted changes, a second block line with other text, a settings file that is not JSON, a linked instruction file.
+needs no judgement (add, replace and remove above, the hook when the settings file is a JSON object: bin/route-gate
+keeps the entries there). Not safe: a choice, a keep, an item on a file with uncommitted git changes (untracked
+included). for_you: what only the user can settle: a choice not taken, a change to a file with uncommitted changes, a
+second block line with other text, a settings file that is not JSON, a link, and a precondition (kind
+"precondition": an unfinished merge, rebase, cherry-pick or revert; another update running; a backup folder that is
+a link): while one holds, nothing is safe to do now and apply is refused.
 State, in the verdict and the JSON: up-to-date (nothing to do), can-update (only changes the tool may make: run
---apply --safe), needs-you (something for you; the safe changes are counted too). --check prints only the verdict:
-it reads templates/history.txt and the project, runs `git status` once, walks no history and writes nothing.
---apply writes the plan: refused (exit 3) when --plan-hash H is given and the plan's hash is not H; a file with
-uncommitted changes is skipped and named. --safe applies only the safe items (no --take) and is what a host runs
-unattended: it never asks, and running it again changes nothing. An apply without --take keeps each edited block
-line as written: that is your choice for that run. Each file it changes is first copied to the backup folder
-(default agent/.update-backup/<UTC time>/, kept out of git by agent/.update-backup/.gitignore; --backup DIR must be
-new or empty and gets its own .gitignore) with update.json, written before the first change, so one --undo puts
-every file back. Each file is reported as it is written; a failure is named and the rest go on. It makes no commit.
---undo DIR checks every entry of that backup first, then restores each file still exactly as the update wrote it
-(deletes one it added); a file changed since is left and named.
+--apply --safe), needs-you (something for you; the safe changes are counted too).
+--apply writes the plan: refused (exit 3) when --plan-hash H is given and the plan's hash is not H, or a
+precondition holds; a file with uncommitted changes is skipped and named. --safe applies only the safe items (no
+--take) and is what a host runs unattended. An apply without --take keeps each edited block line as written: that is
+your choice for that run. Apply and undo hold the lock agent/.update-backup/update.lock (bin/lock's format; stale
+after 30 s when its process no longer runs). Each file it changes is first copied to the backup folder (default
+agent/.update-backup/<UTC time>/, kept out of git by agent/.update-backup/.gitignore; --backup DIR must be new or
+empty and gets its own .gitignore) with update.json, saved before the first change and after each one. A file whose
+bytes changed since the plan is not written and is named. Each file is reported as it is written; a failure is
+named and the rest go on. It makes no commit.
+--undo DIR checks every entry of that backup first, then judges each file by its bytes: as the update wrote it ->
+restored (or deleted when the update added it); as before the update -> nothing to do; else left and named.
 JSON (format 2): {"tool": "update-project", "format": 2, "folder", "playbook", "instruction_file", "git": bool,
   "plan_hash", "state": "up-to-date"|"can-update"|"needs-you", "consequence": str|null (the most important effect of
   not updating, plain words; null when only wording differs), "age": {"version": int|null (null: older than every
   recorded one, or unknown), "versions": int, "change": str|null, "current": bool,
   "basis": "fingerprints"|"retired lines"|"first lines"|"none", "matched": int, "text"},
   "summary": {"change", "safe", "keep", "choice", "for_you", "same"}, "worst": 0-3 (highest level not done),
-  "items": [{"id", "path", "kind": "file"|"block-line"|"retired-line"|"hook", "action", "level", "impact",
-             "reason", "safe": bool, "for_you": bool, "dirty": bool, "have": sha256 of the file now|null,
-             "want": sha256 of what apply writes|null, "line": int|null (1-based, in the file now),
-             "new": str|null, "yours": str|null, "loses": str|null (choice items: what keeping yours costs),
+  "items": [{"id", "path", "kind": "file"|"block-line"|"retired-line"|"hook"|"import"|"precondition", "action",
+             "level", "impact", "reason", "safe": bool, "for_you": bool, "dirty": bool,
+             "have": sha256 of the file now|null, "want": sha256 of what apply writes|null,
+             "line": int|null (1-based, in the file now), "new": str|null, "yours": str|null,
+             "loses": str|null (choice items: what keeping yours costs),
              "removed": str|null (remove items: the line's full text), "suggested": [str], "take": bool}],
   "verdict"}
 plan_hash: 16 characters (sha256, base32) over the items without "take" and "for_you" (compact JSON, keys sorted),
 so a plan made without --take and applied with it matches.
-Last line, always exactly one:
+Last line, always exactly one (with --json, the JSON object instead, also on an error):
   update-project: OK — up-to-date                                              exit 0
   update-project: OK — <k> line(s) kept as you wrote it[; the project does not load <what>]   exit 0 (--apply)
   update-project: PLAN — can-update: <n> to change, all safe; run --apply --safe   exit 1 (plan, --check)
@@ -67,9 +87,12 @@ Last line, always exactly one:
   update-project: APPLIED — <n> changed, <m> kept[, <c> kept as you wrote it (…)][, <k> left for you: <ids>]
                   [, <e> failed]; backup: <dir|none>                           exit 0, or 1 when left or failed
   update-project: UNDONE — <n> restored, <m> left (changed since the update)    exit 0, or 1 when m > 0
-  update-project: REFUSED — <why>                                               exit 3 (plan changed since --plan-hash)
+  update-project: REFUSED — <why>                                               exit 3 (plan changed, precondition)
   update-project: ERROR — <why>                                                 exit 2 (bad arguments, not set up)
   update-project: ERROR — internal: <exception class>                           exit 2 (a defect of this tool)
+`failed` counts files not written: an error, or bytes changed since the plan. The routing hook is written last (its
+bytes are known only after bin/route-gate wrote them), so a run stopped between two writes leaves only files whose
+bytes undo can judge; a hook file written just before a stop is left and named by --undo.
 Standard library only; Linux and Windows (line ends and the final newline of each file are kept).
 """
 import datetime
@@ -91,6 +114,10 @@ IMPACT = {3: "sessions here do not load the core rules", 2: "a hook or a file se
 CONSEQUENCE = {3: "Sessions in this project do not load the playbook's core rules until it is updated.",
                2: "A hook or a file that sessions in this project use is off or missing until it is updated."}
 CHANGE = ("add", "replace", "remove")
+LOCK = BACKUPS + "/update.lock"
+LOCK_LIMIT = 30  # seconds; a lock older than this whose process no longer runs is stale (bin/lock's rule)
+GIT_OPS = ("MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD")
+TEST_EXIT = "UPDATE_PROJECT_TEST_EXIT_AFTER"  # self-test only: exit hard after this many files are written
 MAX_TEXT = 2_000_000
 MAX_IDS = 5
 
@@ -105,7 +132,8 @@ class Refused(Exception):
 
 # ---------------------------------------------------------------- shared code: one definition, in its owner
 FINGERPRINTS = ("norm_text", "norm_line", "fp", "label_of", "read_templates", "load_history")  # bin/stamp-history
-ADOPTION = ("instruction_file", "outside_fences", "hook_state")  # bin/adoption-check
+ADOPTION = ("instruction_file", "outside_fences", "hook_state", "claude_skips_agents")  # bin/adoption-check
+LOCKS = None  # bin/lock, for the per-project lock
 
 
 def load_shared():
@@ -113,7 +141,8 @@ def load_shared():
     from importlib.machinery import SourceFileLoader
     from importlib.util import module_from_spec, spec_from_loader
     sys.dont_write_bytecode = True
-    for tool, names in (("stamp-history", FINGERPRINTS), ("adoption-check", ADOPTION)):
+    global LOCKS
+    for tool, names in (("stamp-history", FINGERPRINTS), ("adoption-check", ADOPTION), ("lock", ())):
         path = os.path.join(PB, "bin", tool)
         if not os.path.isfile(path):
             raise Error("bin/%s is missing next to this tool" % tool)
@@ -123,6 +152,8 @@ def load_shared():
         if hasattr(mod, "Error"):
             mod.Error = Error
         globals().update({n: getattr(mod, n) for n in names})
+        if tool == "lock":
+            LOCKS = mod
 
 
 def slug(label):
@@ -200,6 +231,27 @@ def git_dirty(root, rels):
     return out
 
 
+def git_operation(root):
+    """The unfinished merge, rebase, cherry-pick or revert of the repository holding root, in words, or None."""
+    exe = shutil.which("git")
+    if not exe:
+        return None
+    try:
+        r = subprocess.run([exe, "-C", root, "rev-parse", "--absolute-git-dir"], capture_output=True, timeout=60,
+                           stdin=subprocess.DEVNULL, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    gd = r.stdout.decode("utf-8", "replace").strip()  # a worktree's or submodule's own git dir, .git a file or not
+    for name in GIT_OPS:
+        if os.path.exists(os.path.join(gd, name)):
+            return "an unfinished %s (%s in the git dir)" % (
+                "merge" if name == "MERGE_HEAD" else "rebase" if name.startswith("rebase") else
+                "cherry-pick" if name.startswith("CHERRY") else "revert", name)
+    return None
+
+
 def pointer_path(line):
     return line[len(DEFAULTS):].split(" — ")[0].strip().strip("`").strip()
 
@@ -227,27 +279,31 @@ def ids_text(ids):
 
 # ---------------------------------------------------------------- the plan
 class Plan:
-    def __init__(self, root, takes=()):
-        self.root, self.today = root, datetime.date.today().isoformat()
+    def __init__(self, root, takes=(), safe_only=False, take_all=False, backup=None):
+        self.root, self.today, self.safe_only = root, datetime.date.today().isoformat(), safe_only
         self.tpl = read_templates()
         self.versions, retired = load_history()
         self.retired = {norm_line(r) for r in retired}
         self.items, self.writes = [], {}  # writes: rel -> bytes (or None: bin/route-gate writes it)
         self.evidence = []  # sets of version numbers, one per recognised fingerprint
         self.first_evidence, self.retired_seen = [], False
-        self.instr = instruction_file(root)
+        self.instr = self.instr_name = instruction_file(root)
         self.instr_lines = None
         self.read_instruction_file()
         self.choose_path()
         self.plan_block()
         self.plan_files()
         self.plan_hook()
+        self.plan_import()
         if not (self.pointer is not None or self.retired_seen or self.evidence or self.first_evidence):
             raise Error("%s was not set up with the playbook (no playbook block, retired stamp line or known "
                         "state file): adopt it instead (patterns/adopting-a-project.md)" % root)
         self.mark_dirty()
+        self.plan_preconditions(backup)
         self.age = self.find_age()
         choices = {i["id"] for i in self.items if i["action"] == "choice"}
+        if take_all:
+            takes = set(takes) | choices
         for t in takes:
             if t not in choices:
                 raise Error("--take %s: not a choice of this plan (choices: %s)" % (t, ", ".join(sorted(choices))
@@ -261,6 +317,11 @@ class Plan:
                 i["for_you"] = i["dirty"] or not i["take"]
         if takes:
             self.build_instruction_file()
+        self.build_import()
+        self.have = {}  # rel -> sha256 of the bytes the plan read (None: missing), checked again before each write
+        for rel in self.writes:
+            data = read_bytes(self.path(rel))
+            self.have[rel] = sha(data) if data is not None else None
 
     # ---- helpers
     def path(self, rel):
@@ -286,6 +347,11 @@ class Plan:
         self.pointer, self.instr_link = None, linked(self.root, self.instr)
         if self.instr_link and "outside" in self.instr_link:
             return  # never read through a link that leads out of the folder
+        if self.instr_link:  # CLAUDE.md -> AGENTS.md: the file it names is the one updated; the link stays
+            target = os.path.relpath(os.path.realpath(self.path(self.instr)), os.path.realpath(self.root))
+            target = target.replace(os.sep, "/")
+            if os.path.isfile(self.path(target)) and not linked(self.root, target):
+                self.instr, self.instr_link = target, None
         p = self.path(self.instr)
         data = read_bytes(p)
         if data is None:
@@ -318,11 +384,21 @@ class Plan:
             self.pbval = here
         self.paths = [p for p in (self.pointer, self.pbval, here, PB) if p]
 
-    def fix_path(self, line):
-        """The line with a stale playbook path replaced by this playbook's, where it names the playbook."""
+    def fix_pointer(self, raw):
+        """An edited `Playbook (defaults):` line with the stale path replaced only where the template puts it: the
+        value after the label (up to ` — `) and the first `@<path>/CORE.md`; the rest stays byte for byte."""
         if not self.stale or not self.pointer:
-            return line
-        return re.sub(r"(?<![^\s(@`'\"])" + re.escape(self.pointer) + r"(?=[/\\]| —)", lambda m: self.pbval, line)
+            return raw
+        pre = "- " if raw.startswith("- ") else ""
+        s = raw[len(pre):]
+        head = DEFAULTS + " "
+        if not s.startswith(head):
+            return raw
+        val, sep, rest = s[len(head):].partition(" — ")
+        if val.strip().strip("`").strip() == self.pointer:
+            val = val.replace(self.pointer, self.pbval, 1)
+        rest = rest.replace("@%s/CORE.md" % self.pointer, "@%s/CORE.md" % self.pbval, 1)
+        return pre + head + val + sep + rest
 
     # ---- the playbook block in the instruction file
     def plan_block(self):
@@ -410,16 +486,19 @@ class Plan:
                 else:
                     level, why = 1, "an older wording of this block line, untouched: the new one replaces it"
                 self.item(I, "block-line", "replace", level, why, id=iid, line=i + 1, new=new)
-            elif extended and not raw.startswith("- "):
-                self.final[lab] = self.fix_path(raw)
-                if stale:
-                    self.item(I, "block-line", "replace", 3, why_stale + "; the rest of your line stays", id=iid,
+            elif extended and not raw.startswith("- ") and (not stale or raw.startswith(
+                    tline.replace("{{PLAYBOOK}}", self.pointer or ""))):
+                self.final[lab] = raw
+                if stale:  # the template part is located exactly: it is replaced, your text after it stays as it is
+                    old = tline.replace("{{PLAYBOOK}}", self.pointer)
+                    self.final[lab] = new + raw[len(old):]
+                    self.item(I, "block-line", "replace", 3, why_stale + "; your text after the line stays", id=iid,
                               line=i + 1, new=self.final[lab])
                 else:
                     self.item(I, "block-line", "same", 0, "extended by you: the whole current line is there, with "
                               "your text after it", id=iid, line=i + 1)
             else:
-                yours = self.fix_path(raw)
+                yours = self.fix_pointer(raw) if lab == DEFAULTS else raw
                 no_import = lab == DEFAULTS and "@{{PLAYBOOK}}/CORE.md" not in norm_line(undash(yours), self.paths)
                 if extended:  # the whole current line and more, behind a list dash
                     new = undash(yours)
@@ -433,7 +512,8 @@ class Plan:
                 loses = ("the playbook's core rules: your line does not @-import CORE.md, so sessions here do not "
                          "load them" if no_import else "the checks' view of this line: it starts with a list dash"
                          if extended else "the current wording of this line: " + new)
-                self.final[lab] = yours  # the kept text; build_instruction_file() puts the new one in if taken
+                # the kept text (--safe: as it is); build_instruction_file() puts the new one in if taken
+                self.final[lab] = raw if self.safe_only else yours
                 self.item(I, "block-line", "choice", 3 if (no_import or stale) else 1, why, id=iid, line=i + 1,
                           new=new, yours=yours, loses=loses, safe=False, for_you=True)
 
@@ -472,8 +552,22 @@ class Plan:
             p = self.path(rel)
             link = linked(self.root, rel)
             if link:
-                self.item(rel, "file", "keep", 1, "%s is %s: never written through or over; left as it is"
-                          % (rel, link), safe=False)
+                old = None
+                if "outside" not in link:  # its target, read only inside the folder
+                    data = read_bytes(p)
+                    try:
+                        h = fp(norm_text(data.decode("utf-8"), self.paths)) if data is not None else None
+                    except UnicodeDecodeError:
+                        h = None
+                    if h and h != fp(norm_text(tpl)) and self.versions_with("files", rel, h):
+                        old = h
+                if old:
+                    self.item(rel, "file", "keep", 1, "%s is %s whose target is an untouched copy an older playbook "
+                              "wrote: never written through a link, so update its target yourself" % (rel, link),
+                              safe=False, for_you=True)
+                else:
+                    self.item(rel, "file", "keep", 1, "%s is %s: never written through or over; left as it is"
+                              % (rel, link), safe=False)
                 continue
             data = read_bytes(p)
             new = self.render(tpl)
@@ -571,6 +665,64 @@ class Plan:
         self.item(HOOK, "hook", "add", 2, "the routing hook is off: sessions here are not sent to the rule file a "
                   "step needs (bin/route-gate)", id=iid, have=sha(data) if data is not None else None)
 
+    # ---- CLAUDE.md beside an AGENTS.md that holds the block
+    def plan_import(self):
+        self.import_item = None
+        skip = claude_skips_agents(self.root) if self.instr == "AGENTS.md" and not self.instr_link else None
+        if not skip:
+            return
+        new = "@../AGENTS.md" if skip.startswith(".claude/") else "@AGENTS.md"
+        why = ("the agent program reads %s and not AGENTS.md, which holds the playbook block, so its sessions here load no "
+               "playbook rules: --take %s#import-agents adds the line `%s` to it, which loads all of AGENTS.md there"
+               % (skip, skip, new))
+        link = linked(self.root, skip)
+        if link:
+            self.item(skip, "import", "keep", 3, why.split(": --take")[0] + "; %s is %s: add `%s` to its target "
+                      "yourself" % (skip, link, new), id=skip + "#import-agents", safe=False, for_you=True)
+            return
+        self.import_item = self.item(skip, "import", "choice", 3, why, id=skip + "#import-agents", new=new,
+                                     loses="the playbook's core rules in sessions that read %s only"
+                                     % skip, safe=False, for_you=True)
+
+    def build_import(self):
+        it = self.import_item
+        if not it:
+            return
+        data = read_bytes(self.path(it["path"]))
+        it["have"] = sha(data) if data is not None else None
+        self.writes.pop(it["path"], None)
+        if not it["take"] or data is None:
+            return
+        text = data.decode("utf-8", "replace")
+        eol = "\r\n" if "\r\n" in text else "\n"
+        want = (text + ("" if not text or text.endswith("\n") else eol) + it["new"] + eol).encode("utf-8")
+        self.writes[it["path"]] = want
+        it["want"] = sha(want)
+
+    # ---- what must hold before apply writes anything
+    def plan_preconditions(self, backup):
+        def block(key, why):
+            self.item(key, "precondition", "keep", 1, why + ": nothing is safe to do until it is gone",
+                      id="precondition#" + key, safe=False, for_you=True)
+        op = git_operation(self.root)
+        if op:
+            block("git-operation", "%s: an update now would ride into that commit; finish or abort it first" % op)
+        st, desc = LOCKS.state(self.path(LOCK))
+        if st == "held" and (LOCKS.read_lock(self.path(LOCK)) or {}).get("pid") != str(os.getpid()):
+            block("lock", "another update or undo is running here (%s)" % os.path.basename(desc.split(" held by ")
+                                                                                       [-1]))
+        if backup:
+            d = os.path.abspath(backup)
+            if os.path.isdir(d) and os.listdir(d):
+                block("backup", "the backup folder %s is not empty" % backup)
+            elif os.path.lexists(d) and not os.path.isdir(d):
+                block("backup", "the backup folder %s is not a folder" % backup)
+        else:
+            link = linked(self.root, BACKUPS)
+            if link:
+                block("backup", "%s is %s: no backup is written through it (give --backup DIR)" % (BACKUPS, link))
+        self.blocked = [i["id"] for i in self.items if i["kind"] == "precondition"]
+
     # ---- git, age, state
     def mark_dirty(self):
         rels = sorted({i["path"] for i in self.items})
@@ -616,12 +768,16 @@ class Plan:
         """True when applying writes something for this item."""
         if it["action"] in CHANGE:
             return True
-        return it["action"] == "choice" and (it["take"] or it["yours"] != self.instr_lines[it["line"] - 1])
+        if it["action"] != "choice":
+            return False
+        if it["take"] or it["kind"] == "import":
+            return it["take"]
+        return not self.safe_only and it["yours"] != self.instr_lines[it["line"] - 1]
 
     def summary(self):
         change = [i for i in self.items if self.changes(i)]
         return {"change": len(change),
-                "safe": sum(1 for i in change if i["safe"] or (i["action"] == "choice" and not i["take"])),
+                "safe": 0 if self.blocked else sum(1 for i in change if i["safe"]),
                 "keep": sum(1 for i in self.items if i["action"] == "keep"),
                 "choice": sum(1 for i in self.items if i["action"] == "choice" and not i["take"]),
                 "for_you": sum(1 for i in self.items if i["for_you"]),
@@ -739,11 +895,13 @@ def kept_text(plan, kept):
 
 
 def apply(plan, backup, safe_only):
+    if plan.blocked:
+        raise Refused("; ".join(i["reason"] for i in plan.items if i["id"] in plan.blocked))
     kept = [i["id"] for i in plan.items if i["action"] == "choice" and not i["take"] and not i["dirty"]]
     left = [i for i in plan.for_you() if safe_only or i not in kept]
     m = plan.summary()["keep"]
     todo = []
-    for rel in sorted(plan.writes):
+    for rel in sorted(plan.writes, key=lambda r: (r == HOOK, r)):  # the hook last: its bytes are known only after
         if plan.dirty and rel in plan.dirty:
             print("skip    %s: uncommitted changes; commit them, then run again" % rel)
         else:
@@ -762,12 +920,17 @@ def apply(plan, backup, safe_only):
             files.append({"path": rel, "existed": data is not None, "before": sha(data) if data is not None else None,
                           "after": sha(want) if want is not None else None, "written": False})
         save_manifest(bdir, plan.root, files)  # before any write: an interrupted run can still be undone
-        for f in files:
+        stop_after = int(os.environ.get(TEST_EXIT) or 0)
+        for f in list(files):
             rel = f["path"]
             p = plan.path(rel)
             try:
                 if linked(plan.root, rel):
                     raise OSError("it became a link since the plan; left as it is")
+                now = read_bytes(p)
+                if (sha(now) if now is not None else None) != plan.have.get(rel):
+                    files.remove(f)  # not written: undo has nothing to do for it
+                    raise OSError("its bytes changed since the plan; left as it is (run again)")
                 if rel == HOOK:
                     r = subprocess.run([sys.executable, "-B", os.path.join(PB, "bin", "route-gate"), "--install",
                                         plan.root], capture_output=True, encoding="utf-8", errors="replace",
@@ -780,6 +943,9 @@ def apply(plan, backup, safe_only):
                 f["written"] = True
                 done += 1
                 print("%-7s %s" % ("add" if not f["existed"] else "update", rel))
+                if stop_after and done >= stop_after:
+                    sys.stdout.flush()
+                    os._exit(9)  # the self-test's stop between two writes: the manifest is not saved again
             except Exception as e:  # one file's failure is named; the others go on
                 failed.append(rel)
                 print("error   %s: %s" % (rel, getattr(e, "strerror", None) or e))
@@ -821,12 +987,12 @@ def read_manifest(root, bdir):
             parts = rel.split("/")
             if (rel.startswith("/") or "\\" in rel or ":" in rel or any(p in ("", ".", "..") for p in parts)):
                 bad = "the path %s is not a plain path inside the folder" % rel[:80]
-            elif not all(isinstance(f.get(k), bool) for k in ("existed", "written")):
-                bad = "existed or written is not true or false"
+            elif not isinstance(f.get("existed"), bool):
+                bad = "existed is not true or false"
             elif not all(f.get(k) is None or (isinstance(f.get(k), str) and re.fullmatch(r"[0-9a-f]{64}", f[k]))
                          for k in ("before", "after")):
                 bad = "before or after is not a sha256"
-            elif f["existed"] and f["written"] and not f.get("before"):
+            elif f["existed"] and not f.get("before"):
                 bad = "a file that existed has no before"
             elif linked(root, rel):
                 bad = "%s is %s now" % (rel, linked(root, rel))
@@ -838,10 +1004,8 @@ def read_manifest(root, bdir):
 def undo(root, bdir):
     files = read_manifest(root, bdir)
     restored, left = 0, []
-    for f in files:
+    for f in files:  # judged by the bytes, never by the written flag: a run stopped between writes is undone too
         rel = f["path"]
-        if not f["written"]:
-            continue
         p = os.path.join(root, *rel.split("/"))
         data = read_bytes(p)
         now = sha(data) if data is not None else None
@@ -874,9 +1038,15 @@ USAGE = ("usage: update-project <folder> [--check] [--json] [--take ID]... | <fo
          "[--take ID]... [--backup DIR] | <folder> --undo <backup dir>")
 
 
+JSON_OUT = False  # --json: every verdict, an error too, is a JSON object
+
+
 def main(argv):
+    global JSON_OUT
+    JSON_OUT = "--json" in argv
     folder, js, check, do_apply, safe, takes, backup, want_hash, undo_dir = (None, False, False, False, False, [],
                                                                             None, None, None)
+    take_all = False
     it = iter(argv)
     for a in it:
         if a in ("-h", "--help"):
@@ -894,6 +1064,8 @@ def main(argv):
                 want_hash = v
             else:
                 undo_dir = v
+        elif a == "--take-all":
+            take_all = True
         elif a in ("--json", "--check", "--apply", "--safe"):
             js, check, do_apply, safe = (js or a == "--json", check or a == "--check", do_apply or a == "--apply",
                                          safe or a == "--safe")
@@ -905,29 +1077,48 @@ def main(argv):
         return verdict("ERROR — " + USAGE, 2)
     if not os.path.isdir(folder):
         return verdict("ERROR — not a folder: %s" % folder, 2)
-    if undo_dir is not None and (do_apply or takes or backup or want_hash or js or check or safe):
+    if undo_dir is not None and (do_apply or takes or take_all or backup or want_hash or js or check or safe):
         return verdict("ERROR — --undo takes no other option", 2)
     if not do_apply and (backup or want_hash or safe):
         return verdict("ERROR — --backup, --plan-hash and --safe need --apply", 2)
     if do_apply and (js or check):
         return verdict("ERROR — --json and --check are for the plan only (without --apply)", 2)
-    if safe and takes:
+    if safe and (takes or take_all):
         return verdict("ERROR — --safe takes no --take: a choice is yours, not a safe change", 2)
     root = os.path.abspath(folder)
     load_shared()
     if undo_dir is not None:
-        return finish(undo(root, undo_dir))
-    plan = Plan(root, set(takes))
+        return finish(locked(root, lambda: undo(root, undo_dir)))
     if do_apply:
-        if want_hash is not None and want_hash != plan.hash:
-            raise Refused("the plan changed since %s (it is now %s): look at it again" % (want_hash, plan.hash))
-        return finish(apply(plan, backup, safe))
+        def run():
+            plan = Plan(root, set(takes), safe_only=safe, take_all=take_all, backup=backup)
+            if want_hash is not None and want_hash != plan.hash:
+                raise Refused("the plan changed since %s (it is now %s): look at it again" % (want_hash, plan.hash))
+            return apply(plan, backup, safe)
+        return finish(locked(root, run))
+    plan = Plan(root, set(takes), take_all=take_all, backup=backup)
     if js:
         print(json.dumps(plan.as_json(), indent=1, ensure_ascii=False))
         return plan.verdict()[1]
     if not check:
         plan.print_text()
     return finish(plan.verdict())
+
+
+def locked(root, work):
+    """Run work() holding the project's lock (bin/lock's file format and staleness rule); refuse while another holds it."""
+    path = os.path.join(root, *LOCK.split("/"))
+    if linked(root, BACKUPS):
+        raise Refused("%s is %s: no lock or backup is written through it" % (BACKUPS, linked(root, BACKUPS)))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    ignore_all(os.path.dirname(path))
+    ok, desc = LOCKS.try_take(path, os.getpid(), LOCK_LIMIT, "update-project")
+    if not ok:
+        raise Refused("another update or undo is running here (%s): run again when it ends" % desc.split(" held by ")[-1])
+    try:
+        return work()
+    finally:
+        LOCKS.release(path, os.getpid())
 
 
 def finish(result):
@@ -937,7 +1128,13 @@ def finish(result):
 
 
 def verdict(text, code):
-    print("update-project: " + text)
+    line = "update-project: " + text
+    if JSON_OUT:
+        state = "error" if text.startswith(("ERROR", "REFUSED")) else None
+        print(json.dumps({"tool": "update-project", "format": 2, "state": state, "error": text.split(" — ", 1)[-1]
+                          if state else None, "verdict": line}, ensure_ascii=False))
+    else:
+        print(line)
     return code
 
 

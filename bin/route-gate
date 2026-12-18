@@ -61,7 +61,7 @@ SHELL = [
     ("benchmarks", "measuring speed",
      r"\b(hyperfine|perf\s+stat)\b|^\s*time\s+\S"),
     ("adopting-a-project", "bringing a project under the playbook",
-     r"\b(adoption-check|new-project\b.*--adopt)\b"),
+     r"\b(adoption-check|update-project|new-project\b.*--adopt)\b"),
 ]
 # (route file stem, what triggers it, pattern on the path of a file about to be written)
 CODE = r"\.(ipynb|py|js|mjs|cjs|ts|tsx|jsx|c|h|cc|cpp|cs|rs|go|sh|ps1|rb|java|kt|swift|php|lua|vue|svelte|html|css)$"

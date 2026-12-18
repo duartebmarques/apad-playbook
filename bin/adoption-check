@@ -9,7 +9,10 @@ usage: python3 adoption-check <project folder> [--new] [--templates] [--list] [-
 The instruction file: the first of CLAUDE.md and AGENTS.md with a `Playbook (defaults):` line outside code blocks;
 else the first that exists; else CLAUDE.md. A3, A4 and A12 read it and skip fenced code blocks. A4 accepts a block
 line that holds the whole current template line followed by more text of the user's, and finds a retired stamp line
-only where it is exactly as a playbook version wrote it (also with a leading `- `).
+only where it is exactly as a playbook version wrote it (also with a leading `- `). With the block in AGENTS.md, A12
+also fails while a CLAUDE.md (or .claude/CLAUDE.md, CLAUDE.local.md) exists that neither is a link to AGENTS.md nor
+imports it (`@AGENTS.md`): an agent program that reads CLAUDE.md files then reads only that one. A set-up project is repaired by bin/update-project;
+bin/new-project --adopt hands such a project to it.
 --list  first print one line per check: PASS|FAIL|BLOCKED|SKIP <id> <text>.
 Last line, always exactly one:
   adoption-check: OK — <p>/<n> checks[, <b> blocked]                        exit 0: adoption is done
@@ -36,7 +39,8 @@ RULE = re.compile(r"^- ([A-Z]{2})(\d{1,2})( HARD)? WHEN (.+?) -> (.+)\. Why: (.+
 VERIFIED = re.compile(r"(?<![A-Za-z])verified \d{4}-\d{2}-\d{2}")
 UNVERIFIED = re.compile(r"(?<![A-Za-z])unverified:")
 PLACEHOLDER = re.compile(r"\{\{[A-Z_]*\}\}")
-ADOPT = "run `<playbook>/bin/new-project <folder> --adopt`"
+ADOPT = ("run `<playbook>/bin/new-project <folder> --adopt` (a project already set up: `python3 "
+         "<playbook>/bin/update-project <folder>`)")
 UPDATE = ("run `python3 <playbook>/bin/update-project <folder>`: it shows each difference, `--take <id>` uses the new "
           "line, and a line you keep stays yours")
 MAX_TEXT = 2_000_000
@@ -110,6 +114,25 @@ def instruction_file(root):
         if any(l.startswith(("Playbook (defaults):", "- Playbook (defaults):")) for _, l in outside_fences(lines)):
             return rel
     return next((rel for rel in INSTR_FILES if os.path.lexists(os.path.join(root, rel))), INSTR_FILES[0])
+
+
+CLAUDE_FILES = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
+IMPORT_AGENTS = re.compile(r"^@(?:\./|\.\./)?AGENTS\.md\s*$")
+
+
+def claude_skips_agents(root):
+    """With the block in AGENTS.md: the file an agent program that reads CLAUDE.md files reads instead of it (a CLAUDE.md, .claude/CLAUDE.md or
+    CLAUDE.local.md that exists, is not a link to AGENTS.md and imports it on no line of its own), else None.
+    Such a program reads AGENTS.md only when none of those exists, or through such an import."""
+    agents = os.path.join(root, "AGENTS.md")
+    found = [r for r in CLAUDE_FILES if os.path.lexists(os.path.join(root, r))]
+    for rel in found:
+        p = os.path.join(root, rel)
+        if os.path.normcase(os.path.realpath(p)) == os.path.normcase(os.path.realpath(agents)):
+            return None
+        if any(IMPORT_AGENTS.match(l.strip()) for _, l in outside_fences(read_lines(p) or [])):
+            return None
+    return found[0] if found else None
 
 
 def hook_state(text):
@@ -233,6 +256,10 @@ class Project:
 
     def a12(self):
         lines = self.need(self.instr)
+        skip = claude_skips_agents(self.root) if self.instr == "AGENTS.md" else None
+        if skip:
+            raise Fail("the agent program reads %s and not AGENTS.md, which holds the playbook block, so its sessions load no "
+                       "playbook rules: add the line `@AGENTS.md` to %s (%s)" % (skip, skip, UPDATE), skip + ":1")
         for i, l in outside_fences(lines):
             for m in re.finditer(r"(?<![\w`])@(\S+?/CORE\.md)(?![\w.])", l):
                 target = os.path.join(self.root, os.path.expanduser(m.group(1)))
@@ -411,7 +438,7 @@ def squash(s):
 
 
 CHECKS = ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10", "a11", "a12", "a13", "a14"]
-TEMPLATE_CHECKS = ["a3", "a4", "a5", "a12", "a13"]  # what bin/new-project --adopt repairs; --templates runs only these
+TEMPLATE_CHECKS = ["a3", "a4", "a5", "a12", "a13"]  # what bin/update-project repairs; --templates runs only these
 
 
 def main(argv):
