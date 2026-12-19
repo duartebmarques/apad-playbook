@@ -20,9 +20,18 @@ It works only in temporary folders, opens no window and changes nothing outside 
   from other helpers; a notebook edit counts as a code edit; the first code edit of a session is held once naming the coordinator, never
   in a helper or for a state file, doc or the playbook; a broken call is allowed;
   the wait guard in bin/route-gate: each self-matching `pgrep -f <text>` (loop condition, loop body, one-off, called by
-  path) and `pkill -f <text>` is refused on every call, for the coordinator and a helper, naming SG8 or SG10 and the
-  editor-tool way past a false alarm; bracket, anchored, whole-match and variable patterns, pid and `timeout` waits,
-  `ps | grep`, a loop with a deadline on a file and text written by an editor tool pass;
+  path, inside `bash -c`) and `pkill -f <text>` is refused on every call, for the coordinator and a helper, naming SG8
+  or SG10; bracket, anchored, whole-match and variable patterns, pid and `timeout` waits, `ps | grep`, a loop with a
+  deadline on a file, and the text in a heredoc, a commit message or an editor's file pass;
+  its generic guard rows: for each, commands that hit and near misses (quoted, heredoc, a similar harmless command) as a
+  POSIX shell and as PowerShell read them; the message form; `ask` and `deny` on every call, deny first;
+  a project's agent/guards.json: its rows refuse or note a command, a variable or a written file, loosen no generic row;
+  17 broken files each told once, with the generic and the valid rows still in force; --rows;
+  its one permission: a lease-protected push to an own topic branch passes; a bare force, `+`, --mirror, a tag, another's branch, another repository or address, an unresolved branch or folder still asks; a broad,
+  unrecorded or unreadable entry loosens nothing and is told; the integration branch (main, master, the remote's default,
+  one the project names) is refused for every form of force and deletion, with the permission too;
+  bin/breaches: a line per action without the command, clones together, `add` and its refusals, the counts, the session
+  line within 300 characters, 8 writers at once, the size cap, and a refusal that stands when the counter breaks;
   bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
   OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
   bin/stages: a fixture project's stage map gives the due stages in pipeline order (rename, nested pattern,
@@ -484,7 +493,7 @@ def check_lock(tmp):
 
 def check_route_gate(tmp):
     def gate(call, *args):
-        e = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"), LOCALAPPDATA=str(tmp / "state"))
+        e = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"), LOCALAPPDATA=str(tmp / "state"), CLAUDE_PROJECT_DIR="")
         r = subprocess.run([sys.executable, "-B", str(BIN / "route-gate"), *args], capture_output=True, env=e,
                            timeout=TIMEOUT, input=(call if isinstance(call, str) else json.dumps(call)).encode("utf-8"))
         return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
@@ -576,7 +585,7 @@ def check_route_gate(tmp):
 
 def check_wait_guard(tmp):
     """bin/route-gate refuses every self-matching `pgrep -f` wait (SG8), for the coordinator and helpers alike."""
-    env = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"), LOCALAPPDATA=str(tmp / "state"))
+    env = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"), LOCALAPPDATA=str(tmp / "state"), CLAUDE_PROJECT_DIR="")
 
     def gate(sid, inp, tool="Shell", **extra):
         call = dict({"session_id": sid, "tool_name": tool, "tool_input": inp}, **extra)
@@ -592,23 +601,25 @@ def check_wait_guard(tmp):
                'until [ -z "$(pgrep -f build-run)" ]; do sleep 5; done',
                "while :; do pgrep -f build-run || break; sleep 1; done",
                "until ! pgrep -u me --full build-run\ndo\n  sleep 5\ndone",
-               "pgrep -f server.py && echo running", "until ! /usr/bin/pgrep -f build-run; do sleep 5; done"]
+               "pgrep -f server.py && echo running", "until ! /usr/bin/pgrep -f build-run; do sleep 5; done",
+               "timeout 60 bash -c 'until ! pgrep -f build-run; do sleep 5; done'"]
     for cmd in refused:
         for extra in ({}, {"agent_id": "h1"}):
             rc, err = gate("wg", {"command": cmd}, **extra)
-            need(rc == 2 and "SG8" in err and "timeout <seconds>" in err and "kill -0" in err and "editor tool" in err,
+            need(rc == 2 and "SG8" in err and "timeout <seconds>" in err and "kill -0" in err,
                  f"a self-matching wait was not refused ({cmd!r}, {extra or 'coordinator'}): exit {rc}, {tail(err)}")
         rc, err = gate("wg", {"command": cmd})
         need(rc == 2, f"the refusal came only once for {cmd!r}: exit {rc}")
     for cmd in ("pkill -f build-run", "pkill -TERM -f build-run", "/usr/bin/pkill --full build-run"):
         for extra in ({}, {"agent_id": "h1"}):
             rc, err = gate("wg", {"command": cmd}, **extra)
-            need(rc == 2 and "SG10" in err and "saved PID" in err and "editor tool" in err,
+            need(rc == 2 and "SG10" in err and "saved PID" in err,
                  f"a self-matching pkill was not refused ({cmd!r}, {extra or 'coordinator'}): exit {rc}, {tail(err)}")
     passed = ["until ! pgrep -f '[b]uild-run'; do sleep 5; done", "pkill -f '[b]uild-run'", 'pkill -fx "python3 a.py"',
               'pkill -f "$name"', "pkill server", "ps aux | grep build-run", "while kill -0 4242; do sleep 1; done",
               "timeout 300 make", "pgrep server", 'pgrep -fx "python3 a.py"', 'pgrep -f "^python3 a.py"',
               'pgrep -f "$name"', "for i in $(seq 30); do curl -s localhost:8080 && break; sleep 1; done",
+              "cat > wait.sh <<'EOF'\nuntil ! pgrep -f build-run; do sleep 5; done\nEOF", "git commit -m 'no pkill -f build-run'",
               "deadline=$((SECONDS+300)); until [ -s out.log ] || [ $SECONDS -ge $deadline ]; do sleep 2; done"]
     for cmd in passed:
         rc, err = gate("wg", {"command": cmd})
@@ -616,6 +627,393 @@ def check_wait_guard(tmp):
     rc, err = gate("wg", {"file_path": str(tmp / "wait.sh"), "content": 'until ! pgrep -f "x"; do sleep 1; done\n'},
                    tool="Write")
     need("SG8" not in err, f"text an editor tool writes into a file was refused: {tail(err)}")
+
+
+def load_module(tool):
+    """A Python tool of bin/ as a module: no process per case."""
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    sys.dont_write_bytecode = True
+    loader = SourceFileLoader(tool.replace("-", "_") + "_check", str(BIN / tool))
+    mod = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+@contextlib.contextmanager
+def environ(**more):
+    old = {k: os.environ.get(k) for k in more}
+    os.environ.update(more)
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
+def gate_env(tmp, **more):
+    e = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"), LOCALAPPDATA=str(tmp / "state"), CLAUDE_PROJECT_DIR="",
+             PLAYBOOK_FAULT_DIR="", HOME=str(tmp), USERPROFILE=str(tmp))
+    e.update(more)
+    return e
+
+
+def gate_call(tmp, cmd, sid="g", tool="Bash", cwd=None, gate=None, env=None, **extra):
+    """One hook call: (exit code, the JSON decision or note as `ask|note <text>` or '', standard error)."""
+    inp = extra.pop("inp", None) or {"command": cmd}
+    call = dict({"session_id": sid, "tool_name": tool, "tool_input": inp, "cwd": str(cwd or tmp)}, **extra)
+    r = subprocess.run([sys.executable, "-B", str(gate or BIN / "route-gate")], capture_output=True, timeout=TIMEOUT,
+                       env=env or gate_env(tmp), input=json.dumps(call, ensure_ascii=False).encode("utf-8"))
+    out = r.stdout.decode("utf-8", "replace").strip()
+    said = ""
+    if out:
+        h = json.loads(out)["hookSpecificOutput"]
+        need(h["hookEventName"] == "PreToolUse", f"wrong event name: {h}")
+        said = (h["permissionDecision"] + " " + h["permissionDecisionReason"] if "permissionDecision" in h
+                else "note " + h["additionalContext"])
+    return r.returncode, said, r.stderr.decode("utf-8", "replace")
+
+
+GUARD_CASES = [  # (row name, commands that hit it, near misses that hit no row at all)
+    ("force-push",
+     ["git push --force", "git push -f origin topic", "git push -uf origin topic", "git push origin +topic",
+      "git push --force-with-lease origin topic", "git push --mirror backup", "cd sub && git -C ../x push --force",
+      "env A=b sudo -u me git push -f", 'out="$(git push -f 2>&1)"', "bash -c 'git push --force'",
+      "if true; then git push -f; fi", "git push \\\n  --force", "git add -A; git push -f & wait",
+      "cat <<EOF > n.txt\nsome text\nEOF\ngit push -f"],
+     ["git push origin topic", "git push --follow-tags", "git push --dry-run --force", "git push -nf origin topic",
+      "git commit -m 'why git push --force is asked'", 'echo "run git push --force"', "git log --grep='git push -f'",
+      "cat > notes.md <<'EOF'\ngit push --force\nEOF", 'git commit -m "$(cat <<\'EOF\'\nno git push -f (it\'s "asked")\nEOF\n)"',
+      "git status # git push -f", "git push -o f origin topic", "git fetch --force", "words=(git push --force)",
+      "echo $((1<<2)); git push origin topic", "command -v git push -f"]),
+    ("remote deletion",
+     ["git push origin --delete topic", "git push -d origin topic", "git push origin :topic", "git push --prune origin",
+      "git branch -r | xargs -n 1 git push origin --delete", "gh release delete v1 --cleanup-tag --yes",
+      "gh api -X DELETE repos/o/r/git/refs/heads/topic"],
+     ["git branch -D topic", "git tag -d v1", "git push origin HEAD:topic", "gh release delete v1 --yes",
+      "git push --dry-run origin --delete topic", 'git commit -m "explain git push origin --delete topic"',
+      "cat <<'EOF'\ngit push origin :topic\nEOF", "gh api repos/o/r/git/refs/heads/topic"]),
+    ("history rewrite",
+     ["git filter-branch --all", "git -C x filter-repo --path a", "git-filter-repo --path a", "sudo git filter-branch -f"],
+     ["git filter-repo --analyze", "grep -rn 'git filter-branch' .", "cat <<'EOF'\ngit filter-branch --all\nEOF",
+      "git log --filter=blob:none"]),
+    ("git hooks",
+     ["git commit --no-verify -m x", "git commit -nm 'a b'", "git commit -anm x", "git push --no-verify",
+      "git -c core.hooksPath=/dev/null commit -m x", "cd a && git -C b -c CORE.HOOKSPATH= push"],
+     ["git commit -m 'never --no-verify'", "git commit -m -n", "git commit -amn", "git commit --dry-run --no-verify",
+      "git push -n origin topic", "git config core.hooksPath .githooks", 'echo "git commit --no-verify"',
+      "cat <<'EOF'\ngit commit --no-verify\nEOF", "git -c core.editor=true commit -m x"]),
+]
+GUARD_CASES_PS = [
+    ("force-push",
+     ['& "C:\\Program Files\\Git\\bin\\git.exe" push --force', "git push `\n  --force", "if ($ok) { git push -f }",
+      "$out = git push -f 2>&1", "& git.exe push origin +topic", 'pwsh -NoProfile -Command "git push --force"'],
+     ["git commit -m @'\ngit push --force\n'@", 'git commit -m @"\ngit push -f "x"\n"@', "git commit -m 'it''s git push --force'",
+      "<# git push --force #> git status", 'Write-Output "git push --force"', "git push origin topic"]),
+    ("git hooks", ["$env:A = 'b'; git commit --no-verify -m x"], ["git commit -m 'no --no-verify'", "git push -n origin topic"]),
+]
+
+
+def check_guard_rows(tmp):
+    """Each generic guard row of bin/route-gate: hits and near misses, the form of its message, every call."""
+    gate = load_module("route-gate")
+    names = {r["name"] for r in gate.ROWS}
+    tested = {n for n, _, _ in GUARD_CASES} | {"self-matching wait", "stop by name", "integration branch"}
+    # the last three: wait-guard, guard-permission
+    need(names == tested, f"rows without cases, or cases without a row: {sorted(names ^ tested)}")
+    for cases, ps in ((GUARD_CASES, False), (GUARD_CASES_PS, True)):
+        for name, hit, miss in cases:
+            need(len(hit) >= 1 and len(miss) >= 2, f"{name}: too few cases")
+            for cmd, want in [(c, [name]) for c in hit] + [(c, []) for c in miss]:
+                lines, _ = gate.read_command(cmd, ps)
+                got = [r["name"] for r in gate.guard_hits(gate.ROWS, lines, "")]
+                need(got == want, f"{cmd!r}{' (PowerShell)' if ps else ''}: hits {got}, want {want}; read as {[x.text for x in lines]}")
+    form = re.compile(r"(Refused|Ask the user|Note) \([A-Z]{2}\d+ [^)]+\): [^\n]+\. [^\n]+\. Instead: [^\n]+\.$")
+    for row in gate.ROWS:
+        need(form.match(gate.message(row)), f"the message of {row['name']} has another form: {gate.message(row)}")
+    # whole calls: the coordinator and a helper, both shells, every time, and before any route
+    for extra in ({}, {"agent_id": "h1", "agent_type": "backend"}, {}):
+        for tool in ("Bash", "PowerShell"):
+            rc, said, err = gate_call(tmp, "git push --force", tool=tool, **extra)
+            need(rc == 0 and said.startswith("ask Ask the user (CO6 force-push): ") and not err,
+                 f"a force-push ({tool}, {extra}) was not handed to the user: exit {rc}, {said!r} {tail(err)}")
+            rc, said, err = gate_call(tmp, "git commit --no-verify -m x", tool=tool, **extra)
+            need(rc == 2 and err.startswith("Refused (VC7 git hooks): ") and not said,
+                 f"skipping the hooks ({tool}, {extra}) was not refused: exit {rc}, {said!r} {tail(err)}")
+    rc, said, err = gate_call(tmp, "git push --force --no-verify")
+    need(rc == 2 and "VC7" in err and not said, f"deny does not win over ask: exit {rc}, {said!r} {tail(err)}")
+    rc, said, err = gate_call(tmp, "git commit -m 'é \u0081 git push --force'")
+    need((rc, said, err) == (0, "", ""), f"a commit message about a force-push was held: exit {rc}, {said!r} {tail(err)}")
+    rc, said, err = gate_call(tmp, "", tool="Write", inp={"file_path": str(tmp / "a.md"), "content": "git push --force"})
+    need("CO6" not in said + err, f"text written by an editor tool hit a row: {said!r} {tail(err)}")
+    rc, said, err = gate_call(tmp, "git commit -m 'run pytest, then kill it and git merge'", sid="quoted")
+    need(rc == 0, f"a route was told for words of a commit message: {tail(err)}")
+
+
+def guard_row(**more):
+    return dict({"id": "P1", "name": "Test network", "pattern": "^TEST_NET=host$", "action": "deny",
+                 "seen": "TEST_NET=host is set", "why": "tests then open ports", "instead": "leave it unset"}, **more)
+
+
+def check_guard_project(tmp):
+    """Rows of a project's agent/guards.json add restrictions and cannot loosen; a broken file is told once."""
+    proj = tmp / "proj"
+    (proj / ".git").mkdir(parents=True)
+    sub = proj / "sub"
+    sub.mkdir()
+
+    def put(data):
+        write(proj / "agent" / "guards.json", data if isinstance(data, str) else json.dumps(data, ensure_ascii=False))
+    put({"rows": [guard_row(), guard_row(id="P2", name="Record", pattern=r"(^| > )(\S*/)?record\.json$", instead="run the sélf-test"),
+                  guard_row(id="P2", name="Record file", pattern=r"^out/record\.json$", on="file"),
+                  guard_row(id="P4", name="Old tool", pattern="old-tool --now"),
+                  guard_row(id="P3", name="Rerun", pattern="^gh run rerun", action="note"),
+                  guard_row(id="CO6", name="weaker", pattern="^git push", action="note", **{"except": "--force"})]})
+    hits = [("TEST_NET=host make all", {}), ("env TEST_NET=host make all", {}), ("export TEST_NET=host", {}),
+            ("$env:TEST_NET = 'host'; make all", {"tool": "PowerShell"}), ("echo x > out/record.json", {}), ("cd sub && old-tool --now", {})]
+    for cmd, kw in hits:
+        rc, said, err = gate_call(tmp, cmd, cwd=sub, **kw)
+        need(rc == 2 and err.startswith("Refused (P"), f"a project row did not refuse {cmd!r}: exit {rc}, {said!r} {tail(err)}")
+    rc, said, err = gate_call(tmp, "", cwd=sub, tool="Write", inp={"file_path": str(proj / "out" / "record.json"), "content": "{}"})
+    need(rc == 2 and "P2 Record file" in err, f"a project row on a file did not refuse the write: exit {rc}, {tail(err)}")
+    for cmd in ("echo 'TEST_NET=host'", "cat out/record.json", "TEST_NET=private true", 'echo "never run old-tool --now"'):
+        rc, said, err = gate_call(tmp, cmd, cwd=sub)
+        need((rc, said) == (0, ""), f"a project row hit {cmd!r}: exit {rc}, {said!r} {tail(err)}")
+    rc, said, err = gate_call(tmp, "gh run rerun 5", cwd=sub)
+    need(rc == 0 and said.startswith("note Note (P3 Rerun): "), f"a note row: exit {rc}, {said!r} {tail(err)}")
+    rc, said, err = gate_call(tmp, "git push origin topic", cwd=sub)
+    need(rc == 0 and said.startswith("note "), f"the project's CO6 row: exit {rc}, {said!r}")
+    rc, said, err = gate_call(tmp, "git push --force origin topic", cwd=sub)
+    need(rc == 0 and said.startswith("ask ") and "force-push" in said, f"a project row loosened the generic one: exit {rc}, {said!r}")
+    # $CLAUDE_PROJECT_DIR names the project even when the call's folder lies outside it
+    rc, said, err = gate_call(tmp, "TEST_NET=host true", env=gate_env(tmp, CLAUDE_PROJECT_DIR=str(proj)))
+    need(rc == 2 and "P1" in err, f"the project's rows were not found by its variable: exit {rc}, {tail(err)}")
+    # broken files: told once per session, no crash, generic rows and valid rows in force
+    broken = ["{", "[]", '{"rows": {}}', '{"rows": [], "off": ["CO6"]}', "{\"rows\": [" + " " * 70000 + "]}", "[" * 60000,
+              {"rows": ["x"]}, {"rows": [guard_row(pattern="(")]}, {"rows": [guard_row(action="allow")]},
+              {"rows": [guard_row(disable="CO6")]}, {"rows": [guard_row(id="no id")]}, {"rows": [guard_row(seen="")]},
+              {"rows": [guard_row(why="a\nb")]}, {"rows": [guard_row(on="path")]}, {"integration": ["*"]}, {"integration": "main"}, {"rows": [guard_row(**{"except": 5})]}]
+    for n, data in enumerate(broken):
+        put(data)
+        sid = f"br{n}"
+        rc, said, err = gate_call(tmp, "true", sid=sid, cwd=sub)
+        need(rc == 2 and "agent/guards.json" in err and "Traceback" not in err, f"broken file {n} not told: exit {rc}, {tail(err)}")
+        rc, said, err = gate_call(tmp, "true", sid=sid, cwd=sub)
+        need((rc, err) == (0, ""), f"broken file {n} told twice: exit {rc}, {tail(err)}")
+        rc, said, err = gate_call(tmp, "git push -f", sid=sid, cwd=sub)
+        need(said.startswith("ask "), f"broken file {n} switched a generic row off: exit {rc}, {said!r} {tail(err)}")
+    put({"rows": [guard_row(pattern="["), guard_row()]})
+    rc, said, err = gate_call(tmp, "TEST_NET=host true", cwd=sub)
+    need(rc == 2 and "P1" in err, f"one bad row switched a valid one off: exit {rc}, {tail(err)}")
+    rc, out, err = py("route-gate", "--rows", proj, env=gate_env(tmp))
+    need(rc == 2 and "row 1" in err and "P1 Test network: deny (agent/guards.json)" in out, f"--rows: exit {rc}, {tail(out + err)}")
+
+
+def check_guard_permission(tmp):
+    """The one permission of agent/guards.json: a lease-protected push to an own topic branch, and nothing broader."""
+    proj, other = tmp / "proj", tmp / "other"
+    at = "@example.test"
+    url = f"https://token{at}/Own/proj.git"
+    for d, u in ((proj, url), (other, f"git{at}:else/proj.git")):
+        git_init = run(["git", "init", "-q", "-b", "main", d], env=GIT_ENV)
+        need(git_init[0] == 0, f"git init: {tail(git_init[2])}")
+        for k, v in (("user.email", "selftest"), ("remote.origin.url", u), ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")):
+            git(d, "config", k, v)
+
+    def commit(d, name, email="selftest"):
+        rc, _, err = run(["git", "-C", d, "commit", "-q", "--allow-empty", "-m", name], env=dict(GIT_ENV, GIT_COMMITTER_EMAIL=email))
+        need(rc == 0, f"git commit: {tail(err)}")
+    for d in (proj, other):
+        commit(d, "base", "somebody")  # the integration branch holds others' commits
+        git(d, "update-ref", "refs/remotes/origin/main", "HEAD")
+        for branch, email in (("theirs", "somebody"), ("stable", "selftest"), ("v1.2", "selftest"), ("topic", "selftest")):
+            git(d, "checkout", "-q", "-b", branch, "main")
+            commit(d, branch, email)
+            git(d, "update-ref", f"refs/remotes/origin/{branch}", "HEAD")
+            git(d, "config", f"branch.{branch}.remote", "origin")
+            git(d, "config", f"branch.{branch}.merge", f"refs/heads/{branch}")
+    git(proj, "tag", "marked")
+    git(proj, "update-ref", "refs/remotes/origin/marked", "HEAD")
+    git(proj, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/stable")  # the remote's own default branch
+    grant = {"id": "CO6", "scope": "lease-own-topic", "remotes": ["example.test/own/proj"], "recorded": "agent/RULES.md"}
+    rule = "- allowed: `git push --force-with-lease` to own topic branches of this project\n"
+
+    def put(entry, rules=rule):
+        write(proj / "agent" / "guards.json", json.dumps({"permissions": [entry]}))
+        write(proj / "agent" / "RULES.md", "# RULES\n" + rules)
+    env = gate_env(tmp, CLAUDE_PROJECT_DIR=str(proj))
+    gate = load_module("route-gate")
+    for address in (f"git{at}:Own/proj.git", f"ssh://git{at}:22/own/proj", "https://example.test/own/proj/"):
+        need(gate.repository(address) == "example.test/own/proj", f"{address} read as {gate.repository(address)!r}")
+    lease = "git push --force-with-lease"
+
+    def verdict(cmd, cwd=proj):
+        with environ(CLAUDE_PROJECT_DIR=str(proj), HOME=str(tmp), USERPROFILE=str(tmp)):
+            return max([r["action"] for r in gate.find_hits("Bash", {"command": cmd}, str(cwd))[0]], key=gate.ACTIONS.index, default="")
+
+    def asks(cmd, cwd=proj):
+        return verdict(cmd, cwd) == "ask"
+    need(asks(f"{lease} origin topic"), "a lease push passed without a permission")
+    put(grant)
+    passes = [f"{lease} origin topic", lease, f"{lease} origin", f"{lease} -u origin HEAD", f"{lease}=topic:abc origin topic:topic",
+              f"{lease} origin HEAD:refs/heads/topic", f"git -C {proj.as_posix()} push --force-with-lease origin topic",
+              f"git add -A && git commit -m 'a b' && git fetch -q origin main && git rebase origin/main && {lease}"]
+    for cmd, want in ((f"{lease} origin topic", ""), ("git push -f origin topic", "ask ")):  # as whole calls
+        rc, said, err = gate_call(tmp, cmd, cwd=proj, env=env)
+        need((rc, said[:4], err) == (0, want, ""), f"{cmd!r}: exit {rc}, {said!r} {tail(err)}")
+    for cmd in passes:
+        need(not verdict(cmd), f"the permitted push was held: {cmd!r}")
+    need(not verdict(f"cd {proj.as_posix()} && {lease}", cwd=tmp), "the folder of `cd` was not used")
+    for cmd in ("git push --force origin topic", "git push -f", "git push origin +topic", "git push --mirror origin",
+                f"{lease} --force origin topic", f"{lease} origin +topic", f"{lease} origin develop", "git push --prune origin",
+                f"{lease} origin theirs", f"{lease} origin topic theirs", f"{lease} origin topic:theirs",
+                f"{lease} origin marked", f"{lease} origin v1.2", f"{lease} origin refs/tags/marked", f"{lease} --tags origin topic",
+                f"{lease} --all origin", f"{lease} origin :topic", f"{lease} origin unknown", f"{lease} origin $b",
+                f"{lease} elsewhere topic", f"{lease} https://example.test/own/proj topic",
+                f"cd {other.as_posix()} && {lease} origin topic", f"cd {other.as_posix()}; {lease}", f"cd $d && {lease}",
+                f"(cd x) && cd {other.as_posix()} || {lease}", f"git -C {other.as_posix()} push --force-with-lease origin topic",
+                f"git checkout main && {lease}", f"git remote set-url origin x && {lease} origin topic", f"git fetch && {lease}",
+                f"GIT_DIR=x {lease} origin topic", f"git -c remote.origin.url=x push --force-with-lease origin topic",
+                f"git --git-dir=x push --force-with-lease origin topic", f"echo main | xargs {lease} origin",
+                f"{lease} origin topic; git push -f"):
+        need(asks(cmd), f"broader than the permission, but not asked: {cmd!r}")
+    # the integration branch: refused whatever the permission says, by its usual names, as the remote's default branch
+    # (stable) or as the project names it; a plain push there, and the same words as data, pass
+    shared = [f.format(b=b) for b in ("main", "master", "stable") for f in (
+        "git push --force origin {b}", "git push -f origin {b}", "git push --force-with-lease origin {b}", "git push origin +{b}",
+        "git push origin :{b}", "git push origin --delete {b}", "git push -d origin {b}", "git push -f origin topic:{b}",
+        "git push origin topic +HEAD:refs/heads/{b}", "git push -o _ -f origin topic {b}")]
+    for cmd in shared + [f"cd $d && {lease} origin main", "gh api -X DELETE repos/o/r/git/refs/heads/main",
+                         f"cd {other.as_posix()} && git push -f origin master"]:
+        need(verdict(cmd) == "deny", f"a forced push to the integration branch, or its deletion, was not refused: {cmd!r}: {verdict(cmd)!r}")
+    for cmd in ("git push origin main", "git push origin topic:main", "git push -n -f origin main", "git commit -m 'no git push -f origin main'",
+                "git push origin main-notes", "git push -u origin main"):
+        need(not verdict(cmd), f"a harmless push was held: {cmd!r}: {verdict(cmd)!r}")
+    for cmd in ("git push -f origin main-notes", "git push origin main +topic", "git push -f main topic"):
+        need(asks(cmd), f"another branch counted as the integration branch: {cmd!r}: {verdict(cmd)!r}")
+    need(asks(f"{lease} origin next"), "a branch nobody named is not just asked for")
+    write(proj / "agent" / "guards.json", json.dumps({"permissions": [grant], "integration": ["next"]}))
+    need(verdict(f"{lease} origin next") == "deny", "the integration branch the project names was not refused")
+    put(grant)
+    rc, said, err = gate_call(tmp, f"{lease} origin main", cwd=proj, env=env)
+    need(rc == 2 and err.startswith("Refused (CO6 integration branch): ") and "git revert" in err, f"exit {rc}, {said!r} {tail(err)}")
+    # the current branch, resolved with git
+    for branch, want in (("main", "deny"), ("theirs", "ask")):
+        git(proj, "checkout", "-q", branch)
+        for cmd in (lease, f"{lease} origin", f"{lease} origin HEAD", "git push -f"):
+            need(verdict(cmd) == want, f"{cmd!r} on the branch {branch}: {verdict(cmd)!r}, want {want}")
+    git(proj, "checkout", "-q", "--detach")
+    need(asks(lease) and asks(f"{lease} origin HEAD"), "a push without a current branch was not asked")
+    git(proj, "checkout", "-q", "-b", "fresh", "topic")
+    need(asks(lease), "a branch git cannot resolve to a remote one was not asked")
+    git(proj, "checkout", "-q", "topic")
+    git(proj, "config", "push.default", "matching")
+    need(asks(lease), "push.default=matching pushes other branches too, but was not asked")
+    git(proj, "config", "--unset", "push.default")
+    for address in (url, "https://example.test/else/copy.git"):
+        git(proj, "remote", "set-url", "--add", "--push", "origin", address)
+    need(asks(f"{lease} origin topic"), "a second push address outside the permission was not asked")
+    git(proj, "config", "--unset-all", "remote.origin.pushurl")
+    need(not asks(lease), "the restored state is asked for")
+    # entries that are broad, unreadable or not recorded loosen nothing, and are told
+    for n, (entry, rules) in enumerate([(dict(grant, remotes=["*"]), rule), (dict(grant, remotes=["example.test/own/*"]), rule),
+                                        (dict(grant, remotes=[]), rule), (dict(grant, remotes="example.test/own/proj"), rule),
+                                        (dict(grant, remotes=["example.test"]), rule), (dict(grant, scope="force"), rule),
+                                        (dict(grant, id="VC7"), rule), (dict(grant, branches="*"), rule), ("CO6", rule),
+                                        (dict(grant, recorded="the user said so"), rule), (grant, "- allowed: pushing\n"),
+                                        (grant, "A lease `--force-with-lease` is discussed here.\n")]):
+        put(entry, rules)
+        need(asks(f"{lease} origin topic"), f"a permission that must not count loosened the row: {entry} {rules!r}")
+        rc, _, err = gate_call(tmp, "true", cwd=proj, env=env, sid=f"pf{n}")
+        need(rc == 2 and "permission 1" in err, f"a bad permission was not told: {entry}: exit {rc}, {tail(err)}")
+    put(grant)
+    rc, out, err = py("breaches", "line", "--project", proj, env=gate_env(tmp))
+    need(rc == 0 and "CO6 relaxed for leased pushes to own topic branches of example.test/own/proj" in out, f"line: {tail(out)}")
+
+
+def check_breaches(tmp):
+    """The breach counter: one line per action without the command, clones together, parallel writers, size cap."""
+    proj = tmp / "proj"
+    need(run(["git", "init", "-q", "-b", "main", proj], env=GIT_ENV)[0] == 0, "git init failed")
+    write(proj / "agent" / "RULES.md", "- WHEN a -> b (P7).\n")
+    git(proj, "add", "-A")
+    git(proj, "commit", "-q", "-m", "first")
+    clone = tmp / "clone"
+    need(run(["git", "clone", "-q", proj, clone], env=GIT_ENV)[0] == 0, "git clone failed")
+    write(clone / "x.txt", "x")
+    commit_all(clone)
+    env = gate_env(tmp)
+    secret = "canary-branch"
+    gate_call(tmp, f"git push -f origin {secret}", cwd=proj, env=env)
+    gate_call(tmp, f"git commit --no-verify -m {secret}", cwd=clone, env=env, agent_id="a1", agent_type="Backend")
+    gate_call(tmp, "git push origin topic", cwd=proj, env=env)
+    files = list((tmp / "state" / "agentic-pipeline-playbook" / "breaches").glob("*.tsv"))
+    need(len(files) == 1, f"a clone has its own counter: {files}")
+    rows = files[0].read_text(encoding="ascii").splitlines()
+    need([r.split("\t")[1:] for r in rows] == [["CO6", "main", "ask"], ["VC7", "backend", "deny"]] and
+         all(re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\t", r) for r in rows) and secret not in "".join(rows), f"counter lines: {rows}")
+    for args, code in ((["add", "P7"], 0), (["add", "P7", "--agent", "qa"], 0), (["add", "CO12"], 0), (["add", "XQ99"], 2),
+                       (["add", "x y"], 2), (["add"], 2), (["add", "P7", "--agent"], 2), (["frob"], 2), (["--frob"], 2),
+                       (["line", "--agent", "qa"], 2), (["--project", tmp / "gone"], 2)):
+        rc, out, err = py("breaches", *args, cwd=proj, env=env)
+        need(rc == code and last_line(out).startswith("breaches: " + ("OK" if not code else "ERROR")), f"{args}: exit {rc}, {tail(out + err)}")
+    rc, out, _ = py("breaches", "--project", clone, env=env)
+    need(rc == 0 and out.startswith("P7  2 (deny 0, ask 0, note 0, noticed 2)") and "guard row: no" in out.splitlines()[0] and
+         re.search(r"^CO6  1 .*guard row: yes$", out, re.M) and last_line(out) == "breaches: OK — 5 breaches, 4 rules, guards off",
+         f"the counts: {tail(out, 600)}")
+    rc, out, _ = py("breaches", "line", cwd=proj, env=env)
+    need(rc == 0 and out.count("\n") == 1 and out.startswith("guards: OFF") and "most broken: P7 2, CO12 1, CO6 1;" in out and
+         out.strip().endswith("needs a mechanism: P7 2"), f"line: {out!r}")
+    need(py("route-gate", "--install", proj, env=env)[0] == 0, "--install failed")
+    write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(id="P7")]}))
+    rc, out, _ = py("breaches", "line", cwd=proj, env=env)
+    need(out.startswith("guards: on (8 rows);") and "needs a mechanism" not in out, f"line with the hook and a row for P7: {out!r}")
+    write(proj / "agent" / "guards.json", "{")
+    rc, out, _ = py("breaches", "line", cwd=proj, env=env)
+    need("agent/guards.json broken" in out and "needs a mechanism: P7 2" in out, f"line with a broken file: {out!r}")
+    # writers at once: no line lost or torn; past the cap the newest half stays
+    code = ("import sys\nfrom importlib.machinery import SourceFileLoader as L\n"
+            "from importlib.util import module_from_spec as m, spec_from_loader as s\nsys.dont_write_bytecode = True\n"
+            "l = L('b', sys.argv[1]); b = m(s(l.name, l)); l.exec_module(b)\n"
+            "for i in range(int(sys.argv[4])): b.record(sys.argv[2], sys.argv[3], 'w', 'noticed')\n")
+    before = len(files[0].read_bytes().splitlines())
+    ps = [subprocess.Popen([sys.executable, "-c", code, str(BIN / "breaches"), str(proj), f"W{n}", "25"], env=dict(os.environ, **env))
+          for n in range(8)]
+    try:
+        need(all(p.wait(timeout=120) == 0 for p in ps), "a parallel writer failed")
+    finally:
+        for p in ps:
+            if p.poll() is None:
+                p.kill()
+    rows = files[0].read_bytes().decode("ascii").splitlines()
+    need(len(rows) == before + 200 and all(len(r.split("\t")) == 4 for r in rows) and
+         all(sum(r.split("\t")[1] == f"W{n}" for r in rows) == 25 for n in range(8)),
+         f"parallel writers: {len(rows) - before} of 200 whole lines")
+    with load_module("breaches").Turn(str(files[0])[:-4] + ".lock"):
+        p = subprocess.Popen([sys.executable, "-B", str(BIN / "breaches"), "add", "CO13"], cwd=proj, env=env, stdout=subprocess.DEVNULL)
+        time.sleep(1.5)
+        need(p.poll() is None, "a writer did not wait while another one held the file")
+    need(p.wait(timeout=60) == 0, "the waiting writer failed after its turn came")
+    stamp = rows[0].split("\t")[0]
+    with open(files[0], "ab") as f:
+        f.write(f"{stamp}\tW1\told\tnoticed\n".encode("ascii") * 1800)
+    for _ in range(2):
+        py("breaches", "add", "P7", "--agent", "newest", cwd=proj, env=env)
+    data = files[0].read_bytes()
+    need(len(data) <= 64 * 1024 and data.count(b"newest") == 2 and data.startswith(b"2"), f"the size cap: {len(data)} B")
+    for r in range(40):
+        with open(files[0], "ab") as f:
+            f.write(f"{stamp}\tP{100 + r}\tx\tnoticed\n".encode() * 2)
+    rc, out, _ = py("breaches", "line", cwd=proj, env=env)
+    need(len(out.strip()) <= 300 and re.search(r" \+\d+ more$", out.strip()), f"the limit of 300 characters: {len(out)} {out!r}")
+    # a counter that cannot load never turns a refusal into a pass; it leaves a crash record
+    faults, pb = tmp / "faults", tmp / "pb" / "bin"
+    faults.mkdir()
+    for t in ("route-gate", "report-defect"):
+        write(pb / t, (BIN / t).read_text(encoding="utf-8"))
+    write(pb / "breaches", "raise RuntimeError('planted')\n")
+    rc, said, err = gate_call(tmp, "git commit --no-verify", gate=pb / "route-gate", env=gate_env(tmp, PLAYBOOK_FAULT_DIR=str(faults)))
+    need(rc == 2 and "VC7" in err and len(records(faults)) == 1, f"a broken counter: exit {rc}, {tail(err)}, {os.listdir(faults)}")
 
 
 def check_strays(tmp):
@@ -1370,6 +1768,7 @@ def check_update_guards(tmp):
 
 CRASH_SITES = {
     "adoption-check": ("main", ["."], 2, "adoption-check: ERROR — RuntimeError"),
+    "breaches": ("main", [], 2, "breaches: ERROR — RuntimeError"),
     "code-review": ("review", ["HEAD~1..HEAD", "--no-model"], 2, "REVIEW: ERROR RuntimeError"),
     "idle-check": ("verdict", ["user"], 1, "idle-check: ERROR — RuntimeError"),
     "lock": ("state", ["check", "x"], 2, "lock: ERROR — RuntimeError"),
@@ -1546,6 +1945,10 @@ CHECKS = [
     ("lock", check_lock),
     ("route-gate", check_route_gate),
     ("wait-guard", check_wait_guard),
+    ("guard-rows", check_guard_rows),
+    ("guard-project", check_guard_project),
+    ("guard-permission", check_guard_permission),
+    ("breaches", check_breaches),
     ("strays", check_strays),
     ("stages", check_stages),
     ("idle-check", check_idle_check),

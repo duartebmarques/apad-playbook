@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""breaches: count the rules that get broken, so that a rule broken twice gets a mechanism (BF10).
+
+usage: python3 bin/breaches [--project DIR]                          counts per rule
+       python3 bin/breaches add <rule id> [--agent TYPE] [--project DIR]
+                                                                     record a breach a person or a reviewer noticed
+       python3 bin/breaches line [--project DIR]                     one line (at most 300 characters) for a session start
+--project DIR   the project folder (default: the current folder).
+bin/route-gate adds a line for each guard row that acts; `add` records what no row saw. A rule id for `add` is one the
+playbook defines, or one written in the project's CLAUDE.md, agent/guards.json or a .md file in or one folder below
+agent/; any other is refused.
+Output without a command, most broken first, then the verdict line:
+  <id>  <count> (deny <n>, ask <n>, note <n>, noticed <n>)  last <date>  guard row: yes|no
+  breaches: OK — <n> breaches, <m> rules, guards on|off                     exit 0
+`add` prints `breaches: OK — <id> recorded`, exit 0. Bad usage, an unknown id or a crash:
+  breaches: ERROR — <why>                                            exit 2
+`line` prints one line and exits 0:
+  guards: on (<n> rows); most broken: <id> <n>, ...; needs a mechanism: <id> <n>, ...
+"needs a mechanism" lists every rule with 2 or more breaches and no guard row (cut at the limit with `+<n> more`). It
+says `guards: OFF` when the settings of the project or of the user name no route-gate hook (a hook another program
+injects is not seen), `agent/guards.json broken` when that file has a fault, and `CO6 relaxed for ...` for a permission
+in force there.
+
+The file: breaches/<repository>.tsv in the folder agentic-pipeline-playbook of the user's local data folder, as for
+bin/route-gate; on this machine only. One line per breach: time (UTC), rule id, agent type (`main` for the session the
+user talks to), action, separated by tabs. Never the command. <repository> is the repository's first commit, so all its
+clones count together; a folder without one (no git, no commit, a shallow clone) counts by its path. Over 64 KB the
+older half is dropped. Writers and readers take turns by a lock on <repository>.lock, freed when a process ends.
+Standard library only; Linux, macOS and Windows.
+"""
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import time
+
+PLAYBOOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ACTIONS = ("deny", "ask", "note", "noticed")
+ID_RE = re.compile(r"[A-Z]{1,3}\d{1,3}$")
+MAX_BYTES = 64 * 1024
+MAX_LINE = 300
+LOCK_WAIT = 3.0   # seconds a writer waits for its turn; a turn takes milliseconds
+
+
+class Usage(Exception):
+    pass
+
+
+def data_dir():
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    else:
+        base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    d = os.path.join(base, "agentic-pipeline-playbook", "breaches")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
+
+
+def repository_key(project):
+    """The repository's first commit, or `path-<hash>` where there is none to read."""
+    def git(*args):
+        try:
+            r = subprocess.run(["git", "-C", project or ".", *args], capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else ""
+    if git("rev-parse", "--is-shallow-repository") == "false":
+        first = git("rev-list", "--max-parents=0", "--first-parent", "HEAD").split("\n")[-1]
+        if re.match(r"[0-9a-f]{40,64}$", first):
+            return first
+    path = os.path.normcase(os.path.realpath(project or "."))
+    return "path-" + hashlib.sha256(path.encode("utf-8", "surrogatepass")).hexdigest()[:40]
+
+
+class Turn:
+    """The lock of one counter file, held in a `with` block."""
+    def __init__(self, path):
+        self.path = path
+
+    def __enter__(self):
+        self.f = open(self.path, "a+b")
+        end = time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    self.f.seek(0)
+                    msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(self.f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError:
+                if time.monotonic() > end:
+                    self.f.close()
+                    raise
+                time.sleep(0.01)
+
+    def __exit__(self, *exc):
+        if os.name == "nt":
+            import msvcrt
+            self.f.seek(0)
+            msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+        self.f.close()
+
+
+def record(project, rule, agent, action):
+    """Add one breach to the project's counter. Raises OSError when it cannot."""
+    agent = re.sub(r"[^a-z0-9_:-]", "", str(agent).lower())[:40] or "main"
+    row = "\t".join((time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), rule, agent, action)) + "\n"
+    base = os.path.join(data_dir(), repository_key(project))
+    with Turn(base + ".lock"):
+        with open(base + ".tsv", "ab") as f:
+            f.write(row.encode("ascii"))
+            size = f.tell()
+        if size > MAX_BYTES:
+            with open(base + ".tsv", "rb") as f:
+                rows = f.readlines()
+            tmp = base + ".tmp"
+            with open(tmp, "wb") as f:
+                f.writelines(rows[len(rows) // 2:])
+            os.replace(tmp, base + ".tsv")
+
+
+def counts(project):
+    """{rule id: {action: number, "last": time}} of the project's counter; a damaged line is left out."""
+    base = os.path.join(data_dir(), repository_key(project))
+    if not os.path.exists(base + ".tsv"):
+        return {}
+    with Turn(base + ".lock"):
+        with open(base + ".tsv", encoding="ascii", errors="replace") as f:
+            rows = f.read().split("\n")
+    out = {}
+    for row in rows:
+        part = row.split("\t")
+        if len(part) == 4 and ID_RE.match(part[1]) and part[3] in ACTIONS:
+            rule = out.setdefault(part[1], dict.fromkeys(ACTIONS, 0))
+            rule[part[3]] += 1
+            rule["last"] = part[0]
+    return out
+
+
+def total(rule):
+    return sum(rule[a] for a in ACTIONS)
+
+
+def load(tool):
+    """Another tool of this folder as a module, leaving no compiled file behind."""
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    sys.dont_write_bytecode = True
+    loader = SourceFileLoader(tool.replace("-", "_"), os.path.join(PLAYBOOK, "bin", tool))
+    mod = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def guards(project):
+    """(route-gate's rows and the project's, its permissions, the fault of its guards.json or None, hook on?)"""
+    gate, adoption = load("route-gate"), load("adoption-check")
+    rows, allowed, _, fault = gate.project_guards(project)
+    on = False
+    for folder, names in ((project, ("settings.local.json", "settings.json")), (os.path.expanduser("~"), ("settings.json",))):
+        for name in names:
+            try:
+                with open(os.path.join(folder, ".claude", name), encoding="utf-8-sig") as f:
+                    on |= adoption.hook_state(f.read()) is True
+            except (OSError, UnicodeDecodeError):
+                pass
+    return gate.ROWS + rows, allowed, fault, on
+
+
+def known_rule(rule, project):
+    if not ID_RE.match(rule):
+        return False
+    if rule in load("report-defect").playbook_rules():
+        return True
+    agent = os.path.join(project, "agent")
+    files = [os.path.join(project, "CLAUDE.md"), os.path.join(agent, "guards.json")]
+    for d in [agent] + sorted(e.path for e in os.scandir(agent) if e.is_dir()) if os.path.isdir(agent) else ():
+        files += [os.path.join(d, n) for n in sorted(os.listdir(d)) if n.endswith(".md")]
+    for path in files:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                if re.search(rf"(?<![A-Za-z0-9]){rule}(?![A-Za-z0-9])", f.read()):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def ranked(table):
+    return sorted(table, key=lambda r: (-total(table[r]), r))
+
+
+def session_line(project):
+    table = counts(project)
+    rows, allowed, fault, on = guards(project)
+    guarded = {r["id"] for r in rows}
+    head = [f"guards: {'on' if on else 'OFF (no route-gate hook in the settings)'} ({len(rows)} rows)"]
+    if fault:
+        head.append("agent/guards.json broken (bin/route-gate --rows)")
+    for p in allowed:
+        more = f" +{len(p['remotes']) - 1}" if len(p["remotes"]) > 1 else ""
+        head.append(f"{p['id']} relaxed for leased pushes to own topic branches of {p['remotes'][0][:60]}{more}")
+    top = ranked(table)
+    if top:
+        head.append("most broken: " + ", ".join(f"{r} {total(table[r])}" for r in top[:3]))
+    text = "; ".join(head)
+    bare = [r for r in top if total(table[r]) >= 2 and r not in guarded]
+    if bare:
+        text += "; needs a mechanism: "
+        for i, r in enumerate(bare):
+            item = (", " if i else "") + f"{r} {total(table[r])}"
+            if len(text) + len(item) + len(" +999 more") > MAX_LINE:
+                text += f" +{len(bare) - i} more"
+                break
+            text += item
+    return text[:MAX_LINE]
+
+
+def report(project):
+    table = counts(project)
+    rows, _, _, on = guards(project)
+    guarded = {r["id"] for r in rows}
+    for r in ranked(table):
+        c = table[r]
+        print(f"{r}  {total(c)} ({', '.join(f'{a} {c[a]}' for a in ACTIONS)})  last {c['last'][:10]}  "
+              f"guard row: {'yes' if r in guarded else 'no'}")
+    print(f"breaches: OK — {sum(total(c) for c in table.values())} breaches, {len(table)} rules, guards {'on' if on else 'off'}")
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    options, words = {"--project": ".", "--agent": None}, []
+    it = iter(argv)
+    for arg in it:
+        if arg.startswith("-"):
+            if arg not in options:
+                raise Usage(f"unknown argument {arg}")
+            options[arg] = next(it, None)
+            if not options[arg]:
+                raise Usage(f"{arg} needs a value")
+        else:
+            words.append(arg)
+    project = os.path.abspath(options["--project"])
+    if not os.path.isdir(project):
+        raise Usage(f"no folder {options['--project']}")
+    if words[:1] != ["add"] and options["--agent"]:
+        raise Usage("--agent goes with add")
+    if not words:
+        report(project)
+    elif words == ["line"]:
+        print(session_line(project))
+    elif words[0] == "add" and len(words) == 2:
+        agent = options["--agent"] or "main"
+        if not re.match(r"[a-z0-9_:-]{1,40}$", agent):
+            raise Usage("--agent takes an agent type: at most 40 of a-z, 0-9, _ : -")
+        if not known_rule(words[1], project):
+            raise Usage(f"no rule {words[1]} in the playbook or in this project's rule files")
+        record(project, words[1], agent, "noticed")
+        print(f"breaches: OK — {words[1]} recorded")
+    else:
+        raise Usage("usage: breaches [add <rule id> [--agent TYPE] | line] [--project DIR]")
+    return 0
+
+
+def fault_record(e):
+    """With $PLAYBOOK_FAULT_DIR set: one crash record there, written by bin/report-defect. Never raises."""
+    import os
+    if not os.environ.get("PLAYBOOK_FAULT_DIR"):
+        return
+    try:
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        sys.dont_write_bytecode = True
+        here = os.path.dirname(os.path.abspath(__file__))
+        loader = SourceFileLoader("report_defect", os.path.join(here, "report-defect"))
+        mod = module_from_spec(spec_from_loader("report_defect", loader))
+        loader.exec_module(mod)
+        mod.crash(e, os.path.basename(__file__))
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    try:
+        code = main(sys.argv[1:])
+    except Usage as e:
+        print(f"breaches: ERROR — {e}")
+        code = 2
+    except Exception as e:
+        fault_record(e)
+        print(f"breaches: ERROR — {type(e).__name__}: {e}")
+        code = 2
+    sys.stdout.flush()
+    sys.exit(code)
