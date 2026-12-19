@@ -959,7 +959,7 @@ def check_breaches(tmp):
         need(rc == code and last_line(out).startswith("breaches: " + ("OK" if not code else "ERROR")), f"{args}: exit {rc}, {tail(out + err)}")
     rc, out, _ = py("breaches", "--project", clone, env=env)
     need(rc == 0 and out.startswith("P7  2 (deny 0, ask 0, note 0, noticed 2)") and "guard row: no" in out.splitlines()[0] and
-         re.search(r"^CO6  1 .*guard row: yes$", out, re.M) and last_line(out) == "breaches: OK — 5 breaches, 4 rules, guards off",
+         any(re.match(r"CO6  1 .*guard row: yes$", x) for x in out.splitlines()) and last_line(out) == "breaches: OK — 5 breaches, 4 rules, guards off",
          f"the counts: {tail(out, 600)}")
     rc, out, _ = py("breaches", "line", cwd=proj, env=env)
     need(rc == 0 and out.count("\n") == 1 and out.startswith("guards: OFF") and "most broken: P7 2, CO12 1, CO6 1;" in out and
