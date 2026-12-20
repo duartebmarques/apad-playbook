@@ -390,7 +390,7 @@ def written(lines, control, cwd):
             files += [x for a in args if a != into for x in ((into, a), (into + "/" + re.split(r"[\\/]", a)[-1], a))]
         if files:
             d = folder_of(ln, lines, control, cwd)
-            folders = [d] if d else [cwd] + [absolute(cwd, x.words[-1]) for x in lines if re.match(CHANGE_FOLDER, x.text, re.I)]
+            folders = [d] if d else [cwd] + [absolute(cwd, x.words[-1]) for x in lines if x.words and re.match(CHANGE_FOLDER, x.text, re.I)]
             out += [(absolute(f, a), b and absolute(f, b)) for a, b in files for f in folders]
     return out
 
@@ -1065,9 +1065,12 @@ def find_hits(tool, inp, cwd):
             return question == "integration-branch" and "git did not answer, so this push may overwrite the integration branch"
     hits = guard_hits(ROWS + own, lines, rel, judge)
     # what is refused already needs no look at the committed rows
-    if not any(r["action"] == "deny" for r in hits) and (any(re.match(GIT_CHANGES, ln.text) for ln in lines) or any(
-            re.search(PERMISSION_FILE, f) for f in ([absolute(cwd, path)] if path else [f for f, _ in written(lines, control, cwd)]))):
-        hits += guard_hits(committed_rows(root, own), lines, rel, judge)
+    try:
+        if not any(r["action"] == "deny" for r in hits) and (any(re.match(GIT_CHANGES, ln.text) for ln in lines) or any(
+                re.search(PERMISSION_FILE, f) for f in ([absolute(cwd, path)] if path else [f for f, _ in written(lines, control, cwd)]))):
+            hits += guard_hits(committed_rows(root, own), lines, rel, judge)
+    except Exception as e:  # the hits already found stand
+        fault_record(e)
     return hits, root, fault, lines
 
 

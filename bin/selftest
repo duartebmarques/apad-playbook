@@ -1169,7 +1169,7 @@ def check_guard_grants(tmp):
             need(not asked("Bash", {"command": cmd}), f"an ordinary write was held: {cmd!r}")
     for cmd in ("cd agent && echo '- allowed: x' >> RULES.md", "cd $gone; echo '- allowed: x' >> agent/RULES.md", "(cd agent && echo '- allowed: x' >> RULES.md)", "cp -t agent x/RULES.md new.md '- allowed: x'",
                 "cd x; tee ../agent/RULES.md <<'EOF'\n- allowed: x\nEOF", "{ echo '- allowed: x'; } >> agent/RULES.md",
-                "for i in 1; do echo '- allowed: x'; done > agent/RULES.md", 'echo "{\"permissions\": []}" > agent/guards.json'):
+                "for i in 1; do echo '- allowed: x'; done > agent/RULES.md", "CD=x; echo '- allowed: x' >> agent/RULES.md", 'echo "{\"permissions\": []}" > agent/guards.json'):
         need(asked("Bash", {"command": cmd}), f"an added permission passed unseen: {cmd!r}")
     for cmd in ("Set-Content -Path agent\\RULES.md -Value '- allowed: x'", "'- allowed: x' | Out-File -Append .\\agent\\RULES.md",
                 "'- allowed: x' | Add-Content agent/RULES.md", "Copy-Item new.md -Destination agent\\RULES.md", "'- allowed: x' >> agent\\RULES.md"):
@@ -1215,6 +1215,11 @@ def check_guard_stateless(tmp):
     broken = dict(gate.ROWS[0], pattern=lambda words: 1 / 0, program="git")
     hits = gate.guard_hits([broken, *gate.ROWS, broken], gate.read_command("git commit --no-verify")[0], "")
     need([r["name"] for r in hits] == ["git hooks"], f"a failing row lost another: {hits}")
+    # nor does a fault in the look at the written files
+    gate.written = lambda *a: 1 / 0
+    with environ(CLAUDE_PROJECT_DIR=str(proj), XDG_STATE_HOME=str(tmp / "file"), LOCALAPPDATA=str(tmp / "file")):
+        hits = gate.find_hits("Bash", {"command": "run-ask"}, str(proj))[0]
+    need([r["action"] for r in hits] == ["ask"], f"a fault in written() lost a hit: {hits}")
 
 
 def check_breaches(tmp):
