@@ -13,7 +13,9 @@ It works only in temporary folders, opens no window and changes nothing outside 
   range with shell characters refused; with a stand-in reviewer program, the spending cap per call sized from the
   range between floor and ceiling (quick and deep) and named in the cost line, --budget overriding it, a negative or
   non-finite --budget refused, and a stop at the cap printing the cap and the --budget to rerun with;
-  bin/lock: take, BUSY, release (only your own), a stale file raced by 12 takers, a command under the lock,
+  bin/lock: take, BUSY, release (only your own), a stale lock raced by 12 takers, many rounds of takers with pauses
+  planted between their steps (free, stale, emptied and old-format locks: one winner each; never two inside the lock),
+  an older version's lock file held or stale as before, a folder that is no lock untouched, a command under the lock,
   and the hook: block, override, `take -- cmd` and chained commands blocked, stop tools allowed;
   bin/route-gate: a routed step is held back once naming its route file, never twice, never after the file was
   opened, never an unrouted step; each helper is told and reads for itself, apart from the coordinator and
@@ -425,6 +427,94 @@ def check_code_review_cap(tmp):
          f"a stop at the cap: exit {rc}, {first or tail(out + err)}")
 
 
+def lock_line(path):
+    """The line of a lock: in the one file of its folder."""
+    names = os.listdir(path)
+    need(len(names) == 1, f"{path.name} holds {names}")
+    return (path / names[0]).read_text(encoding="utf-8")
+
+
+# One of many takers at once. Every file-system step bin/lock makes is preceded and followed by a random pause, so each
+# gap between two steps is wide open: a tool that checks in one step and acts in the next lets two takers in.
+LOCK_TAKER = r"""
+import os, random, sys, time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+tool, folder, go, rounds, turns = sys.argv[1], sys.argv[2], float(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+loader = SourceFileLoader("lock_tool", tool)
+lock = module_from_spec(spec_from_loader("lock_tool", loader))
+loader.exec_module(lock)
+real_open, real_remove = os.open, os.remove
+def slow(f):
+    def step(*a, **k):
+        time.sleep(random.choice((0, 0.001, 0.004)))
+        try:
+            return f(*a, **k)
+        finally:
+            time.sleep(random.choice((0, 0.001, 0.004)))
+    return step
+for n in ("open", "rename", "remove", "rmdir", "mkdir", "listdir"):
+    setattr(os, n, slow(getattr(os, n)))
+me = os.getpid()
+for i in range(rounds):
+    time.sleep(max(0, go + i * 0.05 - time.time()))
+    if lock.try_take(os.path.join(folder, "r%d.lock" % i), me, 600, "t")[0]:
+        print("won", i)
+path, inside = os.path.join(folder, "turns.lock"), os.path.join(folder, "inside")
+for _ in range(turns):
+    end = time.time() + 120
+    while not lock.try_take(path, me, 600, "t")[0]:
+        if time.time() > end:
+            sys.exit("no turn in 120 s")
+        time.sleep(random.uniform(0, 0.01))
+    os.close(real_open(inside, os.O_CREAT | os.O_EXCL))   # fails when another taker is inside
+    time.sleep(0.002)
+    real_remove(inside)
+    lock.release(path, me)
+"""
+
+
+def check_lock_race(tmp, tool=BIN / "lock", takers=8, rounds=40, turns=6, folders=True):
+    """folders=False: only what an older bin/lock understands, to show that this check fails on one."""
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    line = f"pid={dead.pid} start=1 limit=10 owner=x\n"
+    d = tmp / "locks"
+    d.mkdir()
+    kinds = ("an older version's stale file", "a stale lock", "an emptied lock", "a free lock")
+    for i in range(rounds):
+        p = d / f"r{i}.lock"
+        if i % 4 == 0:
+            write(p, line)
+        elif i % 4 == 1 and folders:
+            write(p / f"{dead.pid}-1-{i:016x}", line)
+        elif i % 4 == 2 and folders:
+            p.mkdir()
+    write(d / f"r0.lock.new-{dead.pid}-{0:016x}" / f"{dead.pid}-1-{0:016x}", line)   # a taker killed half-way
+    go = time.time() + 1.5
+    procs = [subprocess.Popen([sys.executable, "-B", "-c", LOCK_TAKER, str(tool), str(d), str(go), str(rounds),
+                               str(turns)], stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(takers)]
+    won = {}
+    try:
+        for p in procs:
+            out, err = p.communicate(timeout=TIMEOUT)
+            need(p.returncode == 0, f"a taker stopped (two inside the lock?): {tail(err.decode('utf-8', 'replace'))}")
+            for ln in out.decode().splitlines():
+                won.setdefault(int(ln.split()[1]), []).append(p.pid)
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+    bad = [f"{kinds[i % 4]}: {len(won.get(i, []))}" for i in range(rounds) if len(won.get(i, [])) != 1]
+    need(not bad, f"{len(bad)} of {rounds} rounds without exactly one winner of {takers} takers ({'; '.join(bad[:4])})")
+    for i in range(rounds):
+        text = lock_line(d / f"r{i}.lock")
+        need(text.startswith(f"pid={won[i][0]} "), f"round {i}: won by {won[i][0]}, the lock says {text!r}")
+    left = sorted(set(os.listdir(d)) - {f"r{i}.lock" for i in range(rounds)})
+    need(not left, f"left beside the locks: {left}")
+
+
 def check_lock(tmp):
     env = {"PLAYBOOK_LOCK_DIR": str(tmp / "locks")}
 
@@ -438,7 +528,7 @@ def check_lock(tmp):
     need(rc == 0 and last_line(out).startswith("lock: OK"), f"free check: exit {rc}, {tail(out)}")
     rc, out, _ = lock("take", "hold", "--limit", 60, "--pid", os.getpid(), "--owner", "bench")
     need(rc == 0, f"take: exit {rc}, {tail(out)}")
-    text = (tmp / "locks" / "hold.lock").read_text(encoding="utf-8")
+    text = lock_line(tmp / "locks" / "hold.lock")
     need(re.fullmatch(rf"pid={os.getpid()} start=\d+ limit=60 owner=bench\n", text), f"lock file holds {text!r}")
     for args in (("check", "hold"), ("take", "hold", "--limit", 5)):
         rc, out, _ = lock(*args)
@@ -481,12 +571,29 @@ def check_lock(tmp):
               for _ in range(12)]
     oks = sum(p.wait(timeout=TIMEOUT) == 0 for p in takers)
     need(oks == 1, f"12 takers of a stale lock: {oks} got OK, want exactly 1")
-    os.remove(tmp / "locks" / "old.lock")
+    rc, out, _ = lock("release", "old", "--pid", os.getpid())
+    need(rc == 0 and os.listdir(tmp / "locks") == [], f"release after the race: exit {rc}, {tail(out)}, "
+         f"left {os.listdir(tmp / 'locks')}")
     write(tmp / "locks" / "old.lock", f"pid={dead.pid} start=1 limit=10 owner=x\n")
     probe = "import os,sys; sys.exit(7 if os.path.exists(os.path.join(os.environ['PLAYBOOK_LOCK_DIR'], 'old.lock')) else 0)"
     rc, out, _ = lock("take", "old", "--limit", 30, "--", sys.executable, "-c", probe)
     need(rc == 7, f"command under the lock: exit {rc} (want the command's 7), {tail(out)}")
     need(not (tmp / "locks" / "old.lock").exists(), "the lock was left after its command ended")
+    # an older version's file: held while its process runs or its limit lasts, or while it is still being written
+    for name, text, want in (("v1", f"pid={os.getpid()} start=1 limit=10 owner=x\n", 1), ("v2", "", 1),
+                             ("v3", f"pid={dead.pid} start={int(time.time())} limit=60 owner=x\n", 1)):
+        write(tmp / "locks" / (name + ".lock"), text)
+        for args in (("check", name), ("take", name, "--limit", 5)):
+            rc, out, _ = lock(*args)
+            need(rc == want and "BUSY" in out, f"an older lock file {text!r}: {args[0]} exit {rc}, {tail(out)}")
+    os.utime(tmp / "locks" / "v2.lock", (1, 1))
+    rc, out, _ = lock("take", "v2", "--limit", 5)
+    need(rc == 0, f"an old empty lock file: exit {rc}, {tail(out)}")
+    write(tmp / "mine" / "notes.txt", "keep\n")
+    for args in (("take", tmp / "mine", "--limit", 5), ("release", tmp / "mine", "--force")):
+        rc, out, _ = lock(*args)
+        need(rc == 2 and "is no lock" in out and (tmp / "mine" / "notes.txt").is_file(),
+             f"{args[0]} on a folder that is no lock: exit {rc}, {tail(out)}")
     rc, out, _ = lock("take", "x")
     need(rc == 2 and last_line(out).startswith("lock: ERROR"), f"usage error: exit {rc}, {tail(out)}")
 
@@ -1971,11 +2078,11 @@ def check_update_guards(tmp):
                        env={"UPDATE_PROJECT_TEST_EXIT_AFTER": "1"})
     need(rc == 9 and project_files(d) != snap, f"killed: the test switch did not stop after one write: {rc} {tail(out)}")
     lock = d / "agent" / ".update-backup" / "update.lock"
-    need(lock.is_file(), "killed: the stopped run left no lock")
+    need(lock.is_dir(), "killed: the stopped run left no lock")
     rc, out, last = up_run(d, "--undo", tmp / "bk-killed")
     need(rc == 3 and "another update" in last, f"killed: undo while the stopped run's lock is fresh: {last}")
-    lock.write_text(re.sub(r"start=\d+", "start=%d" % (time.time() - 60), lock.read_text(encoding="utf-8")),
-                    encoding="utf-8")  # 60 s later: past its limit, its process gone, so it is stale
+    (lock / os.listdir(lock)[0]).write_text(re.sub(r"start=\d+", "start=%d" % (time.time() - 60), lock_line(lock)),
+                                            encoding="utf-8")  # 60 s later: past its limit, its process gone, so it is stale
     rc, out, last = up_run(d, "--undo", tmp / "bk-killed")
     need(rc == 0 and project_files(d) == snap, f"killed: undo did not put the written file back: {last}")
     # a stale path: replaced in the template's positions, never in the user's own text
@@ -2245,6 +2352,7 @@ CHECKS = [
     ("code-review", check_code_review),
     ("code-review-cap", check_code_review_cap),
     ("lock", check_lock),
+    ("lock-race", check_lock_race),
     ("route-gate", check_route_gate),
     ("wait-guard", check_wait_guard),
     ("guard-rows", check_guard_rows),

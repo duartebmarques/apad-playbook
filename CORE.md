@@ -12,7 +12,7 @@ The user's current instruction > the project's rules (its CLAUDE.md or AGENTS.md
 - on-screen step: anything that opens a window, dialog or browser, plays sound or sends input.
 - heavy job: a build, benchmark, virtual machine or long test.
 - pending-restore marker: a file written before a temporary change to live data or settings, deleted after its undo.
-- lock: a file of `<playbook>/bin/lock` guarding one operation; the lock `hold` asks every agent to start no heavy job.
+- lock: made by `<playbook>/bin/lock`, guards one operation; the lock `hold` asks every agent to start no heavy job.
 - helper: an agent you start for one job.
 
 ## Routes: WHEN you are about to …, READ …
