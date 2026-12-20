@@ -2267,6 +2267,7 @@ CHECKS = [
 
 
 def main():
+    os.environ["PLAYBOOK_FAULT_DIR"] = ""  # planted faults are no crash reports of the session that runs this
     verbose = "--verbose" in sys.argv[1:]
     extra = [a for a in sys.argv[1:] if a != "--verbose"]
     if extra:
