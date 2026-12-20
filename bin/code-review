@@ -24,6 +24,7 @@ usage: code-review <range> [--prompt FILE] [--checks CMD] [--focus TEXT] [--leve
 --model    reviewer model; default {model_env} (quick) or {deep_env} (deep), else the program's own default.
 --allow-api-key  keep API-key variables in the reviewer's environment (default: removed, so the
            reviewer runs on the logged-in account and an API key is never billed by accident).
+           PLAYBOOK_REVIEW_API_KEY=keep does the same: a runner sets it when the user's own settings supply the key.
 Environment: {bin_env} = reviewer program (default `{bin_default}`), {model_env}, {deep_env}.
 
 Prints one line: `REVIEW: PASS`, `REVIEW: FINDINGS <n> (high <h>)` or `REVIEW: ERROR <why>`, then
@@ -404,7 +405,7 @@ def main(argv=None):
     ap.add_argument("--model")
     ap.add_argument("--budget", type=float)
     ap.add_argument("--no-model", action="store_true")
-    ap.add_argument("--allow-api-key", action="store_true")
+    ap.add_argument("--allow-api-key", action="store_true", default=os.environ.get("PLAYBOOK_REVIEW_API_KEY") == "keep")
     a = ap.parse_args(argv)   # usage errors exit 2 here
     if a.budget is not None and not (a.budget >= 0 and a.budget != float("inf")):   # nan fails >= too
         print(f"REVIEW: ERROR --budget must be a finite 0 or more USD, got {a.budget}", flush=True)
