@@ -76,12 +76,14 @@ def norm(label):
 def entries(text):
     """The labelled texts of a task file in order: {"label", "step", "text", "line", "end"}. `step` is N for a heading
     `Step N`, else None; `end` is the line after the last one that belongs to the entry."""
-    lines, marks, fence = text.splitlines(), [], None   # marks: (line, heading level or 0, label, step, text beside it)
+    lines, marks, fence, code = text.splitlines(), [], None, set()   # code: the lines of code blocks
+    # marks: (line, heading level or 0, label, step, text beside it)
     for n, line in enumerate(lines):
         mark = re.match(r" {0,3}(```|~~~)", line)
         if mark:
             fence = None if fence == mark.group(1) else fence or mark.group(1)
         if fence or mark:
+            code.add(n)
             continue
         h = re.match(r"(#{1,6})\s+(.*?)\s*#*$", line)
         step = h and re.match(r"(?:design )?step (\d+)\b(?:\s*\([^)]*\))?\s*[:.\u2014-]?\s*(.*)$", h.group(2), re.I)
@@ -107,7 +109,7 @@ def entries(text):
             for k in range(n + 1, end):
                 if lines[k].strip():
                     filled = True
-                elif filled:   # an empty line ends it, unless a list goes on below
+                elif filled and k not in code:   # an empty line ends it, unless a list goes on below
                     below = next((x for x in lines[k:end] if x.strip()), "")
                     if not re.match(r"\s*([-*+]|\d+[.)])\s|\s{2,}\S", below):
                         end = k
