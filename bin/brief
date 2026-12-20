@@ -79,9 +79,9 @@ def entries(text):
     lines, marks, fence, code = text.splitlines(), [], None, set()   # code: the lines of code blocks
     # marks: (line, heading level or 0, label, step, text beside it)
     for n, line in enumerate(lines):
-        mark = re.match(r" {0,3}(```|~~~)", line)
+        mark = re.match(r" {0,3}(`{3,}(?!.*`)|~{3,})", line)   # "```x```" on one line opens nothing
         if mark:
-            fence = None if fence == mark.group(1) else fence or mark.group(1)
+            fence = None if fence and mark.group(1).startswith(fence) else fence or mark.group(1)
         if fence or mark:
             code.add(n)
             continue

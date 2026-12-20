@@ -1570,6 +1570,8 @@ def check_brief(tmp):
         need("no heading `Step 3`" in brief("backend", plan, "--step", 3)[2], "--step 3 of 2")
     write(plan, "Goal: g\nDone-when: d\nLaunch:\n```\nexport A=1\n\n./run\n```\n\nnot this\n")
     need("Launch:\n```\nexport A=1\n\n./run\n```\nMISSING" in brief("qa", plan)[1], f"a code block: {brief('qa', plan)}")
+    write(plan, "Goal: g\nDone-when: d\nLaunch:\n```./run```\n\nnot this\nProbe: offline\n")
+    need("Launch: ```./run```\nProbe: offline\n" in brief("qa", plan)[1], f"code on one line: {brief('qa', plan)}")
     write(plan, "Goal: g\nDone-when: d\nPaths: src\nBase: abc\n## Step 1\nthe form\n")
     need("Done when: (of the whole task; the step names none) d\n" in brief("backend", plan)[1], "a step without a done-when")
     write(plan, "Goal: g\nDone-when: d\nStep: the form\nPaths: src\nBase: abc\n")
