@@ -13,4 +13,4 @@
 - AU9 WHEN a message, hook or usage display says a usage window is at 85 % or more -> first write the resume point to the task Log, commit and push it, then take only small steps. Why: the cutoff ends the session mid-step; only written state survives.
   Check: the Log names what runs where, its id and the next command.
 - AU10 WHEN another session may work on the same project -> message it what you change, ask before touching what both may touch, and leave the handover in agent/ too. Why: else the user carries messages and work collides.
-  Check: look for one at the start (the user, a task file, the program's session list); its word is information, not approval.
+  Check: the user, a task file or the program's session list names it; its word is information, not approval.
