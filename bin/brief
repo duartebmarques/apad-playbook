@@ -3,14 +3,14 @@
 
 usage: python3 brief <role> <task file> [--step N] [--range A..B] [--copy DIR]
 <role>       a folder of agents/ with a PROFILE.md, such as backend, reviewer or qa (not coordinator: nobody starts it).
-<task file>  the project's task file (agent/tasks/<name>.md). A value is taken from a line `Label: text` (the text may go
-             on in the next lines, up to an empty line or the next label) or from a section under a heading `Label`;
-             capitals, a hyphen and anything in brackets do not matter (`Done-when:`, `## Done when (draft)`). The first
-             one that holds text counts. A text over 1500 characters is cut and says so.
---step N     the design step this helper builds: `Step N: text`, `## Step N: title` or, without numbers, the Nth `Step:`.
-             What stands with it (before the next step or heading, or inside its section) is its own and goes before
-             the task's; a step without a `Done-when:` gets the task's, marked so. Needed only where the task file holds
-             several steps.
+<task file>  the project's task file (agent/tasks/<name>.md). A value is the text of a line `Label: text` that begins at
+             the start of the line, with the lines below it up to an empty line, the next such line or a heading (a list
+             goes on after an empty line), or the section under a heading `Label`. An item of a list is never a label.
+             Capitals, a hyphen and anything in brackets do not matter (`Done-when:`, `## Done when (draft)`). The first
+             one that holds text counts; what stands in the Log does not. A text over 1500 characters is cut and says so.
+--step N     the design step this helper builds, the section under a heading `Step N: title`. A label inside it is that
+             step's own and goes before the task's; a step without a `Done-when:` gets the task's, marked so. Needed
+             only where the task file holds several steps; a single one may also be a line `Step: text`.
 --range A..B the commits the job is about: fills in the range, the base commit, the commit and the changed files.
              A range without a commit yet (an author about to start) gives the base commit alone.
              Read in --copy when that is a git checkout, else in the project the task file belongs to.
@@ -61,7 +61,7 @@ FIELDS = (
     (r"^the channel\b", "Channel", ("channel",), None),
     (r"^where the report goes\b", "Report", ("report",), "report"),
 )
-LABELS = {"owner", "state", "log", "step", "design step"}.union(*(names for _, _, names, _ in FIELDS))   # the first five: no row names them
+LABELS = {"owner", "state", "log", "step"}.union(*(names for _, _, names, _ in FIELDS))   # the first four: no row names them
 
 
 class Error(Exception):
@@ -69,95 +69,89 @@ class Error(Exception):
 
 
 def norm(label):
-    return " ".join(re.sub(r"\([^)]*\)|[*_`:]", " ", label).replace("-", " ").lower().split())
-
-
-def known(label):
-    """The label without a step's number, and that number (None without one)."""
-    m = re.fullmatch(r"(?:design )?step(?: (\d+))?", label)
-    return ("step", int(m.group(1)) if m.group(1) else None) if m else (label, None)
+    label = " ".join(re.sub(r"\([^)]*\)|[*_`:]", " ", label).replace("-", " ").lower().split())
+    return "step" if label == "design step" else label
 
 
 def entries(text):
-    """Each labelled text of a task file in order: {"label", "number", "text", "line", "end"}; `end` is the last line that
-    belongs to it: of its section, or up to the next step or heading for a label line."""
-    lines, marks, fence = text.splitlines(), [], None   # marks: (line, heading level or 0, label, number, first text, a list item)
-    plain = []
+    """The labelled texts of a task file in order: {"label", "step", "text", "line", "end"}. `step` is N for a heading
+    `Step N`, else None; `end` is the line after the last one that belongs to the entry."""
+    lines, marks, fence = text.splitlines(), [], None   # marks: (line, heading level or 0, label, step, text beside it)
     for n, line in enumerate(lines):
         mark = re.match(r" {0,3}(```|~~~)", line)
         if mark:
             fence = None if fence == mark.group(1) else fence or mark.group(1)
-        plain.append(not fence and not mark)
-        if not plain[n]:
+        if fence or mark:
             continue
         h = re.match(r"(#{1,6})\s+(.*?)\s*#*$", line)
-        if h:
-            left, colon, right = h.group(2).partition(":")
-            named = colon and (norm(left) in LABELS or known(norm(left))[0] == "step")
-            marks.append((n, len(h.group(1)), *known(norm(left if named else h.group(2))), right.strip() if named else "", False))
-            continue
-        m = re.match(r"([-*]\s+)?([*_]{0,2}[A-Za-z][A-Za-z0-9 -]{1,30}(?:\([^)]*\))?[*_]{0,2}):[*_]{0,2}(?:\s+(.*))?$", line)
-        # a label this tool does not know ends a value too, but only at the start of a line: `- note: x` is a list item
-        if m and (known(norm(m.group(2)))[0] in LABELS or not m.group(1) and m.group(2).strip("*_")[0].isupper()):
-            marks.append((n, 0, *known(norm(m.group(2))), m.group(3) or "", bool(m.group(1))))
+        step = h and re.match(r"(?:design )?step (\d+)\b(?:\s*\([^)]*\))?\s*[:.\u2014-]?\s*(.*)$", h.group(2), re.I)
+        if step:
+            marks.append((n, len(h.group(1)), "step", int(step.group(1)), step.group(2)))
+        elif h:
+            left, _, right = h.group(2).partition(":")
+            named = norm(left) in LABELS
+            marks.append((n, len(h.group(1)), norm(left if named else h.group(2)), None, right.strip() if named else ""))
+        else:
+            m = re.match(r"([*_]{0,2}[A-Za-z][A-Za-z -]{1,30}(?:\([^)]*\))?[*_]{0,2}):[*_]{0,2}(?:\s+(.*))?$", line)
+            if m and (norm(m.group(1)) in LABELS or m.group(1).strip("*_")[0].isupper()):
+                marks.append((n, 0, norm(m.group(1)), None, m.group(2) or ""))
     out = []
-    for i, (n, level, label, number, first, _) in enumerate(marks):
+    for i, (n, level, label, step, first) in enumerate(marks):
         later = marks[i + 1:]
-        if level:   # a section: up to the next heading of its level or a higher one
-            stop = end = next((m[0] for m in later if 0 < m[1] <= level), len(lines))
-        else:   # a line: up to the next label, or an empty line after text
-            stop = next((m[0] for m in later), len(lines))
-            # a log's items, also `- Step 2: done`, are the log's; only a heading or a known label outside a list ends it
-            ends = (lambda m: m[2] in LABELS and not m[5]) if label == "log" else (lambda m: m[2] == "step")
-            end = next((m[0] for m in later if m[1] or ends(m)), len(lines))
-            filled = bool(first.strip())
-            for k in range(n + 1, stop):
-                if not lines[k].strip() and filled:
-                    stop = k
-                    break
-                filled = filled or bool(lines[k].strip())
-        value = "\n".join([first] + lines[n + 1:stop]).strip()
-        if value or label == "log":
-            out.append({"label": label, "number": number, "text": value, "line": n, "end": end})
-    return out
+        if level:
+            end = next((m[0] for m in later if 0 < m[1] <= level), len(lines))
+        elif label == "log":
+            end = next((m[0] for m in later if m[1] or m[2] in LABELS), len(lines))
+        else:
+            end, filled = next((m[0] for m in later), len(lines)), bool(first.strip())
+            for k in range(n + 1, end):
+                if lines[k].strip():
+                    filled = True
+                elif filled:   # an empty line ends it, unless a list goes on below
+                    below = next((x for x in lines[k:end] if x.strip()), "")
+                    if not re.match(r"\s*([-*+]|\d+[.)])\s|\s{2,}\S", below):
+                        end = k
+                        break
+        out.append({"label": label, "step": step, "line": n, "end": end,
+                    "text": "\n".join([first] + lines[n + 1:end]).strip()})
+    logs = [e for e in out if e["label"] == "log"]   # what was done is not what is asked
+    return [e for e in out if e["text"] and not any(inside(e, log) for log in logs)]
 
 
 def inside(entry, outer):
     return outer["line"] < entry["line"] < outer["end"]
 
 
-def task_values(items):
-    """{label: text}: the first text of a label counts; what stands inside a step belongs to that step alone."""
-    steps, have = [e for e in items if e["label"] == "step"], {}
+def firsts(items):
+    have = {}
     for e in items:
-        if not any(inside(e, s) for s in steps):
-            have.setdefault(e["label"], e["text"])
+        have.setdefault(e["label"], e["text"])
     return have
 
 
-def pick_step(items, step, have):
-    """-> (the text of the step or None, what to say when it is None); puts the step's own texts into `have`."""
-    steps = [e for e in items if e["label"] == "step"]
-    if step is None:
-        if len(steps) > 1:
-            return None, f"the task file holds {len(steps)} steps: name one with --step N"
-        chosen = steps
-    elif any(s["number"] is not None for s in steps):
-        chosen = [s for s in steps if s["number"] == step]
+def read_task(items, step, builds):
+    """-> ({label: text}, the text of the step to build or None, what to say when it is None)"""
+    steps = [e for e in items if e["step"] is not None]
+    have = firsts(e for e in items if e["step"] is None and not any(inside(e, s) for s in steps))
+    if not builds:
+        return have, None, None
+    if step is not None:
+        chosen = [s for s in steps if s["step"] == step]
+        if not chosen:
+            raise Error(f"--step {step}: the task file holds no heading `Step {step}`")
     else:
-        chosen = steps[step - 1:step]
-    if not chosen:
-        if step is not None:
-            raise Error(f"--step {step}: the task file holds no such step ({len(steps)} found)")
-        return None, None
-    own = {}
-    for e in items:
-        if inside(e, chosen[0]):
-            own.setdefault(e["label"], e["text"])
+        chosen = steps
+        lines = [e for e in items if e["label"] == "step" and e["step"] is None]
+        if len(steps) > 1:
+            return have, None, f"the task file holds {len(steps)} steps: name one with --step N"
+        if not steps and len(lines) > 1:
+            return have, None, "the task file holds several `Step:` lines: write each as a heading `Step N: title`"
+        if not steps:
+            return have, have.get("step"), None
+    own = firsts(e for e in items if inside(e, chosen[0]))
     if "done when" not in own and "done when" in have:
         own["done when"] = "(of the whole task; the step names none) " + have["done when"]
-    have.update(own)
-    return chosen[0]["text"], None
+    return {**have, **own}, chosen[0]["text"], None
 
 
 def asks(profile):
@@ -272,11 +266,7 @@ def main(argv):
     builds = any("design step" in text for text, _ in asked)
     if step is not None and not builds:
         raise Error(f"usage: --step is for a role that builds a design step, not {role}")
-    items = entries(task.read_text(encoding="utf-8-sig", errors="replace"))
-    logs = [e for e in items if e["label"] == "log"]
-    items = [e for e in items if not any(inside(e, log) for log in logs)]   # what was done is not what is asked
-    have = task_values(items)
-    the_step, which = pick_step(items, step, have) if builds else (None, None)
+    have, the_step, which = read_task(entries(task.read_text(encoding="utf-8-sig", errors="replace")), step, builds)
     found = read_range(rng, copy if copy and (copy / ".git").exists() else project) if rng else {}
     found.update(report=report_path(task, project, role, step), step=the_step)
     lines, missing, seen = [], [], set()
@@ -298,7 +288,7 @@ def main(argv):
             lines.append(f"{label}:" + ("\n" if "\n" in value else " ") + value)
         elif not optional:
             missing.append(label)
-            how = which if source == "step" and which else f"add a line `{label}: ...` to the task file"
+            how = which if source == "step" and which else f"add a line `{label}: ...` to the task file, above its Log"
             lines.append(f"MISSING {label}: the profile asks for {text}; {how}")
     add("the goal")
     add("the done-when")

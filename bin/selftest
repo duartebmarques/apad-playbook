@@ -1540,18 +1540,19 @@ def check_brief(tmp):
     rc, text, last = brief("backend", task, "--copy", d / "src", "--range", "HEAD~1..")
     need(rc == 0 and last.startswith("brief: OK — backend, "), f"all there: exit {rc}, {last}: {text}")
     need("Step:\nThe form.\n\n### Detail\ny" in text and "[cut: the rest is in the task file]" in text and "y" * 1500 not in text
-         and "Start from: src/form.py\n" in text and f"Work in: {d / 'src'}\n" in text and "login-backend-2.md" in text
-         and "Done when:\n(of the whole task; the step names none) - it works" in text,
+         and "Start from: src/form.py\n" in text and f"Work in: {d / 'src'}\n" in text and "login-backend-2.md" in text,
          f"sections, the cut, --copy and a second report: {text}")
     rc, text, last = brief("backend", task, "--range", "HEAD..HEAD")   # an author about to start
     need(rc == 0 and f"Base: {head}\n" in text and "Range:" not in text, f"a range without a commit yet: {last}: {text}")
-    # several steps: each brief gets the step it is for with that step's own done-when; the task's for who judges it all
+    # several steps: each brief gets the step it is for with that step's own texts; the task's for who judges it all
     plan = d / "agent" / "tasks" / "plan.md"
-    body = ("Goal: g\nDone-when: all of it\nPaths: src\nBase: abc\n## Design\n{} 1: the store\nDone-when: one\n"
-            "{} 2: the page\nNeeds the store.\n\nDone-when: two\nPaths: src/page.py\n## Risks\nnone\n## Log\n- Step 2: done\n")
-    log = "Log:\n- Step 2: logged\n- Goal: logged\n"   # the log as a label line, above the design
-    for text in (body.format("### Step", "### Step"), log + body.format("### Step", "### Step"), body.format("Step", "Step"), body.replace("{} 1", "{}").replace(
-            "{} 2", "{}").format("Step", "Step")):
+    body = ("Goal: g\nDone-when:\n- all of it\n- Launch: opens fast\n\n- Step 3: no label either\nPaths: src\nBase: abc\n"
+            "Journey: a new user\nStep 1: opens it\n- Step 2: signs in\nLaunch: ./run\nProbe: offline\n## Design\n"
+            "### Step 1: the store\nDone-when: one\n### Step 2: the page\nNeeds the store.\n\nDone-when: two\n"
+            "Paths: src/page.py\n## Risks\nnone\n")
+    log = "- Step 2: logged\n- Goal: logged\n### Step 2: logged\n"
+    whole = "Done when:\n- all of it\n- Launch: opens fast\n\n- Step 3: no label either\n"
+    for text in (body + "## Log\n" + log, "Log:\n- Step 2: logged\nnote: logged\n" + body):
         write(plan, text)
         rc, out, last = brief("backend", plan, "--step", 2)
         need(rc == 0 and "the page\nNeeds the store." in out and "Done when: two\n" in out and "Start from: src/page.py\n" in out
@@ -1560,10 +1561,18 @@ def check_brief(tmp):
         out = brief("backend", plan, "--step", 1)[1]
         need("Done when: one\n" in out and "Start from: src\n" in out, f"--step 1 has another step's text: {out}")
         rc, out, last = brief("backend", plan)
-        need(rc == 1 and last.endswith("missing: Step") and "holds 2 steps: name one with --step N" in out
-             and "Done when: all of it\n" in out, f"two steps, none named: {last}: {out}")
-        need("Done when: all of it\n" in brief("qa", plan)[1], f"a step's done-when for qa: {brief('qa', plan)}")
-        need("no such step" in brief("backend", plan, "--step", 3)[2], "--step 3 of 2")
+        need(rc == 1 and last.endswith("missing: Step") and "holds 2 steps: name one with --step N" in out and whole in out,
+             f"two steps, none named: {last}: {out}")
+        rc, out, last = brief("qa", plan)
+        need(rc == 0 and whole in out and "Journey:\na new user\nStep 1: opens it\n- Step 2: signs in\n" in out
+             and "Launch: ./run\n" in out and "Probe: offline\n" in out, f"a journey with steps: {last}: {out}")
+        need("no heading `Step 3`" in brief("backend", plan, "--step", 3)[2], "--step 3 of 2")
+    write(plan, "Goal: g\nDone-when: d\nPaths: src\nBase: abc\n## Step 1\nthe form\n")
+    need("Done when: (of the whole task; the step names none) d\n" in brief("backend", plan)[1], "a step without a done-when")
+    write(plan, "Goal: g\nDone-when: d\nStep: the form\nPaths: src\nBase: abc\n")
+    need("Step: the form\n" in brief("backend", plan)[1] and brief("backend", plan)[0] == 0, f"one line: {brief('backend', plan)}")
+    write(plan, plan.read_text(encoding="utf-8") + "Step: the page\n")
+    need("several `Step:` lines" in brief("backend", plan)[1], f"two lines: {brief('backend', plan)}")
     need(brief("product", plan)[2].endswith("missing: Product, Users, Subject"), f"product: {brief('product', plan)}")
     rc, text, last = brief("reviewer", task)
     need(rc == 1 and last.endswith("missing: Range") and "prompt" not in text, f"reviewer without a range: {last}: {text}")
