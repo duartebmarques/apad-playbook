@@ -34,8 +34,10 @@ file agent/PIPELINE.md vu5xal5tw2q5yk4o
 first agent/PIPELINE.md c34ymnnhat733hzi
 version 4 docs(templates): the stage map anchors README.md and adds CHANGELOG.md
 file agent/PIPELINE.md ddixl5ojkrvc337r
-version 5 current
+version 5 docs(templates): LEARNINGS.md names the proposal; trims for room undone
 file agent/LEARNINGS.md pbpfsdmyjfx34mbx
 file agent/PIPELINE.md 5lf3vqwkh3fdty6a
 first agent/LEARNINGS.md rsy54w6st52yls2h
 first agent/PIPELINE.md rwle6dmsuwhn7ncl
+version 6 current
+block Playbook state: t3hvj34jm2yt2422

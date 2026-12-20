@@ -2225,6 +2225,7 @@ def check_update_guards(tmp):
          buf.getvalue(), f"race: {line}: {tail(buf.getvalue())}")
     # CLAUDE.md beside an AGENTS.md with the block: the agent program reads CLAUDE.md only, so the import is offered
     n = age_copy("v4", tmp / "both")
+    up_run(n, "--apply", "--safe")   # its block is current, so only where it stands is left to say
     (n / "CLAUDE.md").rename(n / "AGENTS.md")
     write(n / "CLAUDE.md", "# Notes\nKeep answers short.\n")
     commit_all(n)
