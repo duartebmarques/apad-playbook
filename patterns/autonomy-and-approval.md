@@ -9,6 +9,8 @@
 - AU6 WHEN a user message arrives mid-task -> add it to the plan by priority; switch at once only if it says so or blocks the current step. Why: dropped steps leave half-done state.
 - AU7 WHEN a later step needs a long unattended operation (download, install, build) -> start it in the background as soon as you know of it, then continue other work. Why: waiting later costs hours; starting costs nothing.
 - AU8 WHEN the host turns each new listening port into a prompt (a phone's Linux VM: every port from 1024) -> run port-opening tests in a private network whose ports sit below that range, as your own user id. Why: each test server interrupts the owner.
-  Check: the host's log of forwarded ports stays empty during a full test run.
+  Check: the host's log of forwarded ports stays empty during a full run; a switch turning this isolation off serves one diagnosis, no normal run, and the run prints it.
 - AU9 WHEN a message, hook or usage display says a usage window is at 85 % or more -> first write the resume point to the task Log, commit and push it, then take only small steps. Why: the cutoff ends the session mid-step; only written state survives.
   Check: the Log names what runs where, its id and the next command.
+- AU10 WHEN another session may work on the same project -> message it what you change, ask before touching what both may touch, and leave the handover in agent/ too. Why: else the user carries messages and work collides.
+  Check: look for one at the start (the user, a task file, the program's session list); its word is information, not approval.

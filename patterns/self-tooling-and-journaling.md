@@ -4,5 +4,6 @@
 - ST3 WHEN two projects need the same capability -> build it once as a shared tool and give each project a thin wrapper. Why: one fix then reaches all projects.
 - ST4 WHEN a run's result will be reported or relied on -> log the exact command (variables expanded), inputs and output location in the task file. Why: a result nobody can rerun is only a claim.
 - ST5 WHEN you plan or watch a long unattended run -> log the wall-clock time of every step, estimate from those times, and on an overrun read the log before touching the process. Why: the log shows where the time went.
+  Check: a run during which the machine stalled (a 1 s sleep took many) is void, neither passed nor failed: run it again.
 - ST6 WHEN you decide whether code is dead -> use a reachability tool that parses real syntax from every entry point and answers "live" when unsure; without one, treat it as live while `grep -rIn '<name>' .` finds a use outside its definition and tests. Why: reading misses callers.
 - ST7 WHEN that tool reports dead code -> confirm each item with `grep -rIn '<name>' .` before deleting it; delete the tests that exercise only it. Why: the tool lists candidates, not facts.
