@@ -23,9 +23,11 @@ in force there.
 
 The file: breaches/<repository>.tsv in the folder agentic-pipeline-playbook of the user's local data folder, as for
 bin/route-gate; on this machine only. One line per breach: time (UTC), rule id, agent type (`main` for the session the
-user talks to), action, separated by tabs. Never the command. <repository> is the repository's first commit, so all its
-clones count together; a folder without one (no git, no commit, a shallow clone) counts by its path. Over 64 KB the
-older half is dropped. Writers and readers take turns by a lock on <repository>.lock, freed when a process ends.
+user talks to), action, separated by tabs. Never the command. Over 64 KB the older half of these lines is
+replaced by one line per rule and action: the last time, the rule, `*`, the action, the number. So no count is lost.
+<repository> is the repository's first commit, so all its clones count together; a folder without one (no git, no commit,
+a shallow clone) counts by its path. Writers and readers take turns by a lock on <repository>.lock, freed when a process
+ends.
 Standard library only; Linux, macOS and Windows.
 """
 import hashlib
@@ -33,6 +35,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 PLAYBOOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -40,6 +43,7 @@ ACTIONS = ("deny", "ask", "note", "noticed")
 ID_RE = re.compile(r"[A-Z]{1,3}\d{1,3}$")
 MAX_BYTES = 64 * 1024
 MAX_LINE = 300
+GIT_SECONDS = 10.0  # for all git calls of one count together; bin/route-gate lowers it
 LOCK_WAIT = 3.0   # seconds a writer waits for its turn; a turn takes milliseconds
 
 
@@ -59,12 +63,17 @@ def data_dir():
 
 def repository_key(project):
     """The repository's first commit, or `path-<hash>` where there is none to read."""
+    end = time.monotonic() + GIT_SECONDS
+
     def git(*args):
-        try:
-            r = subprocess.run(["git", "-C", project or ".", *args], capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
-        except (OSError, subprocess.SubprocessError):
-            return ""
-        return r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else ""
+        with tempfile.TemporaryFile() as out:  # no pipe: on Windows a child of a stopped git would keep it open
+            try:
+                r = subprocess.run(["git", "-C", project or ".", *args], stdin=subprocess.DEVNULL, stdout=out,
+                                   stderr=subprocess.DEVNULL, timeout=max(0.01, end - time.monotonic()))
+            except (OSError, subprocess.SubprocessError):
+                return ""
+            out.seek(0)
+            return out.read().decode("utf-8", "replace").strip() if r.returncode == 0 else ""
     if git("rev-parse", "--is-shallow-repository") == "false":
         first = git("rev-list", "--max-parents=0", "--first-parent", "HEAD").split("\n")[-1]
         if re.match(r"[0-9a-f]{40,64}$", first):
@@ -115,12 +124,28 @@ def record(project, rule, agent, action):
             f.write(row.encode("ascii"))
             size = f.tell()
         if size > MAX_BYTES:
-            with open(base + ".tsv", "rb") as f:
-                rows = f.readlines()
+            with open(base + ".tsv", encoding="ascii", errors="replace") as f:
+                rows = [r for r in map(breach, f) if r]
+            single = [r for r in rows if r[2] != "*"]  # oldest first, as they were added
+            totals = {}
+            for when, rid, _, act, n in [r for r in rows if r[2] == "*"] + single[:len(single) // 2]:
+                last, so_far = totals.get((rid, act), ("", 0))
+                totals[rid, act] = max(last, when), so_far + n
             tmp = base + ".tmp"
-            with open(tmp, "wb") as f:
-                f.writelines(rows[len(rows) // 2:])
+            with open(tmp, "w", encoding="ascii", errors="replace", newline="\n") as f:
+                f.writelines(f"{when}\t{rid}\t*\t{act}\t{n}\n" for (rid, act), (when, n) in totals.items())
+                f.writelines("\t".join(r[:4]) + "\n" for r in single[len(single) // 2:])
             os.replace(tmp, base + ".tsv")
+
+
+def breach(line):
+    """(time, rule id, agent, action, number) of a line of the counter file, None for a damaged one."""
+    part = line.rstrip("\n").split("\t")
+    if len(part) == 4:
+        part.append("1")
+    if len(part) != 5 or not ID_RE.match(part[1]) or part[3] not in ACTIONS or not re.match(r"\d{1,9}$", part[4]):
+        return None
+    return (*part[:4], int(part[4]))
 
 
 def counts(project):
@@ -130,14 +155,12 @@ def counts(project):
         return {}
     with Turn(base + ".lock"):
         with open(base + ".tsv", encoding="ascii", errors="replace") as f:
-            rows = f.read().split("\n")
+            rows = [r for r in map(breach, f) if r]
     out = {}
-    for row in rows:
-        part = row.split("\t")
-        if len(part) == 4 and ID_RE.match(part[1]) and part[3] in ACTIONS:
-            rule = out.setdefault(part[1], dict.fromkeys(ACTIONS, 0))
-            rule[part[3]] += 1
-            rule["last"] = part[0]
+    for when, rid, _, act, n in rows:
+        rule = out.setdefault(rid, dict.fromkeys(ACTIONS, 0))
+        rule[act] += n
+        rule["last"] = max(rule.get("last", ""), when)
     return out
 
 
@@ -159,7 +182,11 @@ def load(tool):
 def guards(project):
     """(route-gate's rows and the project's, its permissions, the fault of its guards.json or None, hook on?)"""
     gate, adoption = load("route-gate"), load("adoption-check")
-    rows, allowed, _, fault = gate.project_guards(project)
+    rows, _, _, fault = gate.project_guards(project)
+    try:
+        allowed = gate.permissions_in_force(project)
+    except gate.NoAnswer:
+        allowed = []
     on = False
     for folder, names in ((project, ("settings.local.json", "settings.json")), (os.path.expanduser("~"), ("settings.json",))):
         for name in names:
