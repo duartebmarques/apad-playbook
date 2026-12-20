@@ -36,6 +36,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   line within 300 characters, 8 writers at once, the size cap, and a refusal that stands when the counter breaks;
   bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
   OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
+  bin/brief: each profile's `Gets` fields known to it, filled in from labels, sections and a git range, each missing one
+  named, the report beside the tasks and never an existing file, wrong usage refused;
   bin/stages: a fixture project's stage map gives the due stages in pipeline order (rename, nested pattern,
   file-name pattern, a folder pattern only at the project root, no change, product between ux and release), the default map without one, and
   ERROR on an unknown stage or a bad range; the stderr WARN line for changed work no pattern matches (not for
@@ -659,6 +661,9 @@ def check_route_gate(tmp):
     need(rc == 0, f"reading a code file was held: exit {rc}, {tail(err)}")
     rc, _, err = gate(dict(call("h10", "Edit", file_path="/work/proj/src/app.ts"), cwd="/work/proj", agent_type="coordinator"))
     need(rc == 2 and "coordinator" in err, f"a session started as the coordinator was not held: exit {rc}, {tail(err)}")
+    rc, _, err = gate(dict(call("h11", "Agent", prompt="x"), cwd="/work/proj"))
+    need(rc == 2 and "delegation-and-advisers.md" in err and str(BIN / "brief") in err,
+         f"the first start of a helper was not held naming bin/brief: exit {rc}, {tail(err)}")
     # a helper's calls carry the coordinator's session_id plus its own agent_id: each keeps its own told and read
     pytest = {"command": "python3 -m pytest -q"}
     for sid, first, then in (("p1", {}, {"agent_id": "x1"}), ("p2", {"agent_id": "x1"}, {}),
@@ -1496,6 +1501,58 @@ def check_strays(tmp):
                     pass
 
 
+def check_brief(tmp):
+    """bin/brief fills in what a role's profile asks for, from the task file and a range, and names what is missing."""
+    d, b = tmp / "proj", load_module("brief")
+    roles = sorted(p.parent.name for p in (PB / "agents").glob("*/PROFILE.md"))
+    for role in set(roles) - {"coordinator"}:   # a profile that asks for something new needs a row in the tool
+        for text, _ in b.asks(PB / "agents" / role / "PROFILE.md"):
+            need(any(re.search(row[0], text) for row in b.FIELDS), f"bin/brief knows no field for {role}: {text!r}")
+    d.mkdir()
+    git(d, "init", "-q")
+    write(d / "src" / "a.py", "x\n")
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "-m", "test: base")
+    write(d / "src" / "b c.py", "x\n")
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "-m", "test: change")
+    base, head = (git(d, "rev-parse", r).strip()[:12] for r in ("HEAD~1", "HEAD"))
+    task = d / "agent" / "tasks" / "login.md"
+
+    def brief(*args):
+        rc, out, err = py("brief", *args)
+        lines = out.strip().splitlines()
+        return rc, "\n".join(lines[:-1]) + "\n", lines[-1] if lines else tail(err)
+    write(task, "# Task: login\nGoal: people sign in\nwith one click.\nOwner: backend\n\nDone-when (agreed):\n- it works\n"
+          "- note: also offline\nLater: nothing\n\n```\nStep: an example in a code block\n```\n## Log\n- started\n")
+    rc, text, last = brief("backend", task, "--range", "HEAD~1..HEAD")
+    need(rc == 1 and last == "brief: INCOMPLETE — 1 missing: Step" and "MISSING Step: the profile asks for the design step" in text,
+         f"a missing field: exit {rc}, {last}: {text}")
+    for want in (f"Read {PB / 'agents' / 'backend' / 'PROFILE.md'} first", f"Task file: {task}\n", f"Work in: {d}\n",
+                 "Goal:\npeople sign in\nwith one click.\n", "Done when:\n- it works\n- note: also offline\nMISSING",
+                 f"Base: {base}\n", "Start from: src/b c.py\n", f"Range: {base}..{head} (1 commit)\n",
+                 f"Report: {d / 'agent' / 'review' / 'login-backend.md'}\n"):
+        need(want in text, f"the brief lacks {want!r}: {text}")
+    need("nothing" not in text and "Owner" not in text and "example" not in text, f"text of another label: {text}")
+    write(task, task.read_text(encoding="utf-8") + "## Step 2\nnot this\n## Design step\nThe form.\n\n### Detail\n" + "y" * 2000 +
+          "\n## Start from\nsrc/form.py\n")
+    write(d / "agent" / "review" / "login-backend.md", "an earlier report\n")
+    rc, text, last = brief("backend", task, "--copy", d / "src", "--range", "HEAD~1..")
+    need(rc == 0 and last.startswith("brief: OK — backend, "), f"all there: exit {rc}, {last}: {text}")
+    need("Step:\nThe form.\n\n### Detail\ny" in text and "[cut: the rest is in the task file]" in text and "y" * 1500 not in text
+         and "Start from: src/form.py\n" in text and f"Work in: {d / 'src'}\n" in text and "login-backend-2.md" in text,
+         f"sections, the cut, --copy and a second report: {text}")
+    rc, text, last = brief("reviewer", task)
+    need(rc == 1 and last.endswith("missing: Range") and "prompt" not in text, f"reviewer without a range: {last}: {text}")
+    need(brief("qa", task)[2] == "brief: INCOMPLETE — 3 missing: Journey, Launch, Probe", f"qa: {brief('qa', task)}")
+    for args, why in ((("coordinator", task), "no helper role"), (("backend", d / "none.md"), "no task file"), (("qa",), "usage"),
+                      (("qa", task, "--copy", d / "none"), "--copy is not a folder"), (("qa", task, "--x"), "unexpected argument"),
+                      (("qa", task, "--range", "HEAD"), "takes A..B"), (("qa", task, "--range", "--all..HEAD"), "takes A..B"),
+                      (("qa", task, "--range", "nope..HEAD"), "no commit nope"), (("qa", task, "--range", "HEAD..HEAD"), "no commit")):
+        rc, text, last = brief(*args)
+        need(rc == 2 and last.startswith("brief: ERROR — ") and why in last, f"{args[0]} {args[2:]}: exit {rc}, {last}")
+
+
 def check_stages(tmp):
     d = tmp / "proj"
     d.mkdir()
@@ -2185,6 +2242,7 @@ def check_update_guards(tmp):
 CRASH_SITES = {
     "adoption-check": ("main", ["."], 2, "adoption-check: ERROR — RuntimeError"),
     "breaches": ("main", [], 2, "breaches: ERROR — RuntimeError"),
+    "brief": ("main", [], 2, "brief: ERROR — RuntimeError"),
     "code-review": ("review", ["HEAD~1..HEAD", "--no-model"], 2, "REVIEW: ERROR RuntimeError"),
     "idle-check": ("verdict", ["user"], 1, "idle-check: ERROR — RuntimeError"),
     "lock": ("state", ["check", "x"], 2, "lock: ERROR — RuntimeError"),
@@ -2370,6 +2428,7 @@ CHECKS = [
     ("guard-stateless", check_guard_stateless),
     ("breaches", check_breaches),
     ("strays", check_strays),
+    ("brief", check_brief),
     ("stages", check_stages),
     ("idle-check", check_idle_check),
     ("adoption-check", check_adoption),

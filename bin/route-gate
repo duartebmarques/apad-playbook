@@ -1340,6 +1340,9 @@ def untold(call, tool, inp, lines, fault):
     if todo:
         said.append(f"Playbook route for this step: read {', '.join(path_of(s) for s in todo)} first (once per session), "
                     "then repeat the step.")
+        if HELPERS[0] in todo:
+            said.append(f"A role's brief: python3 {os.path.join(PLAYBOOK, 'bin', 'brief')} <role> <task file> prints it and "
+                        "names what is missing.")
     return "\n".join(said)
 
 

@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""brief: print the brief for a helper of a role: its profile's path, the task, and each thing its `Gets` line asks for.
+
+usage: python3 brief <role> <task file> [--range A..B] [--copy DIR]
+<role>       a folder of agents/ with a PROFILE.md, such as backend, reviewer or qa (not coordinator: nobody starts it).
+<task file>  the project's task file (agent/tasks/<name>.md). A value is taken from a line `Label: text` (the text may go
+             on in the next lines, up to an empty line or the next label) or from a section under a heading `Label`;
+             capitals, a hyphen and anything in brackets do not matter (`Done-when:`, `## Done when (draft)`). The first
+             one that holds text counts. A text over 1500 characters is cut and says so.
+--range A..B the commits the job is about: fills in the range, the base commit, the commit and the changed files.
+             Read in --copy when that is a git checkout, else in the project the task file belongs to.
+--copy DIR   the folder the helper works in (a clone, a worktree or a frozen copy); default: the project.
+Printed: the brief, to hand over as it is, then one verdict line. It repeats no standing rule: those load by themselves,
+and the profile names the rest. What the profile asks for and nothing gives is a line `MISSING <label>: ...` naming the
+line to add to the task file. The report path is the task file's `Report:`, else a new file in the folder review/ beside
+its tasks/ folder.
+  brief: OK — <role>, <n> fields                     exit 0
+  brief: INCOMPLETE — <n> missing: <labels>          exit 1: fill them in and run it again, or add them to the brief
+  brief: ERROR — <why>                               exit 2 (bad usage, an unknown role, no such file, a bad range)
+Standard library only; Linux and Windows.
+"""
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+PB = Path(__file__).resolve().parent.parent
+CAP = 1500   # characters of one value
+FILES = 20   # changed files named
+# what a `Gets` line asks for (pattern) -> the label printed, the labels it has in a task file, where else it comes from
+FIELDS = (
+    (r"done-when", "Done when", ("done when",), None),
+    (r"^the goal\b", "Goal", ("goal",), None),
+    (r"^the constraints\b", "Constraints", ("constraints",), None),
+    (r"\bpaths to start from\b", "Start from", ("start from", "paths"), "files"),
+    (r"^the design step\b", "Step", ("step", "design step"), None),
+    (r"^the base commit\b", "Base", ("base", "base commit"), "base"),
+    (r"^the range\b", "Range", ("range",), "range"),
+    (r"^the review prompt path\b", "Review prompt", ("review prompt",), None),
+    (r"^the decision or behaviour change\b", "Change", ("change", "decision"), None),
+    (r"^the diff or paths\b", "Changed", ("changed", "paths"), "files"),
+    (r"^the spec file\b", "Spec", ("spec", "spec file"), None),
+    (r"^the (screens it changes|changed screens)\b", "Screens", ("screens", "changed screens"), None),
+    (r"^the sizes and systems\b", "Sizes", ("sizes", "sizes and systems"), None),
+    (r"^what the product is for\b", "Product", ("product",), None),
+    (r"^who uses it\b", "Users", ("users", "audience"), None),
+    (r"\bthe user's request\b", "Subject", ("subject", "request", "public texts"), None),
+    (r"^the journey\b", "Journey", ("journey",), None),
+    (r"^the launch command\b", "Launch", ("launch", "launch command"), None),
+    (r"^what to probe\b", "Probe", ("probe", "what to probe"), None),
+    (r"^the screenshot folder\b", "Screenshots", ("screenshots", "screenshot folder"), None),
+    (r"^the version\b", "Version", ("version",), None),
+    (r"^the commit\b", "Commit", ("commit",), "head"),
+    (r"^the release command\b", "Release command", ("release command",), None),
+    (r"^the channel\b", "Channel", ("channel",), None),
+    (r"^where the report goes\b", "Report", ("report",), "report"),
+)
+LABELS = {"owner", "state", "log"}.union(*(names for _, _, names, _ in FIELDS))   # the first three: asked for by no profile
+
+
+class Error(Exception):
+    pass
+
+
+def norm(label):
+    return " ".join(re.sub(r"\([^)]*\)|[*_`:]", " ", label).replace("-", " ").lower().split())
+
+
+def values(text):
+    """{label: text} of a task file; the first one with text wins."""
+    out, open_, fence = {}, [], None   # open_: [label, heading level (0: a label line), lines]
+
+    def close(level):
+        for item in [i for i in open_ if i[1] >= level or i[1] == 0]:
+            open_.remove(item)
+            value = "\n".join(item[2]).strip()
+            if value:
+                out.setdefault(item[0], value)
+    for line in text.splitlines():
+        mark = re.match(r" {0,3}(```|~~~)", line)
+        if mark:
+            fence = None if fence == mark.group(1) else fence or mark.group(1)
+        if not fence and not mark:
+            h = re.match(r"(#{1,6})\s+(.*?)\s*#*$", line)
+            if h:
+                close(len(h.group(1)))
+                for item in open_:   # the sections around it
+                    item[2].append(line)
+                open_.append([norm(h.group(2)), len(h.group(1)), []])
+                continue
+            m = re.match(r"([-*]\s+)?([*_]{0,2}[A-Za-z][A-Za-z -]{1,30}(?:\([^)]*\))?[*_]{0,2}):[*_]{0,2}(?:\s+(.*))?$", line)
+            # a label this tool does not know ends a value too, but only at the start of a line: `- note: x` is a list item
+            if m and (norm(m.group(2)) in LABELS or not m.group(1) and m.group(2).strip("*_")[0].isupper()):
+                close(9)
+                open_.append([norm(m.group(2)), 0, [m.group(3) or ""]])
+                for item in open_[:-1]:
+                    item[2].append(line)
+                continue
+            if not line.strip():
+                for item in [i for i in open_ if i[1] == 0 and any(x.strip() for x in i[2])]:
+                    open_.remove(item)
+                    out.setdefault(item[0], "\n".join(item[2]).strip())
+        for item in open_:
+            item[2].append(line)
+    close(0)
+    return out
+
+
+def asks(profile):
+    """The fields of the profile's `Gets` line, in order: [(text, optional)]"""
+    m = re.search(r"^Gets: (.+)$", profile.read_text(encoding="utf-8"), re.M)
+    if not m:
+        raise Error(f"{profile} has no `Gets:` line")
+    out = []
+    for part in m.group(1).rstrip(". ").split("; "):
+        # commas inside brackets belong to the field, and a list that ends in an alternative is one field
+        fields = [part] if ", or " in part else re.split(r",\s+(?![^()]*\))", part)
+        out += [(f.strip(), "when it is not the default" in f) for f in fields if f.strip()]
+    return out
+
+
+def git(folder, *args):
+    try:
+        r = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        raise Error("git not found (--range needs it)")
+    return r.returncode, r.stdout.decode("utf-8", "replace").strip()
+
+
+def read_range(rng, folder):
+    """-> {"range", "base", "head", "files"} as text for the brief"""
+    m = re.fullmatch(r"([^\s.-](?:(?!\.\.)\S)*?)(\.{2,3})((?!\.)\S*)", rng)
+    if not m:
+        raise Error(f"usage: --range takes A..B, not {rng}")
+    ids = []
+    for ref in (m.group(1), m.group(3) or "HEAD"):
+        rc, out = git(folder, "rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}")
+        if rc:
+            raise Error(f"--range: no commit {ref} in {folder}")
+        ids.append(out.splitlines()[-1])
+    if len(m.group(2)) == 3:
+        rc, out = git(folder, "merge-base", *ids)
+        if rc:
+            raise Error(f"--range: {m.group(1)} and {m.group(3) or 'HEAD'} share no history")
+        ids[0] = out
+    rc, count = git(folder, "rev-list", "--count", f"{ids[0]}..{ids[1]}")
+    rc2, names = git(folder, "diff", "--name-only", "-z", ids[0], ids[1])
+    if rc or rc2:
+        raise Error(f"--range: git could not read {rng} in {folder}")
+    if count == "0":
+        raise Error(f"--range: {rng} holds no commit")
+    names = [n for n in names.split("\0") if n]
+    more = f", and {len(names) - FILES} more" if len(names) > FILES else ""
+    return {"range": f"{ids[0][:12]}..{ids[1][:12]} ({count} commit{'' if count == '1' else 's'})", "base": ids[0][:12],
+            "head": ids[1][:12], "files": ", ".join(names[:FILES]) + more}
+
+
+def project_of(task):
+    """The folder whose agent/ holds the task file; else the git checkout around it; else its own folder."""
+    for p in task.parents:
+        if p.name == "agent":
+            return p.parent
+    return next((p for p in task.parents if (p / ".git").exists()), task.parent)
+
+
+def report_path(task, project, role):
+    folder = task.parent.parent / "review" if task.parent.name == "tasks" else project / "agent" / "review"
+    stem, n = f"{task.stem}-{role}", 1
+    path = folder / f"{stem}.md"
+    while path.exists():
+        n += 1
+        path = folder / f"{stem}-{n}.md"
+    return str(path)
+
+
+def cut(text):
+    return text if len(text) <= CAP else text[:CAP].rstrip() + " [cut: the rest is in the task file]"
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    args, rng, copy, rest = [], None, None, list(argv)
+    while rest:
+        a = rest.pop(0)
+        if a in ("--range", "--copy"):
+            if not rest:
+                raise Error(f"usage: {a} needs a value (see --help)")
+            if a == "--range":
+                rng = rest.pop(0)
+            else:
+                copy = rest.pop(0)
+        elif a.startswith("-"):
+            raise Error(f"usage: unexpected argument {a} (see --help)")
+        else:
+            args.append(a)
+    if len(args) != 2:
+        raise Error("usage: python3 bin/brief <role> <task file> [--range A..B] [--copy DIR]")
+    role = args[0]
+    roles = sorted(p.parent.name for p in (PB / "agents").glob("*/PROFILE.md") if p.parent.name != "coordinator")
+    if role not in roles:
+        raise Error(f"usage: no helper role {role} (roles: {' '.join(roles)})")
+    task = Path(os.path.abspath(args[1]))
+    if not task.is_file():
+        raise Error(f"no task file {task}")
+    project = project_of(task)
+    if copy is not None:
+        copy = Path(os.path.abspath(copy))
+        if not copy.is_dir():
+            raise Error(f"--copy is not a folder: {copy}")
+    profile = PB / "agents" / role / "PROFILE.md"
+    have = values(task.read_text(encoding="utf-8-sig", errors="replace"))
+    found = read_range(rng, copy if copy and (copy / ".git").exists() else project) if rng else {}
+    found["report"] = report_path(task, project, role)
+    lines, missing, seen = [], [], set()
+
+    def add(text, optional=False):
+        row = next((r for r in FIELDS if re.search(r[0], text)), None)
+        label, names, source = row[1:] if row else (text[:1].upper() + text[1:], (norm(text),), None)
+        if label in seen:
+            return
+        seen.add(label)
+        told, computed = next((have[n] for n in names if have.get(n)), None), found.get(source)
+        # a range given for this job is newer than what the task file says; a path or report named there is a choice
+        value = computed or told if source in ("range", "base", "head") else told or computed
+        if value:
+            value = cut(value)
+            lines.append(f"{label}:" + ("\n" if "\n" in value else " ") + value)
+        elif not optional:
+            missing.append(label)
+            lines.append(f"MISSING {label}: the profile asks for {text}; add a line `{label}: ...` to the task file")
+    add("the goal")
+    add("the done-when")
+    for text, optional in asks(profile):
+        add(text, optional)
+    if rng:
+        add("the range")
+    add("where the report goes")
+    print(f"You are the {role}. Read {profile} first and work by it.")
+    print(f"Task file: {task}")
+    print(f"Work in: {copy or project}")
+    print("\n".join(lines))
+    if missing:
+        print(f"brief: INCOMPLETE — {len(missing)} missing: {', '.join(missing)}")
+        return 1
+    print(f"brief: OK — {role}, {len(lines)} fields")
+    return 0
+
+
+def fault_record(e):
+    """With $PLAYBOOK_FAULT_DIR set: one crash record there, written by bin/report-defect. Never raises."""
+    import os
+    if not os.environ.get("PLAYBOOK_FAULT_DIR"):
+        return
+    try:
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        sys.dont_write_bytecode = True
+        here = os.path.dirname(os.path.abspath(__file__))
+        loader = SourceFileLoader("report_defect", os.path.join(here, "report-defect"))
+        mod = module_from_spec(spec_from_loader("report_defect", loader))
+        loader.exec_module(mod)
+        mod.crash(e, os.path.basename(__file__))
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    try:
+        code = main(sys.argv[1:])
+    except Error as e:
+        print(f"brief: ERROR — {e}")
+        code = 2
+    except KeyboardInterrupt:
+        print("brief: ERROR — interrupted")
+        code = 2
+    except BaseException as e:  # a crash must never look like a pass
+        fault_record(e)
+        print(f"brief: ERROR — {type(e).__name__}: {e}")
+        code = 2
+    sys.stdout.flush()
+    sys.exit(code)
