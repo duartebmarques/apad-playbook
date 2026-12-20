@@ -1552,7 +1552,8 @@ def check_brief(tmp):
             "Paths: src/page.py\n## Risks\nnone\n")
     log = "- Step 2: logged\n- Goal: logged\n### Step 2: logged\n"
     whole = "Done when:\n- all of it\n- Launch: opens fast\n\n- Step 3: no label either\n"
-    for text in (body + "## Log\n" + log, "Log:\n- Step 2: logged\nnote: logged\n" + body):
+    for text in (body + "## Log\n" + log, "Log:\n- Step 2: logged\nnote: logged\n" + body,
+                 body.replace("## Risks\nnone\n", "Log:\n- logged\n").replace("Paths: src\n", "Start from: src\n")):
         write(plan, text)
         rc, out, last = brief("backend", plan, "--step", 2)
         need(rc == 0 and "the page\nNeeds the store." in out and "Done when: two\n" in out and "Start from: src/page.py\n" in out
@@ -1580,7 +1581,7 @@ def check_brief(tmp):
     for args, why in ((("coordinator", task), "no helper role"), (("backend", d / "none.md"), "no task file"), (("qa",), "usage"),
                       (("qa", task, "--copy", d / "none"), "--copy is not a folder"), (("qa", task, "--x"), "unexpected argument"),
                       (("qa", task, "--range", "HEAD"), "takes A..B"), (("qa", task, "--range", "--all..HEAD"), "takes A..B"),
-                      (("qa", task, "--range", "nope..HEAD"), "no commit nope"), (("qa", task, "--step", 1), "not qa"),
+                      (("qa", task, "--range", "nope..HEAD"), "no commit nope"), (("qa", task, "--range", "HEAD..HEAD~1"), "swapped"), (("qa", task, "--step", 1), "not qa"),
                       (("backend", task, "--step", "0"), "--step takes")):
         rc, text, last = brief(*args)
         need(rc == 2 and last.startswith("brief: ERROR — ") and why in last, f"{args[0]} {args[2:]}: exit {rc}, {last}")

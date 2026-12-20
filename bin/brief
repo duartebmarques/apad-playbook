@@ -99,7 +99,7 @@ def entries(text):
     for i, (n, level, label, step, first) in enumerate(marks):
         later = marks[i + 1:]
         if level:
-            end = next((m[0] for m in later if 0 < m[1] <= level), len(lines))
+            end = next((m[0] for m in later if 0 < m[1] <= level or m[2] == "log"), len(lines))
         elif label == "log":
             end = next((m[0] for m in later if m[1] or m[2] in LABELS), len(lines))
         else:
@@ -130,11 +130,11 @@ def firsts(items):
 
 
 def read_task(items, step, builds):
-    """-> ({label: text}, the text of the step to build or None, what to say when it is None)"""
+    """-> ([{label: text} of the step, of the task], the text of the step to build or None, what to say when it is None)"""
     steps = [e for e in items if e["step"] is not None]
     have = firsts(e for e in items if e["step"] is None and not any(inside(e, s) for s in steps))
     if not builds:
-        return have, None, None
+        return [have], None, None
     if step is not None:
         chosen = [s for s in steps if s["step"] == step]
         if not chosen:
@@ -143,15 +143,15 @@ def read_task(items, step, builds):
         chosen = steps
         lines = [e for e in items if e["label"] == "step" and e["step"] is None]
         if len(steps) > 1:
-            return have, None, f"the task file holds {len(steps)} steps: name one with --step N"
+            return [have], None, f"the task file holds {len(steps)} steps: name one with --step N"
         if not steps and len(lines) > 1:
-            return have, None, "the task file holds several `Step:` lines: write each as a heading `Step N: title`"
+            return [have], None, "the task file holds several `Step:` lines: write each as a heading `Step N: title`"
         if not steps:
-            return have, have.get("step"), None
+            return [have], have.get("step"), None
     own = firsts(e for e in items if inside(e, chosen[0]))
     if "done when" not in own and "done when" in have:
         own["done when"] = "(of the whole task; the step names none) " + have["done when"]
-    return {**have, **own}, chosen[0]["text"], None
+    return [own, have], chosen[0]["text"], None
 
 
 def asks(profile):
@@ -195,6 +195,8 @@ def read_range(rng, folder):
     rc2, names = git(folder, "diff", "--name-only", "-z", ids[0], ids[1])
     if rc or rc2:
         raise Error(f"--range: git could not read {rng} in {folder}")
+    if count == "0" and ids[0] != ids[1]:
+        raise Error(f"--range: {rng} holds no commit: are its ends swapped?")
     if count == "0":
         return {"base": ids[0][:12]}
     names = [n for n in names.split("\0") if n]
@@ -280,7 +282,7 @@ def main(argv):
         if label in seen:
             return
         seen.add(label)
-        told, computed = next((have[n] for n in names if have.get(n)), None), found.get(source)
+        told, computed = next((h[n] for h in have for n in names if h.get(n)), None), found.get(source)
         # a range given for this job is newer than what the task file says; a path or report named there is a choice
         value = computed or told if source in ("range", "base", "head") else told or computed
         if value:
