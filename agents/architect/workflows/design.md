@@ -6,5 +6,5 @@ Use when: a change has no settled design, or the coordinator asks for one (coord
 4. Split the choice into steps, each small enough for one commit: what changes, which role does it (backend, frontend, docs), its done-when and the check that proves it (a test, a command and its expected line).
 5. Mark each step's operating-system specific part (CQ11) and each place where data is parsed or owned (CQ4).
 6. List the top risks with the step that retires each, and every question only the user can answer; a step blocked by a question waits, the others go on.
-7. Write the design to the file the brief names (default: the task file under `## Design`).
+7. Write the design to the file the brief names (default: the task file under `## Design`), each step as `### Step <n>: <title>` with a line `Done-when:`, which `bin/brief` reads.
 Verdict: last line `VERDICT: pass — <n> steps, <q> open questions` or `VERDICT: fail — <why no design settles>`.

@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """brief: print the brief for a helper of a role: its profile's path, the task, and each thing its `Gets` line asks for.
 
-usage: python3 brief <role> <task file> [--range A..B] [--copy DIR]
+usage: python3 brief <role> <task file> [--step N] [--range A..B] [--copy DIR]
 <role>       a folder of agents/ with a PROFILE.md, such as backend, reviewer or qa (not coordinator: nobody starts it).
 <task file>  the project's task file (agent/tasks/<name>.md). A value is taken from a line `Label: text` (the text may go
              on in the next lines, up to an empty line or the next label) or from a section under a heading `Label`;
              capitals, a hyphen and anything in brackets do not matter (`Done-when:`, `## Done when (draft)`). The first
              one that holds text counts. A text over 1500 characters is cut and says so.
+--step N     the design step this helper builds: `Step N: text`, `## Step N: title` or, without numbers, the Nth `Step:`.
+             Its own `Done-when:` (before the next step or heading, or inside its section) is the one printed; a step
+             without one gets the task's, marked so. Needed only where the task file holds several steps.
 --range A..B the commits the job is about: fills in the range, the base commit, the commit and the changed files.
+             A range without a commit yet (an author about to start) gives the base commit alone.
              Read in --copy when that is a git checkout, else in the project the task file belongs to.
 --copy DIR   the folder the helper works in (a clone, a worktree or a frozen copy); default: the project.
 Printed: the brief, to hand over as it is, then one verdict line. It repeats no standing rule: those load by themselves,
@@ -34,7 +38,7 @@ FIELDS = (
     (r"^the goal\b", "Goal", ("goal",), None),
     (r"^the constraints\b", "Constraints", ("constraints",), None),
     (r"\bpaths to start from\b", "Start from", ("start from", "paths"), "files"),
-    (r"^the design step\b", "Step", ("step", "design step"), None),
+    (r"^the design step\b", "Step", (), "step"),
     (r"^the base commit\b", "Base", ("base", "base commit"), "base"),
     (r"^the range\b", "Range", ("range",), "range"),
     (r"^the review prompt path\b", "Review prompt", ("review prompt",), None),
@@ -44,7 +48,7 @@ FIELDS = (
     (r"^the (screens it changes|changed screens)\b", "Screens", ("screens", "changed screens"), None),
     (r"^the sizes and systems\b", "Sizes", ("sizes", "sizes and systems"), None),
     (r"^what the product is for\b", "Product", ("product",), None),
-    (r"^who uses it\b", "Users", ("users", "audience"), None),
+    (r"\bwho uses it\b", "Users", ("users", "audience"), None),
     (r"\bthe user's request\b", "Subject", ("subject", "request", "public texts"), None),
     (r"^the journey\b", "Journey", ("journey",), None),
     (r"^the launch command\b", "Launch", ("launch", "launch command"), None),
@@ -56,7 +60,7 @@ FIELDS = (
     (r"^the channel\b", "Channel", ("channel",), None),
     (r"^where the report goes\b", "Report", ("report",), "report"),
 )
-LABELS = {"owner", "state", "log"}.union(*(names for _, _, names, _ in FIELDS))   # the first three: asked for by no profile
+LABELS = {"owner", "state", "log", "step", "design step"}.union(*(names for _, _, names, _ in FIELDS))   # the first five: no row names them
 
 
 class Error(Exception):
@@ -67,44 +71,88 @@ def norm(label):
     return " ".join(re.sub(r"\([^)]*\)|[*_`:]", " ", label).replace("-", " ").lower().split())
 
 
-def values(text):
-    """{label: text} of a task file; the first one with text wins."""
-    out, open_, fence = {}, [], None   # open_: [label, heading level (0: a label line), lines]
+def known(label):
+    """The label without a step's number, and that number (None without one)."""
+    m = re.fullmatch(r"(?:design )?step(?: (\d+))?", label)
+    return ("step", int(m.group(1)) if m.group(1) else None) if m else (label, None)
 
-    def close(level):
-        for item in [i for i in open_ if i[1] >= level or i[1] == 0]:
-            open_.remove(item)
-            value = "\n".join(item[2]).strip()
-            if value:
-                out.setdefault(item[0], value)
-    for line in text.splitlines():
+
+def entries(text):
+    """Each labelled text of a task file in order: {"label", "number", "text", "line", "end"}; `end` is the last line that
+    belongs to it: of its section, or up to the next step or heading for a label line."""
+    lines, marks, fence = text.splitlines(), [], None   # marks: (line, heading level or 0, label, number, first text)
+    plain = []
+    for n, line in enumerate(lines):
         mark = re.match(r" {0,3}(```|~~~)", line)
         if mark:
             fence = None if fence == mark.group(1) else fence or mark.group(1)
-        if not fence and not mark:
-            h = re.match(r"(#{1,6})\s+(.*?)\s*#*$", line)
-            if h:
-                close(len(h.group(1)))
-                for item in open_:   # the sections around it
-                    item[2].append(line)
-                open_.append([norm(h.group(2)), len(h.group(1)), []])
-                continue
-            m = re.match(r"([-*]\s+)?([*_]{0,2}[A-Za-z][A-Za-z -]{1,30}(?:\([^)]*\))?[*_]{0,2}):[*_]{0,2}(?:\s+(.*))?$", line)
-            # a label this tool does not know ends a value too, but only at the start of a line: `- note: x` is a list item
-            if m and (norm(m.group(2)) in LABELS or not m.group(1) and m.group(2).strip("*_")[0].isupper()):
-                close(9)
-                open_.append([norm(m.group(2)), 0, [m.group(3) or ""]])
-                for item in open_[:-1]:
-                    item[2].append(line)
-                continue
-            if not line.strip():
-                for item in [i for i in open_ if i[1] == 0 and any(x.strip() for x in i[2])]:
-                    open_.remove(item)
-                    out.setdefault(item[0], "\n".join(item[2]).strip())
-        for item in open_:
-            item[2].append(line)
-    close(0)
+        plain.append(not fence and not mark)
+        if not plain[n]:
+            continue
+        h = re.match(r"(#{1,6})\s+(.*?)\s*#*$", line)
+        if h:
+            left, colon, right = h.group(2).partition(":")
+            named = colon and (norm(left) in LABELS or known(norm(left))[0] == "step")
+            marks.append((n, len(h.group(1)), *known(norm(left if named else h.group(2))), right.strip() if named else ""))
+            continue
+        m = re.match(r"([-*]\s+)?([*_]{0,2}[A-Za-z][A-Za-z0-9 -]{1,30}(?:\([^)]*\))?[*_]{0,2}):[*_]{0,2}(?:\s+(.*))?$", line)
+        # a label this tool does not know ends a value too, but only at the start of a line: `- note: x` is a list item
+        if m and (known(norm(m.group(2)))[0] in LABELS or not m.group(1) and m.group(2).strip("*_")[0].isupper()):
+            marks.append((n, 0, *known(norm(m.group(2))), m.group(3) or ""))
+    out = []
+    for i, (n, level, label, number, first) in enumerate(marks):
+        later = marks[i + 1:]
+        if level:   # a section: up to the next heading of its level or a higher one
+            stop = end = next((m[0] for m in later if 0 < m[1] <= level), len(lines))
+        else:   # a line: up to the next label, or an empty line after text
+            stop = next((m[0] for m in later), len(lines))
+            end = next((m[0] for m in later if m[1] or m[2] == "step"), len(lines))
+            filled = bool(first.strip())
+            for k in range(n + 1, stop):
+                if not lines[k].strip() and filled:
+                    stop = k
+                    break
+                filled = filled or bool(lines[k].strip())
+        value = "\n".join([first] + lines[n + 1:stop]).strip()
+        if value:
+            out.append({"label": label, "number": number, "text": value, "line": n, "end": end})
     return out
+
+
+def inside(entry, outer):
+    return outer["line"] < entry["line"] < outer["end"]
+
+
+def task_values(items):
+    """{label: text}: the first text of a label counts; what a step says is done belongs to that step alone."""
+    steps, have = [e for e in items if e["label"] == "step"], {}
+    for e in items:
+        if e["label"] != "done when" or not any(inside(e, s) for s in steps):
+            have.setdefault(e["label"], e["text"])
+    return have
+
+
+def pick_step(items, step, have):
+    """-> (the text of the step or None, what to say when it is None); puts the step's own done-when into `have`."""
+    steps = [e for e in items if e["label"] == "step"]
+    if step is None:
+        if len(steps) > 1:
+            return None, f"the task file holds {len(steps)} steps: name one with --step N"
+        chosen = steps
+    elif any(s["number"] is not None for s in steps):
+        chosen = [s for s in steps if s["number"] == step]
+    else:
+        chosen = steps[step - 1:step]
+    if not chosen:
+        if step is not None:
+            raise Error(f"--step {step}: the task file holds no such step ({len(steps)} found)")
+        return None, None
+    own = next((e["text"] for e in items if e["label"] == "done when" and inside(e, chosen[0])), None)
+    if own:
+        have["done when"] = own
+    elif "done when" in have:
+        have["done when"] = "(of the whole task; the step names none) " + have["done when"]
+    return chosen[0]["text"], None
 
 
 def asks(profile):
@@ -149,7 +197,7 @@ def read_range(rng, folder):
     if rc or rc2:
         raise Error(f"--range: git could not read {rng} in {folder}")
     if count == "0":
-        raise Error(f"--range: {rng} holds no commit")
+        return {"base": ids[0][:12]}
     names = [n for n in names.split("\0") if n]
     more = f", and {len(names) - FILES} more" if len(names) > FILES else ""
     return {"range": f"{ids[0][:12]}..{ids[1][:12]} ({count} commit{'' if count == '1' else 's'})", "base": ids[0][:12],
@@ -182,14 +230,18 @@ def main(argv):
     if argv[:1] in (["-h"], ["--help"]):
         print(__doc__)
         return 0
-    args, rng, copy, rest = [], None, None, list(argv)
+    args, rng, copy, step, rest = [], None, None, None, list(argv)
     while rest:
         a = rest.pop(0)
-        if a in ("--range", "--copy"):
+        if a in ("--range", "--copy", "--step"):
             if not rest:
                 raise Error(f"usage: {a} needs a value (see --help)")
             if a == "--range":
                 rng = rest.pop(0)
+            elif a == "--step":
+                if not re.fullmatch(r"[1-9][0-9]{0,3}", rest[0]):
+                    raise Error(f"usage: --step takes a number from 1, not {rest[0]}")
+                step = int(rest.pop(0))
             else:
                 copy = rest.pop(0)
         elif a.startswith("-"):
@@ -197,7 +249,7 @@ def main(argv):
         else:
             args.append(a)
     if len(args) != 2:
-        raise Error("usage: python3 bin/brief <role> <task file> [--range A..B] [--copy DIR]")
+        raise Error("usage: python3 bin/brief <role> <task file> [--step N] [--range A..B] [--copy DIR]")
     role = args[0]
     roles = sorted(p.parent.name for p in (PB / "agents").glob("*/PROFILE.md") if p.parent.name != "coordinator")
     if role not in roles:
@@ -211,14 +263,25 @@ def main(argv):
         if not copy.is_dir():
             raise Error(f"--copy is not a folder: {copy}")
     profile = PB / "agents" / role / "PROFILE.md"
-    have = values(task.read_text(encoding="utf-8-sig", errors="replace"))
+    asked = asks(profile)
+    builds = any("design step" in text for text, _ in asked)
+    if step is not None and not builds:
+        raise Error(f"usage: --step is for a role that builds a design step, not {role}")
+    items = entries(task.read_text(encoding="utf-8-sig", errors="replace"))
+    logs = [e for e in items if e["label"] == "log"]
+    items = [e for e in items if not any(inside(e, log) for log in logs)]   # what was done is not what is asked
+    have = task_values(items)
+    the_step, which = pick_step(items, step, have) if builds else (None, None)
     found = read_range(rng, copy if copy and (copy / ".git").exists() else project) if rng else {}
-    found["report"] = report_path(task, project, role)
+    found.update(report=report_path(task, project, role), step=the_step)
     lines, missing, seen = [], [], set()
 
     def add(text, optional=False):
-        row = next((r for r in FIELDS if re.search(r[0], text)), None)
-        label, names, source = row[1:] if row else (text[:1].upper() + text[1:], (norm(text),), None)
+        rows = [r[1:] for r in FIELDS if re.search(r[0], text)] or [(text[:1].upper() + text[1:], (norm(text),), None)]
+        for row in rows:
+            fill(text, optional, *row)
+
+    def fill(text, optional, label, names, source):
         if label in seen:
             return
         seen.add(label)
@@ -230,12 +293,13 @@ def main(argv):
             lines.append(f"{label}:" + ("\n" if "\n" in value else " ") + value)
         elif not optional:
             missing.append(label)
-            lines.append(f"MISSING {label}: the profile asks for {text}; add a line `{label}: ...` to the task file")
+            how = which if source == "step" and which else f"add a line `{label}: ...` to the task file"
+            lines.append(f"MISSING {label}: the profile asks for {text}; {how}")
     add("the goal")
     add("the done-when")
-    for text, optional in asks(profile):
+    for text, optional in asked:
         add(text, optional)
-    if rng:
+    if found.get("range"):
         add("the range")
     add("where the report goes")
     print(f"You are the {role}. Read {profile} first and work by it.")
