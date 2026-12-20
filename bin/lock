@@ -175,29 +175,29 @@ def state(path):
     return judge(path, look(path))
 
 
+def unlink(path):
+    """Delete a file that may be gone already. A folder in its place stays."""
+    end = time.monotonic() + 2
+    while True:
+        try:
+            return os.remove(path)
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+            return
+        except PermissionError:
+            if os.path.isdir(path):   # what a folder gives on Windows and macOS
+                return
+            if os.name != "nt" or time.monotonic() > end:
+                raise
+            time.sleep(0.02)   # Windows: another process reads it at this moment
+
+
 def delete(path, seen):
     """Delete exactly the lock look() saw; a folder put in its place meanwhile stays (a stale file: clear_stale)."""
     kind, name, _ = seen
     if kind == "file":
-        try:
-            os.remove(path)   # refuses a folder, so never a lock of this version
-        except (FileNotFoundError, IsADirectoryError):
-            pass
-        except PermissionError:   # what a folder gives on Windows and macOS
-            if not os.path.isdir(path):
-                raise
-        return
-    end = time.monotonic() + 2
-    while name:
-        try:
-            os.remove(os.path.join(path, name))
-            break
-        except (FileNotFoundError, NotADirectoryError):
-            break
-        except PermissionError:   # Windows: another process reads it at this moment
-            if os.name != "nt" or time.monotonic() > end:
-                raise
-            time.sleep(0.02)
+        return unlink(path)   # never a lock of this version: that is a folder
+    if name:
+        unlink(os.path.join(path, name))
     try:
         os.rmdir(path)   # refused while it holds a file: then it is another owner's
     except OSError:
@@ -225,7 +225,7 @@ def clear_stale(path, seen):
             delete(path, seen)
     finally:
         try:
-            os.remove(mutex)
+            unlink(mutex)
         except OSError:
             pass
 
