@@ -746,12 +746,14 @@ def check_guard_rows(tmp):
     # switching the hooks off for one command passes in a test's repository under the temp folder, except for a push
     off, there = "git -c core.hooksPath=/dev/null commit -m x", (tmp / "r").as_posix()
     (tmp / "r").mkdir()
-    for cmd, cwd, want in ((off, there, []), (f"cd {there} && {off}", "~", []), (f"git -C {there} -c core.hooksPath= commit -m x", "~", []),
-                           (f"mkdir {there}/n && cd {there}/n && git init && {off}", "~", []), (off, "~", ["VC7"]),
-                           (f"S={there}; rm -rf $S/a && mkdir -p ${{S}}/a; cd $S && mkdir b; cd a; git init; {off}; cd ../b; GIT_AUTHOR_NAME=x {off}", "~", []),
-                           (f"(cd {there} && git init); {off}", "~", ["VC7"]), (f"cd $d && {off}", "~", ["VC7"]),
-                           (f"cd {there}; cd ~; {off}", "~", ["VC7"]), (off.replace("commit -m x", "push origin topic"), there, ["VC7"]),
-                           ("git commit --no-verify -m x", there, ["VC7"]), (f"GIT_DIR=x {off}", there, ["VC7"]), (f"{off} --no-verify", there, ["VC7"])):
+    named = f"git -C {there} -c core.hooksPath= commit -m x"
+    for cmd, cwd, want in [(c, there, []) for c in (off, f"git init && git add -A; {off}", "git -C n -c core.hooksPath= commit -m x")] + \
+            [(c, "~", []) for c in (named, f"cd x; {named}", f"git -c core.hooksPath= -C {there}/n commit -m x")] + \
+            [(c, "~", ["VC7"]) for c in (off, f"cd {there} && {off}", f"pushd {there} && git init; popd; {off}", f"(cd {there}); ({off})",
+                                         "git -C $d -c core.hooksPath= commit -m x", f"git -C {there}/../../../../../../x -c core.hooksPath= commit -m x")] + \
+            [(c, there, ["VC7"]) for c in (f"cd && {off}", f"cd ~; {off}", f"popd; {off}", f"({off})", f"env -C ~ {off}", f"GIT_DIR=x {off}",
+                                           f"git --git-dir=x -c core.hooksPath= commit -m x", f"{off} --no-verify", "git commit --no-verify -m x",
+                                           "git -C ~ -c core.hooksPath= commit -m x", "git -c core.hooksPath= push origin topic")]:
         with environ(CLAUDE_PROJECT_DIR=""):
             got = [r["id"] for r in gate.find_hits("Bash", {"command": cmd}, os.path.expanduser(cwd))[0]]
         need(got == want, f"{cmd!r} in {cwd}: hits {got}, want {want}")
@@ -974,22 +976,23 @@ def check_guard_permission(tmp):
     put(grant, more={"integration": ["next"]})
     need(verdict(f"{lease} origin next") == "deny", "the integration branch the project names was not refused")
     # what restricts is the union of the working tree and the remote's integration branch: a branch adds, never removes
-    put(grant, more={"integration": ["next"], "rows": [guard_row()]})
+    put(grant, more={"integration": ["next"], "rows": [guard_row(pattern="^git bisect")]})
     for local in ({}, {"integration": ["prod"], "rows": [guard_row(id="P2", pattern="^other$")]}, None):
         put(grant, share=False, more=local) if local is not None else (proj / "agent" / "guards.json").unlink()
-        need([verdict(c) for c in (f"{lease} origin next", "git push -f origin next", "TEST_NET=host make", "true")] == ["deny"] * 3 + [""],
+        need([verdict(c) for c in (f"{lease} origin next", "git push -f origin next", "git bisect start", "true")] == ["deny"] * 3 + [""],
              f"a name or row of the integration branch was lost with {local} in the working tree")
         need([verdict(c) for c in ("git push -f origin prod", "other")] == (["deny"] * 2 if local else ["ask", ""]), f"added on a branch: {local}")
-    popen = subprocess.Popen
-    subprocess.Popen = None  # any start of git fails now
+    popen, started = subprocess.Popen, []
+    subprocess.Popen = lambda *a, **kw: started.append(a) or popen(*a, **kw)
     try:
-        need(verdict("TEST_NET=host make") == "deny" and not verdict("ls"), "the committed rows were not kept")
+        need(not verdict("ls -la && git status && git log -3") and not started, "git was started for a command no limit concerns")
+        need(verdict("git bisect start") == "deny" and started, "the committed rows were not read")
     finally:
         subprocess.Popen = popen
     rc, out, _ = py("route-gate", "--rows", proj, env=env)
     need(rc == 0 and "P1 Test network: deny (agent/guards.json, only on the integration branch)" in out and "also next" in out, f"--rows: {tail(out)}")
     put(grant)
-    need(verdict("TEST_NET=host make") == "" and asks("git push -f origin next"), "what the integration branch dropped still counts")
+    need(verdict("git bisect start") == "" and asks("git push -f origin next"), "what the integration branch dropped still counts")
     rc, said, err = gate_call(tmp, f"{lease} origin main", cwd=proj, env=env)
     need(rc == 2 and err.startswith("Refused (CO6 integration branch): ") and "git revert" in err, f"exit {rc}, {said!r} {tail(err)}")
     # the current branch, resolved with git
@@ -1033,7 +1036,7 @@ def check_guard_branches(tmp):
 
     def told(folder, *args):
         return {"symbolic-ref": f"refs/heads/{at['cur']}", "rev-parse": f"refs/remotes/origin/{at['cur']}",
-                "for-each-ref": "refs/remotes/origin/stable"}[args[0]]
+                "for-each-ref": "refs/remotes/origin/stable", "show": None}[args[0]]
 
     def verdict(cmd):
         return max([r["action"] for r in gate.find_hits("Bash", {"command": cmd}, str(tmp))[0]], key=gate.ACTIONS.index, default="")
@@ -1164,7 +1167,7 @@ def check_guard_grants(tmp):
         for cmd in (way.format("agent/STATUS.md"), way.format("my-agent/RULES.md"), way.format("agent/RULES.md.bak"),
                     way.format("agent/RULES.md").replace("- allowed: x", "- WHEN c").replace("new.md", "plain.md")):
             need(not asked("Bash", {"command": cmd}), f"an ordinary write was held: {cmd!r}")
-    for cmd in ("cd agent && echo '- allowed: x' >> RULES.md", "f=agent; cd $f; echo '- allowed: x' >> RULES.md", "cd $gone; echo '- allowed: x' >> agent/RULES.md", "(cd agent && echo '- allowed: x' >> RULES.md)", "cp -t agent x/RULES.md new.md '- allowed: x'",
+    for cmd in ("cd agent && echo '- allowed: x' >> RULES.md", "cd $gone; echo '- allowed: x' >> agent/RULES.md", "(cd agent && echo '- allowed: x' >> RULES.md)", "cp -t agent x/RULES.md new.md '- allowed: x'",
                 "cd x; tee ../agent/RULES.md <<'EOF'\n- allowed: x\nEOF", "{ echo '- allowed: x'; } >> agent/RULES.md",
                 "for i in 1; do echo '- allowed: x'; done > agent/RULES.md", 'echo "{\"permissions\": []}" > agent/guards.json'):
         need(asked("Bash", {"command": cmd}), f"an added permission passed unseen: {cmd!r}")
@@ -1182,6 +1185,36 @@ def check_guard_grants(tmp):
         need(not asked(tool, inp), f"an ordinary edit was held: {tool} {inp}")
     rc, said, err = gate_call(tmp, "", tool="Write", cwd=proj, inp={"file_path": str(rules), "content": new})
     need(rc == 0 and said.startswith("ask Ask the user (AU3 new permission): ") and not err, f"as a whole call: exit {rc}, {said!r} {tail(err)}")
+
+
+def check_guard_stateless(tmp):
+    """Without a usable state folder every row still acts as it says; only the counter and what is told once are lost."""
+    proj = tmp / "proj"
+    need(run(["git", "init", "-q", "-b", "main", proj], env=GIT_ENV)[0] == 0, "git init failed")
+    write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(id="P4", name="Committed", pattern="^git bisect", action="ask")]}))
+    commit_all(proj)
+    git(proj, "update-ref", "refs/remotes/origin/main", "HEAD")
+    write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(name=a, pattern=f"^run-{a}$", action=a) for a in ("deny", "ask", "note")]}))
+    commands = {"integration branch": "git push -f origin main", "force-push": "git push -f origin topic", "remote deletion": "git push origin :topic",
+                "history rewrite": "git filter-branch --all", "unread push": "$(" * 99 + "git push", "new permission": "echo '- allowed: x' >> agent/RULES.md",
+                "git hooks": "git commit --no-verify", "git hooks path": "git config core.hooksPath /dev/null", "self-matching wait": "pgrep -f foo",
+                "stop by name": "pkill -f foo", "Committed": "git bisect start", **{a: f"run-{a}" for a in ("deny", "ask", "note")}}
+    want = dict({r["name"]: r["action"] for r in load_module("route-gate").ROWS}, Committed="ask", deny="deny", ask="ask", note="note")
+    need(set(want) == set(commands), f"rows without a command here: {sorted(set(want) ^ set(commands))}")
+    write(tmp / "file", "no folder")
+    bad = gate_env(tmp, XDG_STATE_HOME=str(tmp / "file"), LOCALAPPDATA=str(tmp / "file"))
+    for name, cmd in commands.items():
+        rc, said, err = gate_call(tmp, cmd, cwd=proj, env=bad)
+        got = "deny" if rc == 2 and f"{name})" in err else said.split(" ")[0] if rc == 0 and f"{name})" in said else f"exit {rc}, {said!r} {tail(err)}"
+        need(got == want[name], f"{cmd[:60]!r} without a state folder: {got}, want {want[name]}")
+    rc, said, err = gate_call(tmp, "", tool="Write", cwd=proj, env=bad, inp={"file_path": str(proj / "agent" / "RULES.md"), "content": "- allowed: x\n"})
+    need(rc == 0 and said.startswith("ask "), f"an editor's permission without a state folder: exit {rc}, {said!r} {tail(err)}")
+    need(gate_call(tmp, "pytest", cwd=proj, env=bad) == (0, "", ""), "a plain call without a state folder was held")
+    # a row that fails takes no other with it
+    gate = load_module("route-gate")
+    broken = dict(gate.ROWS[0], pattern=lambda words: 1 / 0, program="git")
+    hits = gate.guard_hits([broken, *gate.ROWS, broken], gate.read_command("git commit --no-verify")[0], "")
+    need([r["name"] for r in hits] == ["git hooks"], f"a failing row lost another: {hits}")
 
 
 def check_breaches(tmp):
@@ -2214,6 +2247,7 @@ CHECKS = [
     ("guard-branches", check_guard_branches),
     ("guard-permission", check_guard_permission),
     ("guard-grants", check_guard_grants),
+    ("guard-stateless", check_guard_stateless),
     ("breaches", check_breaches),
     ("strays", check_strays),
     ("stages", check_stages),

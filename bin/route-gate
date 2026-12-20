@@ -30,7 +30,8 @@ to read -> ask; AU3 an edit that adds a permission (an `- allowed:` line of agen
 agent/guards.json, of any repository) by an editor tool or a shell command -> ask, any other edit of these files passes;
 VC7 skipping the git hooks on commit, push, pull, merge, rebase or am, and a `git config` that unsets core.hooksPath or
 sets it to nothing or /dev/null -> deny (passed: reading it, setting it to a folder, and `git -c core.hooksPath=` for
-anything but a push in a repository under the system's temp folder); SG8 and SG10 a `pgrep -f` or `pkill -f` (also
+anything but a push in a repository under the system's temp folder, where `-C <path>` names it or the call's folder is
+there and the command holds no `cd`, `pushd`, `popd` or brackets); SG8 and SG10 a `pgrep -f` or `pkill -f` (also
 `-af`, `--full`) whose pattern the calling shell's own command line holds, so that it always finds that shell -> deny
 (passed: a bracket expression `'[f]oo'`, an anchored or whole match, a variable, no `-f`).
 Project rows: agent/guards.json of the project, UTF-8 JSON, at most 64 KB:
@@ -46,8 +47,9 @@ one tool call share 4 seconds; a git that is missing or does not answer in them 
 permission reaches the integration branch.
 They only add: no row changes a generic one and the strongest action wins. What restricts ("rows", "integration") holds as
 the union of the working tree and the files committed on the remote's integration branch (below), so a change on a branch
-can add a row or a name at once and take none away. A broken file is reported once per session and helper, naming the
-fault; its valid rows and all generic rows stay in force.
+takes no name and no row away; the committed ones are read for a git command that can change something and for a
+write to agent/RULES.md or agent/guards.json; any other command is judged by the rows of the working tree. A broken file is
+reported once per session and helper, naming the fault; its valid rows and all generic rows stay in force.
 One entry of that file loosens, and only what it spells out: a permission the user gave the project (CO6 takes one from
 agent/RULES.md that names the action). Beside "rows":
   "permissions": [{"id": "CO6", "scope": "lease-own-topic", "remotes": ["<host>/<owner>/<repository>"],
@@ -314,47 +316,6 @@ def committed_guards(root):
     return [], [], [], None
 
 
-def committed_limits(root):
-    """(rows, integration branches) of committed_guards(): what restricts holds also where the working tree lacks it.
-    Kept in the state folder until a remote ref changes, so that git is not started for every call."""
-    stamp = remote_stamp(root)
-    if not stamp:
-        return [], []
-    root = os.path.abspath(root)
-    path = os.path.join(state_dir(), "limits-" + re.sub(r"\W", "_", root)[-100:] + ".json")
-    try:
-        kept = json.loads(text_of(path) or "{}")
-        if kept.get("of") == [root, stamp]:
-            return kept["rows"], kept["integration"]
-    except (ValueError, KeyError, AttributeError):
-        pass
-    rows, _, named, _ = committed_guards(root)
-    try:
-        with open(f"{path}.{os.getpid()}.tmp", "w", encoding="utf-8") as f:
-            json.dump({"of": [root, stamp], "rows": rows, "integration": named}, f)
-        os.replace(f.name, path)
-    except OSError:
-        pass  # read anew at the next call
-    return rows, named
-
-
-def remote_stamp(root):
-    """The change times of what holds the remote-tracking refs, None where there are none; no git needed."""
-    while root and not os.path.exists(os.path.join(root, ".git")):
-        root = os.path.dirname(root) if os.path.dirname(root) != root else ""
-    d = os.path.join(root, ".git") if root else ""
-    if os.path.isfile(d):  # a worktree or submodule
-        d = os.path.join(root, text_of(d).partition("gitdir:")[2].strip())
-        d = os.path.join(d, text_of(os.path.join(d, "commondir")).strip())
-    times = []
-    for name in ("packed-refs", "refs/remotes/origin", "reftable") if d else ():
-        try:
-            times.append(os.stat(os.path.join(d, name)).st_mtime_ns)
-        except OSError:
-            times.append(0)
-    return times if any(times) else None
-
-
 def text_of(path):
     """The text of a file, '' when it cannot be read."""
     try:
@@ -414,9 +375,9 @@ def absolute(folder, path):
     return os.path.normpath(os.path.join(folder, os.path.expanduser(path.replace("\\", "/")))).replace("\\", "/")
 
 
-def written(lines, cwd):
+def written(lines, control, cwd):
     """[(file, the file copied there or "")] for every file the command writes by a redirection, WRITERS, `sed -i`,
-    `perl -i` or COPIERS, both absolute()."""
+    `perl -i` or COPIERS, both absolute(). Where the folder a line runs in cannot be told, each folder named counts."""
     out = []
     for ln in lines:
         name, args = (ln.words[:1] or [""])[0].lower(), [w for w in ln.words[1:] if w[:1] != "-"]
@@ -428,19 +389,20 @@ def written(lines, cwd):
                          if re.match(r"(?i)(-t|-dest\w*|--target-directory)$", w) or w.startswith("--target-directory=")), args[-1])
             files += [x for a in args if a != into for x in ((into, a), (into + "/" + re.split(r"[\\/]", a)[-1], a))]
         if files:
-            d = likely_folder(ln, lines, cwd) or cwd
-            out += [(absolute(d, a), b and absolute(d, b)) for a, b in files]
+            d = folder_of(ln, lines, control, cwd)
+            folders = [d] if d else [cwd] + [absolute(cwd, x.words[-1]) for x in lines if re.match(CHANGE_FOLDER, x.text, re.I)]
+            out += [(absolute(f, a), b and absolute(f, b)) for a, b in files for f in folders]
     return out
 
 
-def adds_permission(path, inp, cmd, lines, cwd):
+def adds_permission(path, inp, cmd, lines, control, cwd):
     """True when the call puts a permission that is not there yet into an agent/RULES.md or agent/guards.json."""
     def more(path, new):
         before, after = granted(path, text_of(path), new)
         return bool(after - before)
     if not path:
         said = re.search(r"""[-*] allowed:|permissions[\\`]?["']""", cmd)
-        return any(re.search(PERMISSION_FILE, f) and (said or source and more(f, text_of(source))) for f, source in written(lines, cwd))
+        return any(re.search(PERMISSION_FILE, f) and (said or source and more(f, text_of(source))) for f, source in written(lines, control, cwd))
     path = absolute(cwd, path)
     if not re.search(PERMISSION_FILE, path):
         return False
@@ -817,6 +779,7 @@ LEASE_OPTIONS = re.compile(r"--force-with-lease(=[^:]*(:[0-9a-f]{7,64})?)?$|--fo
 INTEGRATION = ("main", "master", "trunk", "develop", "development")
 SAME_BRANCH = (r"git (add|commit|status|log|diff|show|rev-parse|rev-list|ls-remote|ls-files|merge-base|stash|push)\b|"
                r"git rebase( --?[a-z][\w=-]*)* [^\s-]\S*$")  # they keep the branch, the remotes and the settings
+GIT_CHANGES = r"git (?!(status|log|diff|show|rev-parse|rev-list|ls-\w+|blame|grep|cat-file|describe)\b)"  # the others only read
 FETCH = r"git fetch( [\w./=-]+)*$"  # it also renews what a lease without a commit is compared with
 CHANGE_FOLDER = r"(cd|chdir|pushd|popd|set-location|push-location|pop-location|sl)\b"
 
@@ -831,40 +794,26 @@ class NoAnswer(Exception):
 
 def git_out(folder, *args):
     """git's output there, None when git says no; NoAnswer when it says nothing."""
-    import subprocess  # loaded only where needed: it costs a tenth of a call
-    import tempfile
+    import subprocess  # loaded only where needed: it costs a tenth of a call, and tempfile as much again
     global git_until
     git_until = git_until or time.monotonic() + GIT_SECONDS
-    left = git_until - time.monotonic()
-    if left <= 0:
-        raise NoAnswer("no time left for git")
     try:  # into a file, not a pipe: on Windows a child that a stopped git leaves behind would keep a pipe open
-        with tempfile.TemporaryFile() as out:
+        if hasattr(os, "memfd_create"):
+            out = open(os.memfd_create("git"), "w+b")
+        else:
+            import tempfile
+            out = tempfile.TemporaryFile()
+        with out:
             p = subprocess.Popen(["git", "-C", folder or ".", *args], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL)
-            try:
-                code = p.wait(timeout=left)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                raise NoAnswer("git did not answer")
+            while p.poll() is None:  # p.wait(timeout) looks less and less often: twice the time of a short call
+                if time.monotonic() > git_until:
+                    p.kill()
+                    raise NoAnswer("git did not answer")
+                time.sleep(0.0005)
             out.seek(0)
-            return None if code else out.read().decode("utf-8", "replace").strip()
+            return None if p.returncode else out.read().decode("utf-8", "replace").strip()
     except OSError as e:
         raise NoAnswer(f"git cannot run ({type(e).__name__})")
-
-
-def likely_folder(ln, lines, cwd):
-    """The folder a line most likely runs in: each `cd` before it taken as done, there or not, and a variable set to a plain
-    text as that text; '' when the text does not tell. For questions that a wrong guess does no harm to; else folder_of()."""
-    d, known, options = cwd, {}, " ".join(ln.before)
-    moves = [x for x in lines[:lines.index(ln)] if x.deep <= ln.deep]
-    for x in moves + [Line("cd", ["cd", v]) for o, v in zip(ln.before, ln.before[1:]) if o == "-C"]:
-        for m in re.finditer(r"^(\w+)=([^$`]*)$", x.text):
-            known[m.group(1)] = m.group(2)
-        if re.match(CHANGE_FOLDER, x.text, re.I):
-            to = re.sub(r"\$\{?(\w+)\}?", lambda m: known.get(m.group(1), m.group()), x.words[-1])
-            to = to if os.path.isabs(os.path.expanduser(to)) else d and d + "/" + to
-            d = "" if re.search(r"[$*?`]|/-$", to) or not to else absolute(cwd, to)
-    return "" if re.search(r"--(git-dir|work-tree)", options) else d
 
 
 def folder_of(ln, lines, control, cwd):
@@ -937,7 +886,7 @@ def forces_integration(ln, lines, control, cwd, root, named):
     shared = {"main", "master", *named}
     if ln.words[0] != "git":
         names = {w.split("git/refs/heads/", 1)[-1] for w in ln.words if "git/refs/heads/" in w}
-        return bool(names & shared or names and names & set(committed_limits(root)[1]))
+        return bool(names & shared or names and names & set(committed_guards(root)[2]))
     flags, remote, refs, _ = push_words(ln.words)
     every = bool(flags & {"--force", "--delete", "--force-if-includes"})
     if "--mirror" in flags or "--all" in flags and (every or "--prune" in flags):
@@ -956,7 +905,7 @@ def forces_integration(ln, lines, control, cwd, root, named):
         return True
     if not targets and (refs or not every or "--tags" in flags):
         return False
-    shared.update(committed_limits(root)[1])
+    shared.update(committed_guards(root)[2])
     d = folder_of(ln, lines, control, cwd)
     if hit() or not d:
         return hit()
@@ -1046,32 +995,42 @@ def own_topic_lease(ln, lines, control, cwd, root, named):
 
 
 def scratch_repository(ln, lines, cwd):
-    """True when a git command other than a push runs in a folder under the system's temp folder: a test's repository."""
+    """True when a git command other than a push surely runs under the system's temp folder, in a test's repository: its own
+    `-C` says so, or the call's folder is there and nothing in the command changes folder."""
     import tempfile
-    elsewhere = any(re.match(r"GIT_(DIR|WORK_TREE|COMMON_DIR)=", x.text) for x in lines)
-    d = "" if ln.words[1] == "push" or elsewhere else likely_folder(ln, lines, cwd)
-    real = [os.path.normcase(os.path.realpath(x)) for x in (d, tempfile.gettempdir(), "/tmp") if x]
-    return bool(d) and any(real[0].startswith(t + os.sep) for t in real[1:])
+    options = list(zip(ln.before[::2], ln.before[1::2] + [""]))
+    named = [v for o, v in options if o == "-C"]
+    moved = ln.deep or ln.wrapped or any(re.match(CHANGE_FOLDER, x.text, re.I) for x in lines)
+    if ln.words[1] == "push" or any(o not in ("-C", "-c") for o, _ in options) or any(re.search(r"^~|[$*?`]", v) for v in named) or \
+            moved and not any(v[:1] == "/" or os.path.isabs(v) for v in named) or \
+            any(re.match(r"GIT_(DIR|WORK_TREE|COMMON_DIR)=", x.text) for x in lines):
+        return False
+    d, *temp = [os.path.normcase(os.path.realpath(x)) for x in (os.path.join(cwd, *named), tempfile.gettempdir(), "/tmp")]
+    return any(d.startswith(t + os.sep) for t in temp)
 
 
 def guard_hits(rows, lines, path, judge=lambda question, ln: False):
     """The rows the command's lines (or the path an editor tool writes) hit, in table order. `judge` answers what the
     text alone does not: the question of `lifted_by`, whose yes passes a line, and the one of `only`; a text as its answer to
-    `only` is yes, and replaces what the row says it saw."""
+    `only` is yes, and replaces what the row says it saw. A row that fails loses no other."""
     hits = []
     for row in rows:
         pat = row.get("pattern")
-        if row.get("on") == "write":
-            found = judge(row["only"], None)
-        elif row.get("on") == "file":
-            found = path and re.search(pat, path) and not (row.get("except") and re.search(row["except"], path))
-        elif callable(pat):
-            found = any(ln.words[:1] == [row["program"]] and pat(ln.words) for ln in lines)
-        else:
-            found = next((yes for ln in lines if re.search(pat, ln.text)
-                          and not (row.get("except") and re.search(row["except"], ln.text))
-                          and not (row.get("lifted_by") and judge(row["lifted_by"], ln))
-                          for yes in [not row.get("only") or judge(row["only"], ln)] if yes), False)
+        try:
+            if row.get("on") == "write":
+                found = judge(row["only"], None)
+            elif row.get("on") == "file":
+                found = path and re.search(pat, path) and not (row.get("except") and re.search(row["except"], path))
+            elif callable(pat):
+                found = any(ln.words[:1] == [row["program"]] and pat(ln.words) for ln in lines)
+            else:
+                found = next((yes for ln in lines if re.search(pat, ln.text)
+                              and not (row.get("except") and re.search(row["except"], ln.text))
+                              and not (row.get("lifted_by") and judge(row["lifted_by"], ln))
+                              for yes in [not row.get("only") or judge(row["only"], ln)] if yes), False)
+        except Exception as e:
+            fault_record(e)
+            continue
         if found:
             hits.append(dict(row, seen=found) if isinstance(found, str) and not row.get("on") else row)
     return hits
@@ -1094,7 +1053,7 @@ def find_hits(tool, inp, cwd):
     def judge(question, ln):
         try:
             if question == "adds-permission":
-                return adds_permission(path, inp, cmd, lines, cwd)
+                return adds_permission(path, inp, cmd, lines, control, cwd)
             if question == "scratch-repository":
                 return scratch_repository(ln, lines, cwd)
             if question == "integration-branch":
@@ -1105,7 +1064,9 @@ def find_hits(tool, inp, cwd):
                 fault_record(e)
             return question == "integration-branch" and "git did not answer, so this push may overwrite the integration branch"
     hits = guard_hits(ROWS + own, lines, rel, judge)
-    if not any(r["action"] == "deny" for r in hits):  # what is refused already needs no look at the committed rows
+    # what is refused already needs no look at the committed rows
+    if not any(r["action"] == "deny" for r in hits) and (any(re.match(GIT_CHANGES, ln.text) for ln in lines) or any(
+            re.search(PERMISSION_FILE, f) for f in ([absolute(cwd, path)] if path else [f for f, _ in written(lines, control, cwd)]))):
         hits += guard_hits(committed_rows(root, own), lines, rel, judge)
     return hits, root, fault, lines
 
@@ -1113,8 +1074,9 @@ def find_hits(tool, inp, cwd):
 def committed_rows(root, own):
     """The project rows only the remote's integration branch has; none when git does not answer."""
     try:
-        return [r for r in committed_limits(root)[0] if r not in own]
-    except NoAnswer:
+        return [r for r in committed_guards(root)[0] if r not in own]
+    except Exception as e:
+        fault_record(e)
         return []
 
 
@@ -1163,12 +1125,11 @@ def guard(call, hits, root):
 def show_rows(folder):
     root = project_root(os.path.abspath(folder))
     own, allowed, named, fault = project_guards(root)
-    more = committed_rows(root, own)
     try:
-        _, valid, names, _ = committed_guards(root)
+        more, valid, names, _ = committed_guards(root)
     except NoAnswer:
-        valid, names = [], []
-    for where, rows in (("playbook", ROWS), (GUARDS_REL, own), (f"{GUARDS_REL}, only on the integration branch", more)):
+        more, valid, names = [], [], []
+    for where, rows in (("playbook", ROWS), (GUARDS_REL, own), (f"{GUARDS_REL}, only on the integration branch", [r for r in more if r not in own])):
         for r in rows:
             print(f"{r['id']} {r['name']}: {r['action']} ({where})")
     if named or names:
@@ -1325,14 +1286,23 @@ def main():
     call = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))  # UTF-8 on every system
     tool, inp = str(call.get("tool_name", "")), call.get("tool_input") or {}
     hits, root, fault, lines = find_hits(tool, inp, str(call.get("cwd") or ""))
-    noted = None
-    if hits:
-        code, noted = guard(call, hits, root)
-        if code:
-            return code
-        if "permissionDecision" in noted["hookSpecificOutput"]:
-            print(json.dumps(noted))
-            return 0
+    code, noted = guard(call, hits, root) if hits else (0, None)
+    asks = noted and "permissionDecision" in noted["hookSpecificOutput"]
+    try:
+        told = "" if code or asks else untold(call, tool, inp, lines, fault)
+    except Exception as e:  # such as no usable state folder: nothing is told, and what the rows decided stands
+        fault_record(e)
+        told = ""
+    if told:
+        print(told, file=sys.stderr)
+        return 2
+    if noted:
+        print(json.dumps(noted))
+    return code
+
+
+def untold(call, tool, inp, lines, fault):
+    """What this session or helper has to be told once before this step, '' for nothing."""
     sid = re.sub(r"[^A-Za-z0-9_-]", "", str(call.get("session_id", "session")))[:60] or "session"
     aid = re.sub(r"[^A-Za-z0-9_-]", "", str(call.get("agent_id") or ""))[:60]
     d = state_dir()
@@ -1358,21 +1328,16 @@ def main():
     os.replace(tmp, state_file)
     if new:
         prune(d)  # a new session: drop the state of sessions long gone
-    if not todo and not coord and not broken:
-        if noted:
-            print(json.dumps(noted))
-        return 0
+    said = []
     if broken:
-        print(f"{GUARDS_REL} {fault}: fix it (check: python3 {os.path.join(PLAYBOOK, 'bin', 'route-gate')} --rows <project "
-              "folder>). Its valid rows and every generic guard row stay in force. Told once per session: repeat the step.",
-              file=sys.stderr)
+        said.append(f"{GUARDS_REL} {fault}: fix it (check: python3 {os.path.join(PLAYBOOK, 'bin', 'route-gate')} --rows <project "
+                    "folder>). Its valid rows and every generic guard row stay in force. Told once per session: repeat the step.")
     if coord:
-        print(COORD_LINE.format(profile=os.path.join(PLAYBOOK, "agents", "coordinator", "PROFILE.md"),
-                                dl=path_of(HELPERS[0])), file=sys.stderr)
+        said.append(COORD_LINE.format(profile=os.path.join(PLAYBOOK, "agents", "coordinator", "PROFILE.md"), dl=path_of(HELPERS[0])))
     if todo:
-        print(f"Playbook route for this step: read {', '.join(path_of(s) for s in todo)} first (once per session), "
-              "then repeat the step.", file=sys.stderr)
-    return 2
+        said.append(f"Playbook route for this step: read {', '.join(path_of(s) for s in todo)} first (once per session), "
+                    "then repeat the step.")
+    return "\n".join(said)
 
 
 def fault_record(e):
