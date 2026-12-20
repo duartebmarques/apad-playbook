@@ -25,17 +25,15 @@ The file: breaches/<repository>.tsv in the folder agentic-pipeline-playbook of t
 bin/route-gate; on this machine only. One line per breach: time (UTC), rule id, agent type (`main` for the session the
 user talks to), action, separated by tabs. Never the command. Over 64 KB the older half of these lines is
 replaced by one line per rule and action: the last time, the rule, `*`, the action, the number. So no count is lost.
-<repository> is the repository's first commit, so all its clones count together; a folder without one (no git, no commit,
-a shallow clone) counts by its path. Writers and readers take turns by a lock on <repository>.lock, freed when a process
-ends.
+<repository> is the repository's first commit, so all its clones count together; a folder without one (no git, no
+commit, a shallow clone), or one whose git did not answer, counts by its path, and that file is added to the project's
+counts. Writers and readers take turns by a lock on <repository>.lock, freed when a process ends.
 Standard library only; Linux, macOS and Windows.
 """
 import hashlib
 import os
 import re
-import subprocess
 import sys
-import tempfile
 import time
 
 PLAYBOOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,7 +41,6 @@ ACTIONS = ("deny", "ask", "note", "noticed")
 ID_RE = re.compile(r"[A-Z]{1,3}\d{1,3}$")
 MAX_BYTES = 64 * 1024
 MAX_LINE = 300
-GIT_SECONDS = 10.0  # for all git calls of one count together; bin/route-gate lowers it
 LOCK_WAIT = 3.0   # seconds a writer waits for its turn; a turn takes milliseconds
 
 
@@ -61,25 +58,18 @@ def data_dir():
     return d
 
 
-def repository_key(project):
-    """The repository's first commit, or `path-<hash>` where there is none to read."""
-    end = time.monotonic() + GIT_SECONDS
-
-    def git(*args):
-        with tempfile.TemporaryFile() as out:  # no pipe: on Windows a child of a stopped git would keep it open
-            try:
-                r = subprocess.run(["git", "-C", project or ".", *args], stdin=subprocess.DEVNULL, stdout=out,
-                                   stderr=subprocess.DEVNULL, timeout=max(0.01, end - time.monotonic()))
-            except (OSError, subprocess.SubprocessError):
-                return ""
-            out.seek(0)
-            return out.read().decode("utf-8", "replace").strip() if r.returncode == 0 else ""
-    if git("rev-parse", "--is-shallow-repository") == "false":
-        first = git("rev-list", "--max-parents=0", "--first-parent", "HEAD").split("\n")[-1]
-        if re.match(r"[0-9a-f]{40,64}$", first):
-            return first
+def counter_files(project, git=None):
+    """The project's counter files without their ending: the one named by the repository's first commit, if git tells it,
+    and `path-<hash>`. A breach goes into the first; readers add up both, since git may have been silent for one breach."""
+    git, first = git or load("route-gate").git_out, ""
+    try:
+        if git(project, "rev-parse", "--is-shallow-repository") == "false":
+            first = (git(project, "rev-list", "--max-parents=0", "--first-parent", "HEAD") or "").split("\n")[-1]
+    except Exception:
+        pass  # no git, or no answer in its time
     path = os.path.normcase(os.path.realpath(project or "."))
-    return "path-" + hashlib.sha256(path.encode("utf-8", "surrogatepass")).hexdigest()[:40]
+    names = ["path-" + hashlib.sha256(path.encode("utf-8", "surrogatepass")).hexdigest()[:40]]
+    return [os.path.join(data_dir(), n) for n in ([first] if re.match(r"[0-9a-f]{40,64}$", first) else []) + names]
 
 
 class Turn:
@@ -114,11 +104,12 @@ class Turn:
         self.f.close()
 
 
-def record(project, rule, agent, action):
-    """Add one breach to the project's counter. Raises OSError when it cannot."""
+def record(project, actions, agent, git=None):
+    """Add a breach for each (rule id, action) to the project's counter. Raises OSError when it cannot."""
     agent = re.sub(r"[^a-z0-9_:-]", "", str(agent).lower())[:40] or "main"
-    row = "\t".join((time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), rule, agent, action)) + "\n"
-    base = os.path.join(data_dir(), repository_key(project))
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    row = "".join("\t".join((now, rule, agent, action)) + "\n" for rule, action in actions)
+    base = counter_files(project, git)[0]
     with Turn(base + ".lock"):
         with open(base + ".tsv", "ab") as f:
             f.write(row.encode("ascii"))
@@ -150,12 +141,12 @@ def breach(line):
 
 def counts(project):
     """{rule id: {action: number, "last": time}} of the project's counter; a damaged line is left out."""
-    base = os.path.join(data_dir(), repository_key(project))
-    if not os.path.exists(base + ".tsv"):
-        return {}
-    with Turn(base + ".lock"):
-        with open(base + ".tsv", encoding="ascii", errors="replace") as f:
-            rows = [r for r in map(breach, f) if r]
+    rows = []
+    for base in counter_files(project):
+        if os.path.exists(base + ".tsv"):
+            with Turn(base + ".lock"):
+                with open(base + ".tsv", encoding="ascii", errors="replace") as f:
+                    rows += [r for r in map(breach, f) if r]
     out = {}
     for when, rid, _, act, n in rows:
         rule = out.setdefault(rid, dict.fromkeys(ACTIONS, 0))
@@ -183,8 +174,9 @@ def guards(project):
     """(route-gate's rows and the project's, its permissions, the fault of its guards.json or None, hook on?)"""
     gate, adoption = load("route-gate"), load("adoption-check")
     rows, _, _, fault = gate.project_guards(project)
+    rows = rows + gate.committed_rows(project, rows)
     try:
-        allowed = gate.permissions_in_force(project)
+        allowed = gate.committed_guards(project)[1]
     except gate.NoAnswer:
         allowed = []
     on = False
@@ -288,7 +280,7 @@ def main(argv):
             raise Usage("--agent takes an agent type: at most 40 of a-z, 0-9, _ : -")
         if not known_rule(words[1], project):
             raise Usage(f"no rule {words[1]} in the playbook or in this project's rule files")
-        record(project, words[1], agent, "noticed")
+        record(project, [(words[1], "noticed")], agent)
         print(f"breaches: OK — {words[1]} recorded")
     else:
         raise Usage("usage: breaches [add <rule id> [--agent TYPE] | line] [--project DIR]")
