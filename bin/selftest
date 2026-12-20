@@ -2267,7 +2267,6 @@ CHECKS = [
 
 
 def main():
-    os.environ["PLAYBOOK_FAULT_DIR"] = ""  # planted faults are no crash reports of the session that runs this
     verbose = "--verbose" in sys.argv[1:]
     extra = [a for a in sys.argv[1:] if a != "--verbose"]
     if extra:
@@ -2283,7 +2282,8 @@ def main():
             sub = tmp / name
             sub.mkdir()
             try:
-                fn(sub)
+                with environ(PLAYBOOK_FAULT_DIR=""):  # planted faults are no crash reports of the session that runs this
+                    fn(sub)
                 if verbose:
                     print(f"PASS {name}")
             except Failed as e:
