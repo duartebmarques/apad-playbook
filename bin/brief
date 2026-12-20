@@ -47,6 +47,7 @@ FIELDS = (
     (r"^the diff or paths\b", "Changed", ("changed", "paths"), "files"),
     (r"^the spec file\b", "Spec", ("spec", "spec file"), None),
     (r"^the (screens it changes|changed screens)\b", "Screens", ("screens", "changed screens"), None),
+    (r"^two unchanged ones to compare with\b", "Compare with", ("compare with", "unchanged screens"), None),
     (r"^the sizes and systems\b", "Sizes", ("sizes", "sizes and systems"), None),
     (r"^what the product is for\b", "Product", ("product",), None),
     (r"\bwho uses it\b", "Users", ("users", "audience"), None),
