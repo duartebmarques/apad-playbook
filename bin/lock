@@ -329,7 +329,13 @@ def release_cmd(args):
             or (owner is not None and owner != "-" and f.get("owner") == owner))
     if st == "held" and not mine and not force:
         return f"lock: BUSY — {desc}; not yours: release only a lock you took", 1
-    (clear_stale if st == "stale" else delete)(path, seen)
+    if st == "stale":
+        clear_stale(path, seen)
+        st2, desc = state(path)
+        if st2 == "stale":   # an older version's file whose mutex another taker holds, or left
+            return f"lock: OK — {desc}: it counts as free, and the next taker clears it", 0
+    else:
+        delete(path, seen)
     return f"lock: OK — released {path}" + (" (forced)" if st == "held" and not mine else ""), 0
 
 

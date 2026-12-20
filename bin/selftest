@@ -589,6 +589,13 @@ def check_lock(tmp):
     os.utime(tmp / "locks" / "v2.lock", (1, 1))
     rc, out, _ = lock("take", "v2", "--limit", 5)
     need(rc == 0, f"an old empty lock file: exit {rc}, {tail(out)}")
+    write(tmp / "locks" / "v4.lock", f"pid={dead.pid} start=1 limit=10 owner=x\n")
+    write(tmp / "locks" / "v4.lock.take", "")
+    rc, out, _ = lock("release", "v4")
+    need(rc == 0 and "counts as free" in out and "released" not in out, f"a stale file another taker clears: {rc}, {tail(out)}")
+    os.remove(tmp / "locks" / "v4.lock.take")
+    rc, out, _ = lock("release", "v4")
+    need(rc == 0 and "released" in out and not (tmp / "locks" / "v4.lock").exists(), f"a stale file: {rc}, {tail(out)}")
     write(tmp / "mine" / "notes.txt", "keep\n")
     for args in (("take", tmp / "mine", "--limit", 5), ("release", tmp / "mine", "--force")):
         rc, out, _ = lock(*args)
