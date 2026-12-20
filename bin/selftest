@@ -1548,14 +1548,17 @@ def check_brief(tmp):
     # several steps: each brief gets the step it is for with that step's own done-when; the task's for who judges it all
     plan = d / "agent" / "tasks" / "plan.md"
     body = ("Goal: g\nDone-when: all of it\nPaths: src\nBase: abc\n## Design\n{} 1: the store\nDone-when: one\n"
-            "{} 2: the page\nNeeds the store.\n\nDone-when: two\n## Risks\nnone\n## Log\n- Step 2: done\n")
-    for text in (body.format("### Step", "### Step"), body.format("Step", "Step"), body.replace("{} 1", "{}").replace(
+            "{} 2: the page\nNeeds the store.\n\nDone-when: two\nPaths: src/page.py\n## Risks\nnone\n## Log\n- Step 2: done\n")
+    log = "Log:\n- Step 2: logged\n- Goal: logged\n"   # the log as a label line, above the design
+    for text in (body.format("### Step", "### Step"), log + body.format("### Step", "### Step"), body.format("Step", "Step"), body.replace("{} 1", "{}").replace(
             "{} 2", "{}").format("Step", "Step")):
         write(plan, text)
         rc, out, last = brief("backend", plan, "--step", 2)
-        need(rc == 0 and "the page\nNeeds the store." in out and "Done when: two\n" in out and "the store\nD" not in out,
+        need(rc == 0 and "the page\nNeeds the store." in out and "Done when: two\n" in out and "Start from: src/page.py\n" in out
+             and "logged" not in out and "Goal: g\n" in out and "plan-step2-backend.md" in out and "the store\nD" not in out,
              f"--step 2: exit {rc}, {last}: {out}")
-        need("Done when: one\n" in brief("backend", plan, "--step", 1)[1], "--step 1 has another done-when")
+        out = brief("backend", plan, "--step", 1)[1]
+        need("Done when: one\n" in out and "Start from: src\n" in out, f"--step 1 has another step's text: {out}")
         rc, out, last = brief("backend", plan)
         need(rc == 1 and last.endswith("missing: Step") and "holds 2 steps: name one with --step N" in out
              and "Done when: all of it\n" in out, f"two steps, none named: {last}: {out}")

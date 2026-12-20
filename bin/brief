@@ -8,8 +8,9 @@ usage: python3 brief <role> <task file> [--step N] [--range A..B] [--copy DIR]
              capitals, a hyphen and anything in brackets do not matter (`Done-when:`, `## Done when (draft)`). The first
              one that holds text counts. A text over 1500 characters is cut and says so.
 --step N     the design step this helper builds: `Step N: text`, `## Step N: title` or, without numbers, the Nth `Step:`.
-             Its own `Done-when:` (before the next step or heading, or inside its section) is the one printed; a step
-             without one gets the task's, marked so. Needed only where the task file holds several steps.
+             What stands with it (before the next step or heading, or inside its section) is its own and goes before
+             the task's; a step without a `Done-when:` gets the task's, marked so. Needed only where the task file holds
+             several steps.
 --range A..B the commits the job is about: fills in the range, the base commit, the commit and the changed files.
              A range without a commit yet (an author about to start) gives the base commit alone.
              Read in --copy when that is a git checkout, else in the project the task file belongs to.
@@ -17,7 +18,7 @@ usage: python3 brief <role> <task file> [--step N] [--range A..B] [--copy DIR]
 Printed: the brief, to hand over as it is, then one verdict line. It repeats no standing rule: those load by themselves,
 and the profile names the rest. What the profile asks for and nothing gives is a line `MISSING <label>: ...` naming the
 line to add to the task file. The report path is the task file's `Report:`, else a new file in the folder review/ beside
-its tasks/ folder.
+its tasks/ folder (two briefs of one role, task and step made before the first report name the same file).
   brief: OK — <role>, <n> fields                     exit 0
   brief: INCOMPLETE — <n> missing: <labels>          exit 1: fill them in and run it again, or add them to the brief
   brief: ERROR — <why>                               exit 2 (bad usage, an unknown role, no such file, a bad range)
@@ -80,7 +81,7 @@ def known(label):
 def entries(text):
     """Each labelled text of a task file in order: {"label", "number", "text", "line", "end"}; `end` is the last line that
     belongs to it: of its section, or up to the next step or heading for a label line."""
-    lines, marks, fence = text.splitlines(), [], None   # marks: (line, heading level or 0, label, number, first text)
+    lines, marks, fence = text.splitlines(), [], None   # marks: (line, heading level or 0, label, number, first text, a list item)
     plain = []
     for n, line in enumerate(lines):
         mark = re.match(r" {0,3}(```|~~~)", line)
@@ -93,20 +94,22 @@ def entries(text):
         if h:
             left, colon, right = h.group(2).partition(":")
             named = colon and (norm(left) in LABELS or known(norm(left))[0] == "step")
-            marks.append((n, len(h.group(1)), *known(norm(left if named else h.group(2))), right.strip() if named else ""))
+            marks.append((n, len(h.group(1)), *known(norm(left if named else h.group(2))), right.strip() if named else "", False))
             continue
         m = re.match(r"([-*]\s+)?([*_]{0,2}[A-Za-z][A-Za-z0-9 -]{1,30}(?:\([^)]*\))?[*_]{0,2}):[*_]{0,2}(?:\s+(.*))?$", line)
         # a label this tool does not know ends a value too, but only at the start of a line: `- note: x` is a list item
         if m and (known(norm(m.group(2)))[0] in LABELS or not m.group(1) and m.group(2).strip("*_")[0].isupper()):
-            marks.append((n, 0, *known(norm(m.group(2))), m.group(3) or ""))
+            marks.append((n, 0, *known(norm(m.group(2))), m.group(3) or "", bool(m.group(1))))
     out = []
-    for i, (n, level, label, number, first) in enumerate(marks):
+    for i, (n, level, label, number, first, _) in enumerate(marks):
         later = marks[i + 1:]
         if level:   # a section: up to the next heading of its level or a higher one
             stop = end = next((m[0] for m in later if 0 < m[1] <= level), len(lines))
         else:   # a line: up to the next label, or an empty line after text
             stop = next((m[0] for m in later), len(lines))
-            end = next((m[0] for m in later if m[1] or m[2] == "step"), len(lines))
+            # a log's items, also `- Step 2: done`, are the log's; only a heading or a known label outside a list ends it
+            ends = (lambda m: m[2] in LABELS and not m[5]) if label == "log" else (lambda m: m[2] == "step")
+            end = next((m[0] for m in later if m[1] or ends(m)), len(lines))
             filled = bool(first.strip())
             for k in range(n + 1, stop):
                 if not lines[k].strip() and filled:
@@ -114,7 +117,7 @@ def entries(text):
                     break
                 filled = filled or bool(lines[k].strip())
         value = "\n".join([first] + lines[n + 1:stop]).strip()
-        if value:
+        if value or label == "log":
             out.append({"label": label, "number": number, "text": value, "line": n, "end": end})
     return out
 
@@ -124,16 +127,16 @@ def inside(entry, outer):
 
 
 def task_values(items):
-    """{label: text}: the first text of a label counts; what a step says is done belongs to that step alone."""
+    """{label: text}: the first text of a label counts; what stands inside a step belongs to that step alone."""
     steps, have = [e for e in items if e["label"] == "step"], {}
     for e in items:
-        if e["label"] != "done when" or not any(inside(e, s) for s in steps):
+        if not any(inside(e, s) for s in steps):
             have.setdefault(e["label"], e["text"])
     return have
 
 
 def pick_step(items, step, have):
-    """-> (the text of the step or None, what to say when it is None); puts the step's own done-when into `have`."""
+    """-> (the text of the step or None, what to say when it is None); puts the step's own texts into `have`."""
     steps = [e for e in items if e["label"] == "step"]
     if step is None:
         if len(steps) > 1:
@@ -147,11 +150,13 @@ def pick_step(items, step, have):
         if step is not None:
             raise Error(f"--step {step}: the task file holds no such step ({len(steps)} found)")
         return None, None
-    own = next((e["text"] for e in items if e["label"] == "done when" and inside(e, chosen[0])), None)
-    if own:
-        have["done when"] = own
-    elif "done when" in have:
-        have["done when"] = "(of the whole task; the step names none) " + have["done when"]
+    own = {}
+    for e in items:
+        if inside(e, chosen[0]):
+            own.setdefault(e["label"], e["text"])
+    if "done when" not in own and "done when" in have:
+        own["done when"] = "(of the whole task; the step names none) " + have["done when"]
+    have.update(own)
     return chosen[0]["text"], None
 
 
@@ -212,9 +217,9 @@ def project_of(task):
     return next((p for p in task.parents if (p / ".git").exists()), task.parent)
 
 
-def report_path(task, project, role):
+def report_path(task, project, role, step):
     folder = task.parent.parent / "review" if task.parent.name == "tasks" else project / "agent" / "review"
-    stem, n = f"{task.stem}-{role}", 1
+    stem, n = task.stem + (f"-step{step}" if step else "") + f"-{role}", 1
     path = folder / f"{stem}.md"
     while path.exists():
         n += 1
@@ -273,7 +278,7 @@ def main(argv):
     have = task_values(items)
     the_step, which = pick_step(items, step, have) if builds else (None, None)
     found = read_range(rng, copy if copy and (copy / ".git").exists() else project) if rng else {}
-    found.update(report=report_path(task, project, role), step=the_step)
+    found.update(report=report_path(task, project, role, step), step=the_step)
     lines, missing, seen = [], [], set()
 
     def add(text, optional=False):
