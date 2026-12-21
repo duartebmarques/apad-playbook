@@ -25,7 +25,8 @@ usage: code-review <range> [--prompt FILE] [--checks CMD] [--focus TEXT] [--leve
 --allow-api-key  keep API-key variables in the reviewer's environment (default: removed, so the
            reviewer runs on the logged-in account and an API key is never billed by accident).
            PLAYBOOK_REVIEW_API_KEY=keep does the same: a runner sets it when the user's own settings supply the key.
-Environment: {bin_env} = reviewer program (default `{bin_default}`), {model_env}, {deep_env}.
+Environment: {bin_env} = reviewer program (default `{bin_default}`), {model_env}, {deep_env};
+           PLAYBOOK_REVIEW_SIGNIN_TOKEN = a sign-in token the runner hands to the reviewer (its own program hides it from shells).
 
 Prints one line: `REVIEW: PASS`, `REVIEW: FINDINGS <n> (high <h>)` or `REVIEW: ERROR <why>`, then
 ` -> <report file> (<cost>)` when a report was written. Report: <out>/<date>-<time>-<sha8>-<level>.md
@@ -47,6 +48,10 @@ from shlex import quote as shlex_quote
 # The only place that names the reviewer program and its account variables.
 BIN_ENV, BIN_DEFAULT = "CLAUDE_BIN", "claude"
 API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+# The reviewer program removes its sign-in token from the processes it starts, so an agent's shell never has it;
+# a runner that signs in with a token hands it over under this name and the reviewer gets it back.
+SIGNIN_HANDOFF, SIGNIN_VAR = "PLAYBOOK_REVIEW_SIGNIN_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"
+HANDOFF_TOKEN = os.environ.pop(SIGNIN_HANDOFF, "")  # taken out at once: no checks shell sees it
 # playbook-lint: vendor names end
 # Model defaults by role; set them per machine or project, never in this file.
 MODEL_ENV, DEEP_MODEL_ENV = "REVIEW_MODEL", "REVIEW_DEEP_MODEL"   # cheaper model / stronger model
@@ -193,6 +198,9 @@ def reviewer(cwd, prompt, schema, model, budget, cost, allow_key):
     if model:
         cmd[2:2] = ["--model", model]
     env = dict(os.environ) if allow_key else {k: v for k, v in os.environ.items() if k not in API_KEY_VARS}
+    tok = HANDOFF_TOKEN
+    if tok and not env.get(SIGNIN_VAR):
+        env[SIGNIN_VAR] = tok
     t = time.time()
     r = run(cmd, cwd=cwd, input=prompt, env=env)
     cost["s"] += time.time() - t
