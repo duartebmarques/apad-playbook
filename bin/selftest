@@ -534,7 +534,7 @@ def check_lock(tmp):
     rc, out, _ = lock("take", "hold", "--limit", 60, "--pid", os.getpid(), "--owner", "bench")
     need(rc == 0, f"take: exit {rc}, {tail(out)}")
     text = lock_line(tmp / "locks" / "hold.lock")
-    need(re.fullmatch(rf"pid={os.getpid()} start=\d+ limit=60 owner=bench\n", text), f"lock file holds {text!r}")
+    need(re.fullmatch(rf"pid={os.getpid()} start=\d+ limit=60 owner=bench born=\S+\n", text), f"lock file holds {text!r}")
     for args in (("check", "hold"), ("take", "hold", "--limit", 5)):
         rc, out, _ = lock(*args)
         need(rc == 1 and last_line(out).startswith("lock: BUSY"), f"{args[0]} while held: exit {rc}, {tail(out)}")
@@ -591,6 +591,19 @@ def check_lock(tmp):
         for args in (("check", name), ("take", name, "--limit", 5)):
             rc, out, _ = lock(*args)
             need(rc == want and "BUSY" in out, f"an older lock file {text!r}: {args[0]} exit {rc}, {tail(out)}")
+    rc, out, _ = lock("take", "v6", "--limit", 10, "--pid", os.getpid(), "--owner", "x")
+    (own,) = (tmp / "locks" / "v6.lock").iterdir()
+    mine = re.sub(r"start=\d+", "start=1", own.read_text(encoding="utf-8"))
+    need(rc == 0 and re.search(r" born=\S+$", mine.strip()), f"the owner's mark is missing: {mine!r}")
+    write(own, mine)
+    rc, out, _ = lock("check", "v6")
+    need(rc == 1 and "BUSY" in out, f"past its limit, its owner still runs: exit {rc}, {tail(out)}")
+    # the owner is gone and its number is another program's by now (its mark differs; the same mark holds)
+    write(tmp / "locks" / "v5.lock", mine.replace("born=", "born=1"))
+    rc, out, _ = lock("check", "v5")
+    need(rc == 0 and "stale" in out, f"a lock whose number a later program has: exit {rc}, {tail(out)}")
+    rc, out, _ = lock("take", "v5", "--limit", 5)
+    need(rc == 0, f"take of a lock whose number a later program has: exit {rc}, {tail(out)}")
     os.utime(tmp / "locks" / "v2.lock", (1, 1))
     rc, out, _ = lock("take", "v2", "--limit", 5)
     need(rc == 0, f"an old empty lock file: exit {rc}, {tail(out)}")
@@ -2367,8 +2380,12 @@ def check_update_guards(tmp):
     rc, out, last = up_run(f, "--apply", "--safe")
     need(rc == 3 and "another update" in last, f"lock: apply exit {rc}: {last}")
     write(lock, "pid=999999999 start=%d limit=30 owner=test\n" % (int(time.time()) - 3600))
+    left, own = f / ".CLAUDE.md.update-4242.tmp", f / ".CLAUDE.md.update-notes.tmp"  # a killed run's, and the user's
+    write(left, "half")
+    write(own, "keep")
     rc, out, last = up_run(f, "--apply", "--safe")
     need(rc == 0 and "changed (safe)" in last and not lock.exists(), f"stale lock: apply exit {rc}: {last}")
+    need(not left.exists() and own.exists(), "a killed run's temporary file stays, or another file went")
     # a backup folder that is a link leading out: --check is needs-you, so can-update stays a promise
     h = age_copy("v4", tmp / "bklink")
     try:
