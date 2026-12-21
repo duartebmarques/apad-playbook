@@ -1535,6 +1535,7 @@ def check_run_checks(tmp):
 
     def checks(*args, **more):
         rc, text, err = py("run-checks", "--repo", d, *args, env={**env, **more})
+        text = text.replace("\r\n", "\n")   # Windows
         return rc, text, last_line(text) or tail(err)
 
     def when(name):
