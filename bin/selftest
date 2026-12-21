@@ -38,6 +38,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
   bin/brief: each profile's `Gets` fields known to it, filled in from labels, sections and a git range, each missing one
   named, one of several steps with its own done-when, the report beside the tasks and never an existing file, wrong usage refused;
+  bin/run-checks: checks side by side and a group one by one, also across two runs; exit code, time limit (with what the
+  check started), changed commit, uncommitted files, the hold and wrong usage; the hosted run from a stand-in gh;
   bin/stages: a fixture project's stage map gives the due stages in pipeline order (rename, nested pattern,
   file-name pattern, a folder pattern only at the project root, no change, product between ux and release), the default map without one, and
   ERROR on an unknown stage or a bad range; the stderr WARN line for changed work no pattern matches (not for
@@ -95,6 +97,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -1501,6 +1504,143 @@ def check_strays(tmp):
                     pass
 
 
+def check_run_checks(tmp):
+    """bin/run-checks: each check's own result, groups never together, nothing left running, and no OK for another commit."""
+    d, here = tmp / "proj", tmp / "tools"
+    d.mkdir()
+    here.mkdir()
+    git(d, "init", "-q")
+    git(d, "commit", "-q", "--allow-empty", "-m", "test: base")
+    sha = git(d, "rev-parse", "HEAD").strip()
+    env = {"PLAYBOOK_LOCK_DIR": str(tmp / "locks"), "PLAYBOOK_RUN_CHECKS_POLL": "0.2"}
+    marks = tmp / "marks"
+    marks.mkdir()
+    write(here / "job.py", "import os, subprocess, sys, time\n"
+          "what, name, marks = sys.argv[1], sys.argv[2], sys.argv[3]\n"
+          "def mark(w): open(os.path.join(marks, name + w), 'w').write(repr(time.time()))\n"
+          "if what == 'late': time.sleep(6); mark('.late'); sys.exit()\n"
+          "mark('.start')\n"
+          "if what == 'meet':\n"          # passes only when the other one runs at the same time
+          "    end = time.time() + 40\n"
+          "    while not os.path.exists(os.path.join(marks, sys.argv[4] + '.start')):\n"
+          "        if time.time() > end: sys.exit(5)\n"
+          "        time.sleep(0.05)\n"
+          "if what == 'hang': subprocess.Popen([sys.executable, __file__, 'late', name, marks]); time.sleep(60)\n"
+          "if what == 'bad': print('\\x1b[31mFAIL\\x1b[0m planted'); print('last'); sys.exit(3)\n"
+          "if what == 'slow': time.sleep(0.7)\n"
+          "mark('.end')\n")
+
+    def job(what, name, *more):
+        return subprocess.list2cmdline([sys.executable, str(here / "job.py"), what, name, str(marks), *more])
+
+    def checks(*args, **more):
+        rc, text, err = py("run-checks", "--repo", d, *args, env={**env, **more})
+        return rc, text, last_line(text) or tail(err)
+
+    def when(name):
+        return float((marks / name).read_text())
+    rc, text, last = checks("a=" + job("meet", "a", "b"), "b=" + job("meet", "b", "a"), "g1@g=" + job("slow", "g1"),
+                            "g2@g=" + job("slow", "g2"))
+    need(rc == 0 and last == f"run-checks: OK — {sha[:7]}, 4 checks", f"all pass, a and b together: exit {rc}, {text}")
+    need(when("g1.end") <= when("g2.start"), "two checks of one group ran together")
+    # the group holds across two runs, and one stopped check takes what it started with it
+    both = []
+    threads = [threading.Thread(target=lambda n=n: both.append(checks(f"{n}@g=" + job("slow", n)))) for n in ("x", "y")]
+    for t in threads:
+        t.start()
+    rc, text, last = checks("bad=" + job("bad", "bad"), "hang=" + job("hang", "hang"), "--limit", 3)
+    for t in threads:
+        t.join()
+    need(len(both) == 2 and all(r[0] == 0 for r in both), f"two runs with one group: {both}")
+    need(when("x.end") <= when("y.start") or when("y.end") <= when("x.start"), "one group ran in two runs at once")
+    need(rc == 1 and last == f"run-checks: FAIL — {sha[:7]}, 2 of 2: bad, hang" and "bad: FAIL (exit 3, " in text
+         and "\n    FAIL planted\n" in text and "\n    last" not in text and "hang: FAIL (over its limit of 3 s" in text,
+         f"a failed and a hanging check: exit {rc}, {text}")
+    time.sleep(5)
+    need((marks / "hang.start").exists() and not (marks / "hang.late").exists(), "what a stopped check had started went on")
+    # a run that was killed holds its group no longer
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait()
+    rc, _, err = py("lock", "take", "checks-g", "--limit", 1, "--owner", "killed", "--pid", gone.pid, env=env)
+    need(rc == 0, f"the killed run's lock: {err}")
+    rc, text, last = checks("k@g=" + job("slow", "k"))
+    need(rc == 0, f"after a killed run: exit {rc}, {text}")
+    # the hosted run: found late, then its end; the stand-in counts its calls
+    write(here / "gh.py", "import json, os, sys\n"
+          "here = os.path.dirname(os.path.abspath(__file__)); f = os.path.join(here, 'calls')\n"
+          "if 'view' in sys.argv: print('job  step  FAIL hosted-planted'); sys.exit()\n"
+          "assert sys.argv[sys.argv.index('--commit') + 1] == os.environ['WANT']\n"
+          "n = len(open(f).read()) if os.path.exists(f) else 0; open(f, 'a').write('x')\n"
+          "if n == 0: print('[]'); sys.exit()\n"
+          "if n == 1: sys.exit('no connection')\n"
+          "def run(i, event, end, over=True): return dict(databaseId=i, url='u', event=event, "
+          "status='completed' if over else 'in_progress', conclusion=end if over else '')\n"
+          "runs = [run(9, 'pull_request', 'success'), run(7, 'push', os.environ['END'], n > 3), run(5, 'push', 'failure')]\n"
+          "print(json.dumps(runs[:1] if n == 2 else runs))\n")   # the push run is listed a look later
+    if os.name == "nt":
+        write(here / "gh.cmd", f'@"{sys.executable}" "%~dp0gh.py" %*\r\n')
+    else:
+        write(here / "gh", f'#!/bin/sh\nexec "{sys.executable}" "{here / "gh.py"}" "$@"\n')
+        (here / "gh").chmod(0o755)
+    path = str(here) + os.pathsep + os.environ.get("PATH", "")
+    if os.name != "nt":   # there a program without .exe is not started by its bare name
+        for conclusion, code in (("success", 0), ("skipped", 0), ("failure", 1)):
+            (here / "calls").unlink(missing_ok=True)
+            rc, text, last = checks("--hosted", "pr.yml", PATH=path, WANT=sha, END=conclusion)
+            need(code or text.count("not read here: DP11") == 2, f"hosted {conclusion}: no word on annotations: {text}")
+            need(rc == code and (code == 0 or "hosted: FAIL (push: failure" in text and "FAIL hosted-planted" in text),
+                 f"hosted {conclusion}: exit {rc}, {text or last}")
+    # nothing that could pass for a result of this commit
+    move = subprocess.list2cmdline(["git", "-c", "user.name=t", "-c", "user.email=t", "commit", "-q", "--allow-empty", "-m", "x"])
+    rc, text, last = checks("m=" + move)
+    need(rc == 2 and "the commit changed during the run" in last, f"a commit made meanwhile: exit {rc}, {last}")
+    write(d / "kept.txt", "x\n")
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "-m", "test: a file")
+    write(here / "edit.py", f"open({str(d / 'kept.txt')!r}, 'a').write('y')\n")
+    rc, _, last = checks("e=" + subprocess.list2cmdline([sys.executable, str(here / "edit.py")]))
+    need(rc == 2 and "a file changed during the run" in last and "kept.txt" in last, f"a file edited meanwhile: exit {rc}, {last}")
+    git(d, "checkout", "-q", "--", "kept.txt")
+    rc, text, last = checks("a@g=" + job("slow", "nolock"), PLAYBOOK_LOCK_DIR=str(d / "kept.txt" / "x"))
+    need(rc != 0 and "OK" not in text and not (marks / "nolock.start").exists(), f"a locks folder that cannot be: exit {rc}, {text}")
+    # a hold taken during the run: the check that runs goes on, the next one waits for its end
+    take = [sys.executable, str(BIN / "lock"), "take", "hold", "--limit", "600", "--owner", "bench", "--pid", str(os.getpid())]
+    done = []
+    t = threading.Thread(target=lambda: done.append(checks("h1@g=" + subprocess.list2cmdline(take), "h2@g=" + job("slow", "h2"))))
+    t.start()
+    end = time.time() + 40
+    while py("lock", "check", "hold", env=env)[0] == 0 and time.time() < end:
+        time.sleep(0.1)
+    time.sleep(1.5)
+    need(not (marks / "h2.start").exists(), "a check started while the machine was on hold")
+    py("lock", "release", "hold", "--owner", "bench", env=env)
+    t.join()
+    need(done and done[0][0] == 0 and (marks / "h2.end").exists(), f"after the hold: {done}")
+    # a group whose lock tool crashes has not passed
+    mod = load_module("run-checks")
+    mod.lock = lambda *a: (_ for _ in ()).throw(OSError("planted")) if a[0] == "take" else (0, "")
+    said, hook = io.StringIO(), threading.excepthook
+    threading.excepthook = lambda *a: None
+    try:
+        with contextlib.redirect_stdout(said):
+            rc = mod.main(["--repo", str(d), "a@g=echo x"])
+    finally:
+        threading.excepthook = hook
+    need(rc == 1 and "1 of 1: a" in said.getvalue(), f"a crashed group: exit {rc}, {said.getvalue()}")
+    write(d / "new.txt", "x\n")
+    rc, _, last = checks("a=" + job("slow", "never"))
+    need(rc == 2 and "uncommitted files" in last, f"uncommitted files: exit {rc}, {last}")
+    (d / "new.txt").unlink()
+    rc, _, err = py("lock", "take", "hold", "--limit", 600, "--owner", "bench", "--pid", os.getpid(), env=env)
+    need(rc == 0, f"the hold was not taken: {err}")
+    rc, _, last = checks("a=" + job("slow", "never"))
+    need(rc == 1 and last.startswith("run-checks: BUSY — ") and "bench" in last, f"the hold: exit {rc}, {last}")
+    need(not (marks / "never.start").exists(), "a refused run started its check")
+    for args in ((), ("nocommand",), ("a=x", "A=y"), ("a=x", "--limit", 0), ("../a=x",)):
+        rc, _, last = checks(*args)
+        need(rc == 2 and last.startswith("run-checks: ERROR — "), f"wrong usage {args}: exit {rc}, {last}")
+
+
 def check_brief(tmp):
     """bin/brief fills in what a role's profile asks for, from the task file and a range, and names what is missing."""
     d, b = tmp / "proj", load_module("brief")
@@ -2288,6 +2428,7 @@ CRASH_SITES = {
     "lock hook": ("state", ["hook"], 0, ""),
     "playbook-lint": ("main", [], 2, "playbook-lint: ERROR — RuntimeError"),
     "route-gate": ("main", [], 0, ""),
+    "run-checks": ("main", [], 2, "run-checks: ERROR — RuntimeError"),
     "selftest": ("main", [], 2, "selftest: ERROR — RuntimeError"),
     "stages": ("main", [], 2, "stages: ERROR — RuntimeError"),
     "strays": ("main", [], 2, "strays: ERROR — RuntimeError"),
@@ -2468,6 +2609,7 @@ CHECKS = [
     ("breaches", check_breaches),
     ("strays", check_strays),
     ("brief", check_brief),
+    ("run-checks", check_run_checks),
     ("stages", check_stages),
     ("idle-check", check_idle_check),
     ("adoption-check", check_adoption),

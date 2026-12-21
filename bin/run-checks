@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""run-checks: run the slow checks of a commit side by side, so that no agent waits for them; one line per check.
+
+usage: python3 run-checks [--repo DIR] [--hosted WORKFLOW] [--limit SECS] [NAME[@GROUP]=COMMAND ...]
+NAME=COMMAND  a check: COMMAND runs in the system's shell at the top of the repository; exit code 0 = passed.
+@GROUP        checks of one group never run together, also not with another run-checks on this machine (a lock
+              `checks-<GROUP>` of bin/lock). Put heavy checks, and those that share a browser or a port, in one group.
+--hosted WORKFLOW  also wait for the hosted runs of this workflow file for the commit, the newest of each event (push,
+              pull_request, ...); needs `gh`, signed in. Push first.
+--limit SECS  the most one check may take, its wait for the group apart (default 3600); past it, it is ended and fails.
+--repo DIR    a folder of the git repository (default: the current one). Uncommitted changes are refused, and a tracked
+              file changed during the run voids it: the result belongs to a commit. Give a check that writes files a
+              folder outside the repository, and work on in another checkout.
+While the machine is on hold (`lock check hold`) no further check starts; past --limit it fails, not started.
+Run it in the background and end your turn or your job: only a FAIL needs an agent. Printed as they end:
+  <name>: OK (<n> s)
+  <name>: FAIL (<why>, <n> s) — <log>   then at most 5 lines of the log: those that name a failure, else its last ones
+Then the verdict:
+  run-checks: OK — <commit>, <n> checks               exit 0
+  run-checks: FAIL — <commit>, <n> of <m>: <names>    exit 1
+  run-checks: BUSY — <holder>                         exit 1: the machine is on hold; nothing was started
+  run-checks: ERROR — <why>                           exit 2 (bad usage, uncommitted files, the commit or a file changed)
+Logs: run-checks/<commit>-<pid>/<name>.log in the repository's git folder, kept 7 days. Standard library only; Linux and Windows.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+LOCK = Path(__file__).resolve().parent / "lock"
+CHECK = re.compile(r"([A-Za-z0-9][\w.-]*)(?:@([A-Za-z0-9][\w.-]*))?=(.*\S.*)", re.S)
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+BAD = re.compile(r"\b(FAIL|FAILED|ERROR|Error)\b")
+START = 180   # seconds a pushed commit's hosted run may take to appear
+POLL = float(os.environ.get("PLAYBOOK_RUN_CHECKS_POLL") or 20)   # seconds between two looks at it (tests shorten it)
+say_lock, procs, stopping = threading.Lock(), set(), threading.Event()
+
+
+class Error(Exception):
+    pass
+
+
+def say(text):
+    with say_lock:
+        print(text, flush=True)
+
+
+def out(cmd, cwd=None):
+    try:
+        r = subprocess.run([str(c) for c in cmd], cwd=cwd, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+    except subprocess.TimeoutExpired:
+        return 124, "", f"{Path(str(cmd[0])).name} gave no answer within 120 s"
+    return r.returncode, r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
+
+
+def git(repo, *args):
+    rc, text, err = out(["git", "-C", repo, *args])
+    if rc:
+        raise Error(f"git {args[0]}: {err.splitlines()[0] if err else f'exit {rc}'}")
+    return text
+
+
+def lock(*args):
+    rc, text, err = out([sys.executable, "-B", LOCK, *args])
+    return rc, (text or err).splitlines()[-1] if text or err else f"exit {rc}"
+
+
+def end(p):
+    """The check with every program it started."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def command(cmd, repo, log, limit):
+    """'' when it passed, else why not."""
+    own = {} if os.name == "nt" else {"start_new_session": True}
+    with open(log, "wb") as f:
+        with say_lock:   # an interrupted run starts nothing more, and ends what is in procs
+            if stopping.is_set():
+                return "interrupted"
+            p = subprocess.Popen(cmd, shell=True, cwd=repo, stdin=subprocess.DEVNULL, stdout=f, stderr=f, **own)
+            procs.add(p)
+        try:
+            rc = p.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            end(p)
+            p.wait()
+            return f"over its limit of {limit} s"
+        finally:
+            procs.discard(p)
+    return f"exit {rc}" if rc else ""
+
+
+def hosted(workflow, sha, repo, log, limit):
+    """The newest run per event (push, pull_request, ...) counts; all of them end well, seen in two looks one after another."""
+    t0, fields = time.monotonic(), "databaseId,status,conclusion,url,event"
+    text, seen, good = "", False, None
+    try:
+        while not stopping.is_set():
+            spent = time.monotonic() - t0
+            rc, text, err = out(["gh", "run", "list", "--workflow", workflow, "--commit", sha, "--limit", 50,
+                                 "--json", fields], repo)
+            newest = {}
+            for run in sorted(json.loads(text) if rc == 0 and text else [], key=lambda x: x["databaseId"]):
+                newest[run["event"]] = run
+            seen = seen or bool(newest)
+            ended = [x for x in newest.values() if x["status"] == "completed"]
+            for run in ended:
+                if run["conclusion"] not in ("success", "skipped", "neutral"):
+                    _, text, err = out(["gh", "run", "view", run["databaseId"], "--log-failed"], repo)
+                    text = f"{run['url']}\n{text or err}"
+                    return f"{run['event']}: {run['conclusion'] or 'no conclusion'}"
+            if newest and len(ended) == len(newest):
+                ids = {x["databaseId"] for x in ended}
+                if ids == good:
+                    if not any(x["conclusion"] == "success" for x in ended):
+                        return "every run was skipped"
+                    for x in ended:
+                        say(f"    hosted {x['event']}: {x['url']} (its warning annotations are not read here: DP11)")
+                    return ""
+                good = ids   # a run just pushed for may not be listed yet: look once more
+            text = err or text   # a request that failed is asked again: one bad answer is no result
+            if not seen and spent > min(START, limit):
+                return "no run seen for this commit: is it pushed?"
+            if spent > limit:
+                return f"over its limit of {limit} s"
+            stopping.wait(POLL)
+        return "interrupted"
+    finally:
+        log.write_text(text + "\n", encoding="utf-8")
+
+
+def shown(log):
+    lines = [ln.strip() for ln in ANSI.sub("", log.read_text(encoding="utf-8", errors="replace")).splitlines()]
+    lines = [ln for ln in lines if ln]
+    return [f"    {ln[:300]}" for ln in ([ln for ln in lines if BAD.search(ln)][:5] or lines[-5:])]
+
+
+def on_hold(limit):
+    """'' once no hold is on the machine; else, past the limit, who has it."""
+    t0 = time.monotonic()
+    while not stopping.is_set():
+        rc, why = lock("check", "hold")
+        if rc == 0:
+            return ""
+        if time.monotonic() - t0 > limit:
+            return why
+        stopping.wait(POLL)
+    return "interrupted"
+
+
+def group(name, jobs, limit, passed):
+    """Its checks one after another, under the group's lock; name '' = no group."""
+    held, owner = f"checks-{name}" if name else "", f"run-checks-{os.getpid()}"
+    if held:
+        told = False
+        while True:   # short waits, so that an interrupted run stops here too
+            # limit 1 s: the lock is this process's as long as it lives, and free at once when it was killed
+            rc, why = lock("take", held, "--limit", 1, "--owner", owner, "--pid", os.getpid(), "--wait", 5)
+            if rc != 1 or stopping.is_set():
+                break
+            if not told:
+                say(f"waiting for the group {name}: {why}")
+                told = True
+        if rc:
+            for job, _, log in jobs:
+                say(f"{job}: FAIL (not started: {why}) — {log}")
+            return
+    try:
+        for job, run, log in jobs:
+            why = on_hold(limit)
+            if why:
+                say(f"{job}: FAIL (not started: {why}) — {log}")
+                continue
+            t0 = time.monotonic()
+            try:
+                why = run(log)
+            except Exception as e:   # one check that cannot run says so; the others go on
+                why = f"{type(e).__name__}: {e}"
+            took = f"{time.monotonic() - t0:.0f} s"
+            if why:
+                say("\n".join([f"{job}: FAIL ({why}, {took}) — {log}", *(shown(log) if log.exists() else [])]))
+            else:
+                passed.append(job)
+                say(f"{job}: OK ({took})")
+    finally:
+        if held:
+            lock("release", held, "--owner", owner, "--pid", os.getpid())
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            raise Error(f"{message} (see --help)")
+    ap = Parser(add_help=False, allow_abbrev=False)
+    ap.add_argument("--repo", default=".")
+    ap.add_argument("--hosted")
+    ap.add_argument("--limit", type=int, default=3600)
+    ap.add_argument("checks", nargs="*")
+    a = ap.parse_args(argv)
+    if a.limit < 1:
+        raise Error("--limit must be 1 or more")
+    repo = git(a.repo, "rev-parse", "--show-toplevel")
+    sha, groups, names = git(repo, "rev-parse", "HEAD"), {}, []
+    kept = Path(git(repo, "rev-parse", "--absolute-git-dir")) / "run-checks"
+    logs = kept / f"{sha[:7]}-{os.getpid()}"   # one folder per run: two may go on in one checkout
+
+    def add(name, key, run):
+        if name.lower() in (n.lower() for n in names):
+            raise Error(f"two checks are named {name}")
+        names.append(name)
+        groups.setdefault(key, []).append((name, run, logs / f"{name}.log"))
+    for text in a.checks:
+        m = CHECK.fullmatch(text)
+        if not m:
+            raise Error(f"not NAME[@GROUP]=COMMAND: {text!r}")
+        name, grp, cmd = m.groups()
+        add(name, ("group", grp) if grp else ("alone", name), lambda log, cmd=cmd: command(cmd, repo, log, a.limit))
+    if a.hosted:
+        if not shutil.which("gh"):
+            raise Error("--hosted needs the program gh")
+        add("hosted", ("alone", "hosted"), lambda log: hosted(a.hosted, sha, repo, log, a.limit))
+    if not names:
+        raise Error("no check given (see --help)")
+    if git(repo, "status", "--porcelain"):
+        raise Error(f"uncommitted files in {repo}: commit first, the result belongs to a commit")
+    rc, why = lock("check", "hold")
+    if rc:
+        if rc != 1:
+            raise Error(why)
+        print(f"run-checks: BUSY — {why}")
+        return 1
+    for old in kept.glob("*-*"):
+        try:
+            if time.time() - old.stat().st_mtime > 7 * 86400:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:   # another run removed it first
+            pass
+    shutil.rmtree(logs, ignore_errors=True)   # an earlier run's that had this process id
+    logs.mkdir(parents=True)
+    passed = []   # what is not in it at the end failed, also when its thread died
+    threads = [threading.Thread(target=group, args=(key[1] if key[0] == "group" else "", jobs, a.limit, passed))
+               for key, jobs in groups.items()]
+    for s in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, s) and signal.getsignal(getattr(signal, s)) != signal.SIG_IGN:   # nohup stays in force
+            signal.signal(getattr(signal, s), signal.default_int_handler)
+    try:
+        for t in threads:
+            t.start()
+        for t in threads:
+            while t.is_alive():
+                t.join(0.5)
+    except KeyboardInterrupt:
+        with say_lock:
+            stopping.set()
+            running = list(procs)
+        for p in running:
+            end(p)
+        for t in threads:
+            if t.ident:
+                t.join(30)
+        raise
+    if git(repo, "rev-parse", "HEAD") != sha:
+        raise Error(f"the commit changed during the run (it was {sha[:7]}): run it again")
+    changed = git(repo, "status", "--porcelain", "--untracked-files=no")
+    if changed:
+        raise Error(f"a file changed during the run, so it tested no commit: {changed.splitlines()[0]}")
+    failed = [n for n in names if n not in passed]
+    if failed:
+        print(f"run-checks: FAIL — {sha[:7]}, {len(failed)} of {len(names)}: {', '.join(failed)}")
+        return 1
+    print(f"run-checks: OK — {sha[:7]}, {len(names)} check{'' if len(names) == 1 else 's'}")
+    return 0
+
+
+def fault_record(e):
+    """With $PLAYBOOK_FAULT_DIR set: one crash record there, written by bin/report-defect. Never raises."""
+    import os
+    if not os.environ.get("PLAYBOOK_FAULT_DIR"):
+        return
+    try:
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        sys.dont_write_bytecode = True
+        here = os.path.dirname(os.path.abspath(__file__))
+        loader = SourceFileLoader("report_defect", os.path.join(here, "report-defect"))
+        mod = module_from_spec(spec_from_loader("report_defect", loader))
+        loader.exec_module(mod)
+        mod.crash(e, os.path.basename(__file__))
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    try:
+        code = main(sys.argv[1:])
+    except Error as e:
+        print(f"run-checks: ERROR — {e}")
+        code = 2
+    except KeyboardInterrupt:
+        print("run-checks: ERROR — interrupted")
+        code = 2
+    except BaseException as e:  # a crash must never look like a pass
+        fault_record(e)
+        print(f"run-checks: ERROR — {type(e).__name__}: {e}")
+        code = 2
+    sys.stdout.flush()
+    sys.exit(code)
