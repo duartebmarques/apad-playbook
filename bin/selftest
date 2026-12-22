@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """selftest: headless self-test of this playbook's tools and rule files; prints one verdict line.
 
-usage: python3 bin/selftest [--verbose]
+usage: python3 bin/selftest [--verbose] [--check NAME]
 It works only in temporary folders, opens no window and changes nothing outside them. It runs:
   the rule lint on this tree (--strict) and the lint's own proofs (--selftest, with its leak corpus);
   bin/new-project twice (the second run only prints `skip` and `already on`; the routing hook is switched on) and
@@ -1258,6 +1258,10 @@ def check_guard_grants(tmp):
     write(rules, old)
     write(guards, json.dumps({"rows": [], "permissions": [grant]}))
     gate = load_module("route-gate")
+    # nothing here commits, so what the remote's branch permits cannot change: git is asked once, not for each of the
+    # thousands of forms below (the whole call at the end asks it itself)
+    committed, known = gate.committed_guards, {}
+    gate.committed_guards = lambda root: known[root] if root in known else known.setdefault(root, committed(root))
 
     def asked(tool, inp):
         with environ(CLAUDE_PROJECT_DIR=str(proj)):
@@ -2640,31 +2644,50 @@ CHECKS = [
 ]
 
 
+def one_check(name, verbose):
+    """Runs one check in this process, in a folder of its own; its lines go to stdout, exit 0 = it passed."""
+    fn, sub, t0 = dict(CHECKS)[name], Path(tempfile.mkdtemp(prefix="playbook-selftest-")), time.monotonic()
+    try:
+        with environ(PLAYBOOK_FAULT_DIR=""):  # planted faults are no crash reports of the session that runs this
+            fn(sub)
+        if verbose:
+            print(f"PASS {name} ({time.monotonic() - t0:.1f}s)")
+        return 0
+    except Failed as e:
+        print(f"FAIL {name}: {e}")
+        return 1
+    finally:
+        shutil.rmtree(sub, ignore_errors=True)
+
+
 def main():
     verbose = "--verbose" in sys.argv[1:]
     extra = [a for a in sys.argv[1:] if a != "--verbose"]
+    if len(extra) == 2 and extra[0] == "--check" and extra[1] in dict(CHECKS):
+        return one_check(extra[1], verbose)
     if extra:
         if extra[0] in ("-h", "--help"):
             print(__doc__)
             return 0
-        print(f"selftest: ERROR — unknown argument {extra[0]} (usage: python3 bin/selftest [--verbose])")
+        print(f"selftest: ERROR — unknown argument {extra[0]} (usage: python3 bin/selftest [--verbose] [--check NAME])")
         return 2
-    tmp = Path(tempfile.mkdtemp(prefix="playbook-selftest-"))
+    # each check in a process of its own, a few at once: they share nothing, and most of their time is spent waiting
+    from concurrent.futures import ThreadPoolExecutor
+
+    def run_one(name):
+        cmd = [sys.executable, os.path.abspath(__file__), "--check", name] + (["--verbose"] if verbose else [])
+        with tempfile.TemporaryFile() as out:  # a file, not a pipe: a program a check leaves behind would keep a pipe open
+            code = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT).returncode
+            out.seek(0)
+            return name, code, out.read().decode("utf-8", "replace").strip()
     failed = []
-    try:
-        for name, fn in CHECKS:
-            sub = tmp / name
-            sub.mkdir()
-            try:
-                with environ(PLAYBOOK_FAULT_DIR=""):  # planted faults are no crash reports of the session that runs this
-                    fn(sub)
-                if verbose:
-                    print(f"PASS {name}")
-            except Failed as e:
-                failed.append((name, str(e)))
-                print(f"FAIL {name}: {e}")
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+    with ThreadPoolExecutor(max(2, min(4, os.cpu_count() or 2))) as pool:
+        for name, code, said in pool.map(run_one, [n for n, _ in CHECKS]):
+            if said:
+                print(said, flush=True)
+            if code:
+                last = said.split("\n")[-1] if said else f"exit {code}, no output"
+                failed.append((name, last[len(f"FAIL {name}: "):] if last.startswith(f"FAIL {name}: ") else last))
     if failed:
         print(f"selftest: FAIL — {failed[0][0]}: {failed[0][1]}")
         return 1
