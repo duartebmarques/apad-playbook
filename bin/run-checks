@@ -50,6 +50,7 @@ VERDICT = re.compile(r"[\w ./-]{1,40}: (FAIL|ERROR)\b")   # the last one is the 
 HOSTED = re.compile(r"[^\t]*\t[^\t]*\t\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ")   # job, step and time before a hosted log's line
 START = 180   # seconds a pushed commit's hosted run may take to appear
 POLL = float(os.environ.get("PLAYBOOK_RUN_CHECKS_POLL") or 20)   # seconds between two looks at it (tests shorten it)
+HANG = 600   # seconds a check told to end may still be there: only ends a hang, the wait is for its end
 ASKS = 3   # how often a run's annotations are asked for before "cannot be read" is the result
 say_lock, procs, stopping = threading.Lock(), set(), threading.Event()
 
@@ -131,6 +132,16 @@ class Running:
     def clear(self):
         self.tool.unlink(str(self.file))
 
+    def there(self, pid, born):
+        """Does the process with this mark still run? One that ended and was never collected by its parent does not."""
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+                if f.read().rpartition(")")[2].split()[0] in "ZX":
+                    return False
+        except (OSError, IndexError):   # no such process, or a system without /proc
+            pass
+        return self.tool.runs(pid, born)
+
     def leftover(self):
         """End the check a killed run left; '' when there is none, else what was done. Ended only when the run that
         started it is gone and the process has the mark noted for it: a number alone may be another program's by now."""
@@ -143,7 +154,7 @@ class Running:
             return f"{self.file} cannot be read: a check of a killed run may still run beside this one"
         if pid is None:
             return f"a run was killed as it started {job}: that check may still run beside this one"
-        if type(pid) is not int or pid <= 1 or not self.tool.alive(pid):   # 0 and 1 would name whole groups
+        if type(pid) is not int or pid <= 1 or not self.there(pid, None):   # 0 and 1 would name whole groups
             return ""
         left = f"process {pid}, noted as {job} of a killed run, was left alone"
         now = self.tool.born(pid)
@@ -160,8 +171,8 @@ class Running:
         except OSError as e:
             return f"{left}: {type(e).__name__}"
         t0 = time.monotonic()
-        while self.tool.alive(pid) and self.tool.born(pid) == born:
-            if time.monotonic() - t0 > 30 or stopping.is_set():
+        while self.there(pid, born):
+            if time.monotonic() - t0 > HANG or stopping.is_set():
                 return f"process {pid} ({job} of a killed run) was told to end and is still there"
             time.sleep(0.05)
         return f"ended {job}, which a killed run had left running (process {pid})"
@@ -333,8 +344,11 @@ def group(name, jobs, limit, passed):
                 why = run(log, lambda p=None, job=job: running.note(job, p) if running else None)
             except Exception as e:   # one check that cannot run says so; the others go on
                 why = f"{type(e).__name__}: {e}"
-            if running:
-                running.clear()
+            try:
+                if running:
+                    running.clear()
+            except OSError as e:   # the check's own result stands
+                say(f"group {name}: the note of {job} could not be deleted ({type(e).__name__})")
             took = f"{time.monotonic() - t0:.0f} s"
             if why:
                 say("\n".join([f"{job}: FAIL ({why}, {took}) — {log}", *(shown(log) if log.exists() else [])]))

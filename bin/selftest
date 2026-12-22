@@ -1634,6 +1634,16 @@ def check_run_checks(tmp):
     finally:
         other.kill()
         other.wait()
+    # one that ended and that its parent (this test) has not collected is gone: no wait for it, no word that it stayed
+    other = subprocess.Popen([sys.executable, "-c", "import time\nwhile True: time.sleep(1)"], **own)
+    try:
+        for word in ("group g: ended old, ", None):
+            write(note, json.dumps({**base, "pid": other.pid, "born": tool.born(other.pid)}))
+            rc, text, _ = checks("z@g=" + job("slow", "z"))
+            need(rc == 0 and (word in text if word else "group g:" not in text), f"ended, not collected: exit {rc}, {text}")
+    finally:
+        other.kill()
+        other.wait()
     # the hosted run: found late, then its end; the stand-in counts its calls
     write(here / "gh.py", "import json, os, sys\n"
           "here = os.path.dirname(os.path.abspath(__file__)); f = os.path.join(here, 'calls')\n"
@@ -1714,6 +1724,19 @@ def check_run_checks(tmp):
     finally:
         threading.excepthook = hook
     need(rc == 1 and "1 of 1: a" in said.getvalue(), f"a crashed group: exit {rc}, {said.getvalue()}")
+    # a note that cannot be deleted changes no result
+    mod.lock = lambda *a: (0, "")
+
+    class Stuck:
+        def __init__(self, held): pass
+        def leftover(self): return ""
+        def note(self, job, p=None): pass
+        def clear(self): raise PermissionError("planted")
+    mod.Running, said = Stuck, io.StringIO()
+    with contextlib.redirect_stdout(said):
+        rc = mod.main(["--repo", str(d), "a@g=echo x"])
+    need(rc == 0 and "a: OK (" in said.getvalue() and "group g: the note of a could not be deleted (PermissionError)"
+         in said.getvalue(), f"a note that stays: exit {rc}, {said.getvalue()}")
     write(d / "new.txt", "x\n")
     rc, _, last = checks("a=" + job("slow", "never"))
     need(rc == 2 and "uncommitted files" in last, f"uncommitted files: exit {rc}, {last}")
