@@ -14,7 +14,8 @@ NAME=COMMAND  a check: COMMAND runs in the system's shell at the top of the repo
 While the machine is on hold (`lock check hold`) no further check starts; past --limit it fails, not started.
 Run it in the background and end your turn or your job: only a FAIL needs an agent. Printed as they end:
   <name>: OK (<n> s)
-  <name>: FAIL (<why>, <n> s) — <log>   then at most 5 lines of the log: those that name a failure, else its last ones
+  <name>: FAIL (<why>, <n> s) — <log>   then at most 5 lines of the log: its last verdict, then those that start with a failure,
+                                             then those that name one (never a passed check's), else its last ones
 Then the verdict:
   run-checks: OK — <commit>, <n> checks               exit 0
   run-checks: FAIL — <commit>, <n> of <m>: <names>    exit 1
@@ -36,8 +37,11 @@ from pathlib import Path
 
 LOCK = Path(__file__).resolve().parent / "lock"
 CHECK = re.compile(r"([A-Za-z0-9][\w.-]*)(?:@([A-Za-z0-9][\w.-]*))?=(.*\S.*)", re.S)
-ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\^\[\[[0-9;]+m")   # `gh run view` writes the escape as the two characters ^[
 BAD = re.compile(r"\b(FAIL|FAILED|ERROR|Error)\b")
+PASSED = re.compile(r"(ok|OK|PASS|PASSED)\b")   # how a passed check's line starts, whatever its name mentions
+VERDICT = re.compile(r"[\w ./-]{1,40}: (FAIL|ERROR)\b")   # the last one is the whole check's; earlier ones, of what it ran
+HOSTED = re.compile(r"[^\t]*\t[^\t]*\t\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ")   # job, step and time before a hosted log's line
 START = 180   # seconds a pushed commit's hosted run may take to appear
 POLL = float(os.environ.get("PLAYBOOK_RUN_CHECKS_POLL") or 20)   # seconds between two looks at it (tests shorten it)
 say_lock, procs, stopping = threading.Lock(), set(), threading.Event()
@@ -143,9 +147,11 @@ def hosted(workflow, sha, repo, log, limit):
 
 
 def shown(log):
-    lines = [ln.strip() for ln in ANSI.sub("", log.read_text(encoding="utf-8", errors="replace")).splitlines()]
+    lines = [HOSTED.sub("", ln).strip() for ln in ANSI.sub("", log.read_text(encoding="utf-8", errors="replace")).splitlines()]
     lines = [ln for ln in lines if ln]
-    return [f"    {ln[:300]}" for ln in ([ln for ln in lines if BAD.search(ln)][:5] or lines[-5:])]
+    bad = [ln for ln in lines if BAD.search(ln) and not PASSED.match(ln)]
+    order = [ln for ln in bad if VERDICT.match(ln)][-1:] + [ln for ln in bad if re.match(BAD, ln)] + bad
+    return [f"    {ln[:300]}" for ln in (list(dict.fromkeys(order))[:5] or lines[-5:])]
 
 
 def on_hold(limit):

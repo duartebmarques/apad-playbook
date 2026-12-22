@@ -1582,7 +1582,7 @@ def check_run_checks(tmp):
     # the hosted run: found late, then its end; the stand-in counts its calls
     write(here / "gh.py", "import json, os, sys\n"
           "here = os.path.dirname(os.path.abspath(__file__)); f = os.path.join(here, 'calls')\n"
-          "if 'view' in sys.argv: print('job  step  FAIL hosted-planted'); sys.exit()\n"
+          "if 'view' in sys.argv: print(''.join('job\\tstep\\t2026-01-02T03:04:05.678Z ' + x + '\\n' for x in ['^[[31;1mok   a check of FAIL lines^[[0m'] * 6 + ['inner: FAIL', 'FAIL hosted-planted', 'tool: FAIL 1'])); sys.exit()\n"
           "assert sys.argv[sys.argv.index('--commit') + 1] == os.environ['WANT']\n"
           "n = len(open(f).read()) if os.path.exists(f) else 0; open(f, 'a').write('x')\n"
           "if n == 0: print('[]'); sys.exit()\n"
@@ -1602,7 +1602,8 @@ def check_run_checks(tmp):
             (here / "calls").unlink(missing_ok=True)
             rc, text, last = checks("--hosted", "pr.yml", PATH=path, WANT=sha, END=conclusion)
             need(code or text.count("not read here: DP11") == 2, f"hosted {conclusion}: no word on annotations: {text}")
-            need(rc == code and (code == 0 or "hosted: FAIL (push: failure" in text and "FAIL hosted-planted" in text),
+            need(rc == code and (code == 0 or "hosted: FAIL (push: failure" in text and "a check of" not in text and
+                                "\n    tool: FAIL 1\n    FAIL hosted-planted\n    inner: FAIL\n" in text),
                  f"hosted {conclusion}: exit {rc}, {text or last}")
     # nothing that could pass for a result of this commit
     move = subprocess.list2cmdline(["git", "-c", "user.name=t", "-c", "user.email=t", "commit", "-q", "--allow-empty", "-m", "x"])
