@@ -17,5 +17,5 @@
 - TE16 WHEN a test checks a terminal program or screen -> drive it through a pseudo-terminal, send keys only at the expected prompt, assert on a file it writes; else capture the screen before it stops and diff with a reference. Why: screens re-render and clear on exit.
   Check: start with notices dismissed; test them alone; one shown mid-test refocuses the screen.
 - TE17 WHEN a test harness starts processes -> stop them in a cleanup block on every exit path (`finally`, `trap cleanup EXIT`); state that must survive a kill also needs SG2's marker. Why: failed runs leave servers running.
-- TE18 WHEN checks fail -> make each print why (state, timings, log tail); if they differ per run, run the changed tree and base alone, several times: all-pass means load, and the hosted run gates (CO13); else fix the fault. Why: one shared cause fails many checks.
-  Check: wait on the asserted state up to a floor measured in that run plus a margin, net of harness stalls.
+- TE18 WHEN checks fail -> make each print why (state, timings, log tail); when it names load or order (TE7 finds it), fix that instead of quieting the machine or locking out other work. Why: users' machines are loaded too.
+  Check: waits end on the event (their limit, 90 s, only on a hang); none compares elapsed time; stand-ins live until ended.
