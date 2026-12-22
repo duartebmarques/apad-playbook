@@ -6,3 +6,4 @@
 - CD5 WHEN you hand a fix to a role -> pick the role by the layer of the files it changes (server or data: backend; screens: frontend; specs, help, public texts: docs), not by who holds the context. Why: a fix sent by context skips its layer's tests.
 - CD6 WHEN the user's request adds or renames something a user sees and the task file states no user outcome -> start product (agents/product/workflows/user-outcome.md) before the architect; its acceptance checks become the task's Done-when. Why: a feature built to the builder's reading is tested against the wrong goal.
   Not when: a fix that restores behaviour the spec already states.
+- CD7 WHEN the user asks for a mockup, prototype or variants of a screen -> start designer (HTML by default) and show the user the files; settle the design with their choice before frontend builds it. Why: a mockup built as product code gets kept.

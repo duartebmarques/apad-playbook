@@ -1758,6 +1758,10 @@ def check_brief(tmp):
     for role in set(roles) - {"coordinator"}:   # a profile that asks for something new needs a row in the tool
         for text, _ in b.asks(PB / "agents" / role / "PROFILE.md"):
             need(any(re.search(row[0], text) for row in b.FIELDS), f"bin/brief knows no field for {role}: {text!r}")
+    m = tmp / "mockproj" / "agent" / "tasks" / "mock.md"
+    write(m, "# mock\nState: open\nGoal: a page to try\nDone when: it opens\nProduct: notes\nUsers: one person, phone\nMust show: a list\nStyle: web/style.css\n")   # the lines the tool itself tells to add
+    rc, out, _ = py("brief", "designer", m)
+    need(rc == 0 and "MISSING" not in out and out.strip().split("\n")[-1].startswith("brief: OK — designer"), f"a designer's brief from its own lines: exit {rc}, {tail(out)}")
     d.mkdir()
     git(d, "init", "-q")
     write(d / "src" / "a.py", "x\n")
