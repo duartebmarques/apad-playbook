@@ -2680,14 +2680,20 @@ def main():
             code = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT).returncode
             out.seek(0)
             return name, code, out.read().decode("utf-8", "replace").strip()
-    failed = []
+    failed, broke = [], ""
     with ThreadPoolExecutor(max(2, min(4, os.cpu_count() or 2))) as pool:
         for name, code, said in pool.map(run_one, [n for n, _ in CHECKS]):
+            last = said.split("\n")[-1] if said else f"exit {code}, no output"
+            if code not in (0, 1):  # the check itself crashed: neither a pass nor a failed check
+                broke = broke or f"{name}: {last.replace('selftest: ERROR — ', '')}"
+                said = said.replace("selftest: ERROR — ", f"ERROR {name}: ")
             if said:
                 print(said, flush=True)
-            if code:
-                last = said.split("\n")[-1] if said else f"exit {code}, no output"
+            if code == 1:
                 failed.append((name, last[len(f"FAIL {name}: "):] if last.startswith(f"FAIL {name}: ") else last))
+    if broke:
+        print(f"selftest: ERROR — {broke}")
+        return 2
     if failed:
         print(f"selftest: FAIL — {failed[0][0]}: {failed[0][1]}")
         return 1
