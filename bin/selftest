@@ -39,7 +39,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   bin/brief: each profile's `Gets` fields known to it, filled in from labels, sections and a git range, each missing one
   named, one of several steps with its own done-when, the report beside the tasks and never an existing file, wrong usage refused;
   bin/run-checks: checks side by side and a group one by one, also across two runs; exit code, time limit (with what the
-  check started), changed commit, uncommitted files, the hold and wrong usage; the hosted run from a stand-in gh;
+  check started), changed commit, uncommitted files, the hold and wrong usage; what a killed run left running is ended by
+  its process mark alone, a doubtful one left and named; the hosted run and its annotations from a stand-in gh;
   bin/stages: a fixture project's stage map gives the due stages in pipeline order (rename, nested pattern,
   file-name pattern, a folder pattern only at the project root, no change, product between ux and release), the default map without one, and
   ERROR on an unknown stage or a bad range; the stderr WARN line for changed work no pattern matches (not for
@@ -1543,6 +1544,8 @@ def check_run_checks(tmp):
           "        if time.time() > end: sys.exit(5)\n"
           "        time.sleep(0.05)\n"
           "if what == 'hang': subprocess.Popen([sys.executable, __file__, 'late', name, marks]); time.sleep(60)\n"
+          "if what == 'stay':\n"
+          "    while os.path.isdir(marks): time.sleep(1)\n"   # never longer than this test's folder
           "if what == 'bad': print('\\x1b[31mFAIL\\x1b[0m planted'); print('last'); sys.exit(3)\n"
           "if what == 'slow': time.sleep(0.7)\n"
           "mark('.end')\n")
@@ -1583,10 +1586,67 @@ def check_run_checks(tmp):
     need(rc == 0, f"the killed run's lock: {err}")
     rc, text, last = checks("k@g=" + job("slow", "k"))
     need(rc == 0, f"after a killed run: exit {rc}, {text}")
+    # what a run killed hard left running is ended before the group goes on; known by its mark, never by its number alone
+    tool, note = load_module("lock"), tmp / "locks" / "checks-g.running"
+
+    def until(done, what):   # the limit only ends a hang
+        end = time.monotonic() + 90
+        while not done():
+            need(time.monotonic() < end, f"never came: {what}")
+            time.sleep(0.05)
+
+    def noted():
+        try:
+            return json.loads(note.read_text(encoding="utf-8"))
+        except (OSError, ValueError):   # Windows: being replaced at this moment
+            return {}
+    run = subprocess.Popen([sys.executable, "-B", str(BIN / "run-checks"), "--repo", str(d), "left@g=" + job("stay", "left")],
+                           env={**os.environ, **env}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    left = {}
+    try:
+        until(lambda: "pid" in noted() and (marks / "left.start").exists(), "the check of the run to kill")
+        left = noted()
+        run.kill()
+        run.wait()
+        need(tool.runs(left["pid"], left["born"]), "the check ended with its killed run: nothing is left to test")
+        rc, text, _ = checks("n@g=" + job("slow", "n"))
+        need(rc == 0 and f"ended left, which a killed run had left running (process {left['pid']})" in text
+             and not tool.runs(left["pid"], left["born"]) and not note.exists(), f"a check left running: exit {rc}, {text}")
+    finally:
+        run.kill()
+        run.wait()
+        if left and tool.runs(left["pid"], left["born"]):
+            load_module("run-checks").end(left["pid"])
+    own = {} if os.name == "nt" else {"start_new_session": True}
+    other = subprocess.Popen([sys.executable, "-c", "import time\nwhile True: time.sleep(1)"], **own)
+    try:
+        born, me = tool.born(other.pid), os.getpid()
+        base = {"check": "old", "run": gone.pid, "run_born": "1", "pid": other.pid, "born": born}
+        for what, fields, word in (("another program with its number", {**base, "born": "1"}, None),
+                                   ("no mark", {**base, "born": ""}, "was left alone"),
+                                   ("its run still runs", {**base, "run": me, "run_born": tool.born(me)}, "was left alone"),
+                                   ("killed at the start", {k: base[k] for k in ("check", "run", "run_born")}, "may still run"),
+                                   ("a broken note", None, "cannot be read")):
+            write(note, json.dumps(fields) if fields else "{")
+            rc, text, _ = checks("o@g=" + job("slow", "o"))
+            need(rc == 0 and other.poll() is None and (word in text if word else "group g:" not in text) and not note.exists(),
+                 f"left alone ({what}): exit {rc}, {text}")
+    finally:
+        other.kill()
+        other.wait()
     # the hosted run: found late, then its end; the stand-in counts its calls
     write(here / "gh.py", "import json, os, sys\n"
           "here = os.path.dirname(os.path.abspath(__file__)); f = os.path.join(here, 'calls')\n"
           "if 'view' in sys.argv: print(''.join('job\\tstep\\t2026-01-02T03:04:05.678Z ' + x + '\\n' for x in ['^[[31;1mok   a check of FAIL lines^[[0m'] * 6 + ['inner: FAIL', 'FAIL hosted-planted', 'tool: FAIL 1'])); sys.exit()\n"
+          "if 'api' in sys.argv:\n"
+          "    url, notes = sys.argv[sys.argv.index('--paginate') + 1], os.environ.get('NOTES', '')\n"
+          "    if '/jobs?' in url:\n"
+          "        i = url.split('/runs/')[1].split('/')[0]; print(json.dumps([int(i) * 10, 'job of ' + i])); sys.exit()\n"
+          "    asked = os.path.join(here, 'asked'); m = len(open(asked).read()) if os.path.exists(asked) else 0; open(asked, 'a').write('x')\n"
+          "    if notes == 'unread' or notes == 'late' and m == 0: sys.exit('no annotations')\n"
+          "    print(json.dumps(['notice', 'only told']))\n"
+          "    if notes == 'warning' and '/check-runs/70/' in url: print(json.dumps(['warning', 'Node 1 is\\ndeprecated']))\n"
+          "    sys.exit()\n"
           "assert sys.argv[sys.argv.index('--commit') + 1] == os.environ['WANT']\n"
           "n = len(open(f).read()) if os.path.exists(f) else 0; open(f, 'a').write('x')\n"
           "if n == 0: print('[]'); sys.exit()\n"
@@ -1602,10 +1662,18 @@ def check_run_checks(tmp):
         (here / "gh").chmod(0o755)
     path = str(here) + os.pathsep + os.environ.get("PATH", "")
     if os.name != "nt":   # there a program without .exe is not started by its bare name
+        for notes, code, word in (("late", 0, "(no warning annotation)"), ("unread", 1, "its annotations could not be read"),
+                                  ("warning", 1, "hosted: FAIL (push: 1 warning annotation, ")):
+            for f in ("calls", "asked"):
+                (here / f).unlink(missing_ok=True)
+            rc, text, last = checks("--hosted", "pr.yml", PATH=path, WANT=sha, END="success", NOTES=notes)
+            need(rc == code and word in text and "only told" not in text
+                 and (notes != "warning" or "\n    FAIL job of 7: warning: Node 1 is deprecated\n" in text),
+                 f"hosted annotations {notes}: exit {rc}, {text or last}")
         for conclusion, code in (("success", 0), ("skipped", 0), ("failure", 1)):
             (here / "calls").unlink(missing_ok=True)
             rc, text, last = checks("--hosted", "pr.yml", PATH=path, WANT=sha, END=conclusion)
-            need(code or text.count("not read here: DP11") == 2, f"hosted {conclusion}: no word on annotations: {text}")
+            need(code or text.count("(no warning annotation)") == 2, f"hosted {conclusion}: no word on annotations: {text}")
             need(rc == code and (code == 0 or "hosted: FAIL (push: failure" in text and "a check of" not in text and
                                 "\n    tool: FAIL 1\n    FAIL hosted-planted\n    inner: FAIL\n" in text),
                  f"hosted {conclusion}: exit {rc}, {text or last}")

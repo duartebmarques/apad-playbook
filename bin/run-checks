@@ -5,8 +5,11 @@ usage: python3 run-checks [--repo DIR] [--hosted WORKFLOW] [--limit SECS] [NAME[
 NAME=COMMAND  a check: COMMAND runs in the system's shell at the top of the repository; exit code 0 = passed.
 @GROUP        checks of one group never run together, also not with another run-checks on this machine (a lock
               `checks-<GROUP>` of bin/lock). Put heavy checks, and those that share a browser or a port, in one group.
+              A check that a killed run left running is ended by the next run of its group, which knows it by its process
+              mark; one it cannot tell for sure is left alone and named, and the group goes on.
 --hosted WORKFLOW  also wait for the hosted runs of this workflow file for the commit, the newest of each event (push,
-              pull_request, ...); needs `gh`, signed in. Push first.
+              pull_request, ...); needs `gh`, signed in. Push first. A warning or failure annotation of a run that ended
+              well fails the check too (DP11), and so do annotations that cannot be read.
 --limit SECS  the most one check may take, its wait for the group apart (default 3600); past it, it is ended and fails.
 --repo DIR    a folder of the git repository (default: the current one). Uncommitted changes are refused, and a tracked
               file changed during the run voids it: the result belongs to a commit. Give a check that writes files a
@@ -24,6 +27,7 @@ Then the verdict:
 Logs: run-checks/<commit>-<pid>/<name>.log in the repository's git folder, kept 7 days. Standard library only; Linux and Windows.
 """
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -33,6 +37,8 @@ import subprocess
 import sys
 import threading
 import time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 LOCK = Path(__file__).resolve().parent / "lock"
@@ -44,6 +50,7 @@ VERDICT = re.compile(r"[\w ./-]{1,40}: (FAIL|ERROR)\b")   # the last one is the 
 HOSTED = re.compile(r"[^\t]*\t[^\t]*\t\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ")   # job, step and time before a hosted log's line
 START = 180   # seconds a pushed commit's hosted run may take to appear
 POLL = float(os.environ.get("PLAYBOOK_RUN_CHECKS_POLL") or 20)   # seconds between two looks at it (tests shorten it)
+ASKS = 3   # how often a run's annotations are asked for before "cannot be read" is the result
 say_lock, procs, stopping = threading.Lock(), set(), threading.Event()
 
 
@@ -76,41 +83,157 @@ def lock(*args):
     return rc, (text or err).splitlines()[-1] if text or err else f"exit {rc}"
 
 
-def end(p):
-    """The check with every program it started."""
+def lock_tool():
+    """bin/lock as a module, for its process marks."""
+    sys.dont_write_bytecode = True
+    loader = SourceFileLoader("lock_tool", str(LOCK))
+    mod = module_from_spec(spec_from_loader("lock_tool", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def end(pid):
+    """The check with this process number, with every program it started."""
     if os.name == "nt":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
     else:
         try:
-            os.killpg(p.pid, signal.SIGKILL)
+            os.killpg(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
 
 
-def command(cmd, repo, log, limit):
-    """'' when it passed, else why not."""
+class Running:
+    """The group's file beside its lock that names the check now running, so that the next run can end what a killed run
+    left. Only the holder of the group's lock touches it."""
+
+    def __init__(self, held):
+        self.tool = lock_tool()
+        self.file = Path(self.tool.lock_dir()) / f"{held}.running"
+
+    def note(self, job, p=None):
+        """Before the check starts (no p: a run killed at that moment leaves a word of it), and once it runs."""
+        me = os.getpid()
+        fields = {"check": job, "run": me, "run_born": self.tool.born(me)}
+        if p:
+            fields.update(pid=p.pid, born=self.tool.born(p.pid))
+        new = self.file.with_name(self.file.name + ".new")
+        new.write_text(json.dumps(fields), encoding="utf-8")
+        t0 = time.monotonic()
+        while True:
+            try:
+                return os.replace(new, self.file)
+            except PermissionError:   # Windows: another program reads it at this moment
+                if os.name != "nt" or time.monotonic() - t0 > 10:
+                    raise
+                time.sleep(0.02)
+
+    def clear(self):
+        self.tool.unlink(str(self.file))
+
+    def leftover(self):
+        """End the check a killed run left; '' when there is none, else what was done. Ended only when the run that
+        started it is gone and the process has the mark noted for it: a number alone may be another program's by now."""
+        try:
+            f = json.loads(self.file.read_text(encoding="utf-8"))
+            job, run, run_born, pid, born = str(f["check"]), int(f["run"]), f["run_born"], f.get("pid"), f.get("born")
+        except FileNotFoundError:
+            return ""
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return f"{self.file} cannot be read: a check of a killed run may still run beside this one"
+        if pid is None:
+            return f"a run was killed as it started {job}: that check may still run beside this one"
+        if type(pid) is not int or pid <= 1 or not self.tool.alive(pid):   # 0 and 1 would name whole groups
+            return ""
+        left = f"process {pid}, noted as {job} of a killed run, was left alone"
+        now = self.tool.born(pid)
+        if not born or not now:
+            return f"{left}: this system does not say whether it is still that check"
+        if now != born:
+            return ""   # that check ended; its number is another program's
+        if self.tool.runs(run, run_born):
+            return f"{left}: run-checks {run}, which started it, still runs"
+        try:
+            with same_number(pid):
+                if self.tool.born(pid) == born:
+                    end(pid)
+        except OSError as e:
+            return f"{left}: {type(e).__name__}"
+        t0 = time.monotonic()
+        while self.tool.alive(pid) and self.tool.born(pid) == born:
+            if time.monotonic() - t0 > 30 or stopping.is_set():
+                return f"process {pid} ({job} of a killed run) was told to end and is still there"
+            time.sleep(0.05)
+        return f"ended {job}, which a killed run had left running (process {pid})"
+
+
+@contextlib.contextmanager
+def same_number(pid):
+    """Windows hands a number out again at once, but not while a handle to its process is open."""
+    if os.name != "nt":
+        yield
+        return
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype, k.OpenProcess.argtypes = wintypes.HANDLE, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    h = k.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+    try:
+        yield
+    finally:
+        if h:
+            k.CloseHandle(h)
+
+
+def command(cmd, repo, log, limit, note):
+    """'' when it passed, else why not. note(p) is told the process, note() that it is about to start."""
     own = {} if os.name == "nt" else {"start_new_session": True}
     with open(log, "wb") as f:
         with say_lock:   # an interrupted run starts nothing more, and ends what is in procs
             if stopping.is_set():
                 return "interrupted"
+            note()
             p = subprocess.Popen(cmd, shell=True, cwd=repo, stdin=subprocess.DEVNULL, stdout=f, stderr=f, **own)
             procs.add(p)
         try:
+            note(p)
             rc = p.wait(timeout=limit)
         except subprocess.TimeoutExpired:
-            end(p)
+            end(p.pid)
             p.wait()
             return f"over its limit of {limit} s"
+        except OSError:   # it could not be noted: it does not run on unseen
+            end(p.pid)
+            p.wait()
+            raise
         finally:
             procs.discard(p)
     return f"exit {rc}" if rc else ""
 
 
+def annotations(run, repo):
+    """The warning and failure annotations of a run's jobs, one line each; None and why when they cannot be read."""
+    rc, jobs, err = out(["gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/actions/runs/{run}/jobs?per_page=100",
+                         "--jq", ".jobs[] | [.id, .name] | @json"], repo)
+    if rc:
+        return None, err or f"exit {rc}"
+    found = []
+    for job, name in map(json.loads, jobs.splitlines()):   # a job's id is the id of its check run
+        rc, text, err = out(["gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/check-runs/{job}/annotations?per_page=100",
+                             "--jq", ".[] | [.annotation_level, .message] | @json"], repo)
+        if rc:
+            return None, err or f"exit {rc}"
+        found += [f"FAIL {name}: {level}: {' '.join(str(message).split())}"
+                  for level, message in map(json.loads, text.splitlines()) if level in ("warning", "failure")]
+    return found, ""
+
+
 def hosted(workflow, sha, repo, log, limit):
-    """The newest run per event (push, pull_request, ...) counts; all of them end well, seen in two looks one after another."""
+    """The newest run per event (push, pull_request, ...) counts; all of them end well, seen in two looks one after another,
+    and carry no warning."""
     t0, fields = time.monotonic(), "databaseId,status,conclusion,url,event"
-    text, seen, good = "", False, None
+    text, seen, good, asked = "", False, None, 0
     try:
         while not stopping.is_set():
             spent = time.monotonic() - t0
@@ -131,9 +254,20 @@ def hosted(workflow, sha, repo, log, limit):
                 if ids == good:
                     if not any(x["conclusion"] == "success" for x in ended):
                         return "every run was skipped"
-                    for x in ended:
-                        say(f"    hosted {x['event']}: {x['url']} (its warning annotations are not read here: DP11)")
-                    return ""
+                    read, asked = [(x, *annotations(x["databaseId"], repo)) for x in ended], asked + 1
+                    bad = [(x, found) for x, found, _ in read if found]
+                    if bad:
+                        text = "\n".join(line for x, found in bad for line in [x["url"], *found])
+                        n = sum(len(found) for _, found in bad)
+                        return f"{', '.join(x['event'] for x, _ in bad)}: {n} warning annotation{'' if n == 1 else 's'}"
+                    err = "\n".join(why for _, found, why in read if found is None)
+                    if not err:
+                        for x in ended:
+                            say(f"    hosted {x['event']}: {x['url']} (no warning annotation)")
+                        return ""
+                    if asked == ASKS:
+                        text = err
+                        return "its annotations could not be read"
                 good = ids   # a run just pushed for may not be listed yet: look once more
             text = err or text   # a request that failed is asked again: one bad answer is no result
             if not seen and spent > min(START, limit):
@@ -185,6 +319,10 @@ def group(name, jobs, limit, passed):
                 say(f"{job}: FAIL (not started: {why}) — {log}")
             return
     try:
+        running = Running(held) if held else None
+        why = running.leftover() if running else ""
+        if why:
+            say(f"group {name}: {why}")
         for job, run, log in jobs:
             why = on_hold(limit)
             if why:
@@ -192,9 +330,11 @@ def group(name, jobs, limit, passed):
                 continue
             t0 = time.monotonic()
             try:
-                why = run(log)
+                why = run(log, lambda p=None, job=job: running.note(job, p) if running else None)
             except Exception as e:   # one check that cannot run says so; the others go on
                 why = f"{type(e).__name__}: {e}"
+            if running:
+                running.clear()
             took = f"{time.monotonic() - t0:.0f} s"
             if why:
                 say("\n".join([f"{job}: FAIL ({why}, {took}) — {log}", *(shown(log) if log.exists() else [])]))
@@ -237,11 +377,11 @@ def main(argv):
         if not m:
             raise Error(f"not NAME[@GROUP]=COMMAND: {text!r}")
         name, grp, cmd = m.groups()
-        add(name, ("group", grp) if grp else ("alone", name), lambda log, cmd=cmd: command(cmd, repo, log, a.limit))
+        add(name, ("group", grp) if grp else ("alone", name), lambda log, note, cmd=cmd: command(cmd, repo, log, a.limit, note))
     if a.hosted:
         if not shutil.which("gh"):
             raise Error("--hosted needs the program gh")
-        add("hosted", ("alone", "hosted"), lambda log: hosted(a.hosted, sha, repo, log, a.limit))
+        add("hosted", ("alone", "hosted"), lambda log, note: hosted(a.hosted, sha, repo, log, a.limit))
     if not names:
         raise Error("no check given (see --help)")
     if git(repo, "status", "--porcelain"):
@@ -277,7 +417,7 @@ def main(argv):
             stopping.set()
             running = list(procs)
         for p in running:
-            end(p)
+            end(p.pid)
         for t in threads:
             if t.ident:
                 t.join(30)
