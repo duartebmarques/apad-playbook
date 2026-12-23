@@ -6,8 +6,8 @@
   Check: `git fetch upstream`, then `git rev-list --count <synced commit>..upstream/<branch>` prints 0.
 - VC5 WHEN you sync a fork -> cherry-pick the upstream commits in order (`git cherry-pick -x <commit>`) onto a dedicated sync branch. Why: small ordered picks give clear conflicts.
 - VC6 WHEN you use the hosting command-line tool in a fork -> name the repository on every call (`gh -R <owner>/<repo> …`). Why: the default may resolve to the upstream.
-- VC7 WHEN you set up a repository -> install git hooks: pre-commit runs the project's fast lint if it has one, pre-push runs the self-test. Why: hooks enforce what notes only ask.
-  Not when: adopting a project; ask first (AD7).
+- VC7 WHEN you set up a repository -> switch the commit gate on (`bin/gate`; `bin/new-project` does it). Why: it enforces what notes only ask.
+  Not when: adopting a project (ask first, AD7) or it has hooks of its own.
   Check: `bin/route-gate` refuses a command that skips them (`--no-verify`, `-c core.hooksPath=`) or switches them off (`git config core.hooksPath /dev/null`).
 - VC8 WHEN you replay local commits onto an upstream that may have squash-merged them -> first test whether the upstream already holds them all, and if so reset to the upstream instead of rebasing. Why: a squash-merge makes the original commits clash with their own merged copy.
   Check: `git merge-tree --write-tree @{u} HEAD` prints the same tree as `git rev-parse @{u}^{tree}`.
