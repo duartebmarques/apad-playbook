@@ -1,0 +1,2 @@
+# Shell scripts here run on Windows too, whatever line ends a clone asks for; bin/gate is copied into projects as it is.
+bin/* text eol=lf

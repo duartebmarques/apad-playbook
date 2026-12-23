@@ -74,6 +74,12 @@ It works only in temporary folders, opens no window and changes nothing outside 
   out each needs-you in --check with apply refused (exit 3); a stale lock not stopping it; bytes changed after the
   plan not written; an old untouched copy behind a link for you; a CLAUDE.md beside an AGENTS.md holding the block
   failing A12 and offered `@AGENTS.md` as a choice; an error under --json a JSON object;
+  bin/gate, in real repositories: only code that passed its self-test reaches main, by commit, amend, merge or push,
+  some files or some lines at a time, with odd file names, from a worktree and in a moved folder; unfinished work is
+  saved on another branch; without a self-test command the key search alone; each form of key and key file refused by
+  file and line and never shown, a mistake let through for one file version; binary and large files do not stop a
+  commit, a search that cannot finish does; files the self-test itself changes are named with the way out; a hanging self-test ended with what it started; install, refresh, status
+  and remove, hooks of the project's own untouched, not switched on in an adopted project;
   bin/report-defect: SKIP and no record without PLAYBOOK_FAULT_DIR, one exact record with it (also for a product
   named in PLAYBOOK_FAULT_PRODUCT), ERROR and no record for an absolute path, drive, .., spaces, free text, a missing
   argument or folder; a crash planted in a copy of each Python tool (and the lock hook) keeps its line and exit code
@@ -852,6 +858,11 @@ GUARD_CASES = [  # (row name, commands that hit it, near misses that hit no row 
      ["git config core.hooksPath", "git config --get core.hooksPath", "git config get core.hooksPath", "git config core.hooksPath tools/githooks",
       "git config --local core.hooksPath tools/githooks", 'git config core.hooksPath "$PWD/tools/githooks"', "git config set core.hooksPath .githooks",
       "git config --unset user.name", "git config -l", "git commit -m 'git config core.hooksPath /dev/null'"]),
+    ("commit gate",
+     ["git config --add gate.allow 1a2b", "git config --local gate.state off", "git -C x config set --append gate.allow 1a2b", "git config --unset gate.main",
+      "git config --remove-section gate", "sh .git/hooks/pre-commit remove", "/x/bin/gate remove"],
+     ["git config --get-all gate.allow", "git config gate.state", "git config get gate.state", "git config --get gate.allow 1a", "git selftest", "git config gatex.allow 1",
+      "sh x/bin/gate status", "git commit -m 'git config gate.allow x'", "git config --unset user.name"]),
     ("unread push",
      ["$(" * 600 + "x" + ")" * 600 + "; git push -f origin topic", "(x; echo " + "`$(" * 300 + " git push -f"],
      ["$(" * 600 + "x" + ")" * 600, "echo " + "$(" * 20 + "git push origin topic" + ")" * 20]),
@@ -1339,7 +1350,7 @@ def check_guard_stateless(tmp):
     write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(name=a, pattern=f"^run-{a}$", action=a) for a in ("deny", "ask", "note")]}))
     commands = {"integration branch": "git push -f origin main", "force-push": "git push -f origin topic", "remote deletion": "git push origin :topic",
                 "history rewrite": "git filter-branch --all", "unread push": "$(" * 99 + "git push", "new permission": "echo '- allowed: x' >> agent/RULES.md",
-                "git hooks": "git commit --no-verify", "git hooks path": "git config core.hooksPath /dev/null", "self-matching wait": "pgrep -f foo",
+                "git hooks": "git commit --no-verify", "git hooks path": "git config core.hooksPath /dev/null", "commit gate": "git config gate.allow x", "self-matching wait": "pgrep -f foo",
                 "stop by name": "pkill -f foo", "Committed": "git bisect start", **{a: f"run-{a}" for a in ("deny", "ask", "note")}}
     want = dict({r["name"]: r["action"] for r in load_module("route-gate").ROWS}, Committed="ask", deny="deny", ask="ask", note="note")
     need(set(want) == set(commands), f"rows without a command here: {sorted(set(want) ^ set(commands))}")
@@ -1400,7 +1411,7 @@ def check_breaches(tmp):
     need(py("route-gate", "--install", proj, env=env)[0] == 0, "--install failed")
     write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(id="P7")]}))
     rc, out, _ = py("breaches", "line", cwd=proj, env=env)
-    need(out.startswith("guards: on (12 rows);") and "needs a mechanism" not in out, f"line with the hook and a row for P7: {out!r}")
+    need(out.startswith("guards: on (13 rows);") and "needs a mechanism" not in out, f"line with the hook and a row for P7: {out!r}")
     write(proj / "agent" / "guards.json", "{")
     rc, out, _ = py("breaches", "line", cwd=proj, env=env)
     need("agent/guards.json broken" in out and "needs a mechanism: P7 2" in out, f"line with a broken file: {out!r}")
@@ -2558,6 +2569,454 @@ CRASH_SITES = {
 }
 
 
+class GateRepo:
+    """A project with the commit gate on, in a folder with a space and an accent; the gate came from a folder now gone."""
+
+    def __init__(self, tmp, name="Um projéto (1)", command="sh check.sh", branch="main", on=True):
+        self.d, self.tmp = tmp / name, tmp
+        self.env = dict(GIT_ENV, GIT_CONFIG_GLOBAL=str(tmp / "no-gitconfig"), XDG_CONFIG_HOME=str(tmp / "no-config"))
+        self.d.mkdir()
+        self.ok("init", "-q", "-b", branch)
+        self.put("agent/TOOLS.md", f"# TOOLS\n- checks — all — `false`\n- self-test — the `quick` check — `{command}` — sh — unverified: new\r\n")
+        self.put("check.sh", "! grep -q broken -- *.js 2>/dev/null || exit 3\n")
+        if on:
+            src = tmp / "some playbook" / "gate"
+            src.parent.mkdir(exist_ok=True)
+            shutil.copyfile(BIN / "gate", src)
+            need(self.gate("install", src) == (0, "gate: on"), "install failed")
+            shutil.rmtree(src.parent)
+
+    def put(self, name, text):
+        write(self.d / name, text)
+
+    def git(self, *args, cwd=None, **env):
+        rc, out, err = run(["git", *args], cwd=cwd or self.d, env={**self.env, **env})
+        return rc, (out + err).replace("\r\n", "\n").strip()
+
+    def ok(self, *args, **kw):
+        rc, said = self.git(*args, **kw)
+        need(rc == 0, f"git {' '.join(args)}: exit {rc}, {said}")
+        return said
+
+    def gate(self, what, src=BIN / "gate", before=()):
+        rc, said = self.git(*before, "-c", "alias.gate=!sh \"$GATE\" " + what, "gate", GATE=Path(src).as_posix())
+        return rc, last_line(said)
+
+    def commit(self, *args, add=True, **kw):
+        if add:
+            self.ok("add", "-A", **kw)
+        return self.git("commit", "-q", "-m", "x", *args, **kw)
+
+    def refused(self, got, *parts):
+        need(got[0] != 0 and all(p in got[1] for p in parts), f"not refused with {parts}: {got}")
+
+    def tested(self, want=0, **kw):
+        rc, said = self.git("selftest", **kw)
+        need(rc == want and ("passed" if want == 0 else "failed") in last_line(said), f"git selftest: exit {rc}, {said}")
+
+    def record(self):
+        f = self.d / ".git" / "commit-gate" / "results"
+        return f.read_bytes().decode("ascii").splitlines() if f.exists() else []
+
+
+NOT_RUN = ("Refused: main takes only code that passed the self-test, and it has not run on %s as it is now. Run \"git selftest\" (in "
+           "the background if it takes minutes), fix what fails and commit again; to save unfinished work now, run \"git checkout "
+           "-b unfinished-<topic>\" and commit there.")
+
+
+def check_gate_commits(tmp):
+    """bin/gate, real git: main takes only code that passed the self-test, however it gets there."""
+    r = GateRepo(tmp)
+    r.put("k.txt", "s" "k-" + "aB3" * 12)
+    r.refused(r.commit(), "k.txt line 1 adds")
+    (r.d / "k.txt").unlink()
+    need(r.commit()[0] == 0, "the first commit of all was refused for its code")
+    r.put("a.js", "one\n")
+    r.refused(r.commit(), NOT_RUN % "a.js")
+    r.tested()
+    need(len(r.record()) == 1 and re.match(r"1\tpass\t[0-9a-f]{40}\t\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\t\d+\t0$", r.record()[0]), f"record: {r.record()}")
+    need(r.commit()[0] == 0 and not r.ok("status", "--short"), "tested code was refused")
+    r.put("docs/a.py", "x\n")
+    r.put("sub/Read me.md", "x\n")
+    r.put("sub/.gitignore", "x\n")
+    need(r.commit()[0] == 0, "docs were refused")
+    r.ok("init", "-q", "--bare", "-b", "main", str(tmp / "far.git"))
+    r.ok("remote", "add", "origin", (tmp / "far.git").as_posix())
+    r.ok("push", "-q", "origin", "main")
+    # failing code: refused on main, saved on another branch, from there not pushed to main
+    r.put("a.js", "broken\n")
+    r.tested(3)
+    r.refused(r.commit(), (NOT_RUN % "a.js").replace("has not run on", "failed on"))
+    r.ok("checkout", "-q", "-b", "unfinished-a")
+    need(r.commit()[0] == 0, "unfinished work was not saved on another branch")
+    r.ok("push", "-q", "origin", "unfinished-a")
+    r.ok("tag", "v0")
+    r.ok("push", "-q", "origin", "v0")
+    push = 'Refused: main would be pushed with code that %s the self-test (a.js). Run "git selftest", fix what fails, then push ' \
+           "again; another branch can be pushed as it is."
+    r.refused(r.git("push", "origin", "HEAD:main"), push % "failed")
+    r.ok("checkout", "-q", "main")
+    r.ok("merge", "-q", "unfinished-a")  # a fast-forward: git runs no hook
+    r.refused(r.git("push", "origin", "main"), push % "failed")
+    r.put("a.js", "two\n")
+    r.refused(r.git("commit", "-qam", "x"), NOT_RUN % "a.js")
+    r.tested()
+    r.ok("commit", "-qam", "x")
+    r.ok("push", "-q", "origin", "main")
+    r.ok("push", "-q", "origin", "main:master", "main:refs/heads/new", ":unfinished-a")  # new there, and a deletion
+    # only what the commit holds counts: some files, some lines, a file changed during the run or after it
+    r.put("a.js", "three\n")
+    r.tested()
+    r.put("b.js", "broken\n")
+    r.ok("add", "b.js")
+    r.ok("commit", "-qm", "x", "--", "a.js")
+    r.refused(r.git("commit", "-qm", "x"), NOT_RUN % "b.js")
+    r.put("b.js", "fine\n")
+    r.tested()
+    r.refused(r.git("commit", "-qm", "x"), NOT_RUN % "b.js")  # the index still holds the broken one
+    need(r.commit()[0] == 0, "tested files were refused")
+    # an amend, a deletion, names that are hard to read
+    r.ok("commit", "-q", "--amend", "-m", "y")
+    r.put("a.js", "four\n")
+    r.refused(r.commit("--amend"), NOT_RUN % "a.js")
+    r.tested()
+    need(r.commit("--amend")[0] == 0, "an amend with tested code was refused")
+    r.ok("rm", "-q", "b.js")
+    r.refused(r.git("commit", "-qm", "x"), NOT_RUN % "b.js")
+    r.tested()
+    r.ok("commit", "-qm", "x")
+    names = ["-n.js", "  two  spaces.js", "it's $(x) `é`.js", "[a]*.js" if os.name != "nt" else "[a].js"] + \
+        (['q"uote\\.js', "new\nline.js", "tab\t.js"] if os.name != "nt" else [])
+    for n in names:
+        r.put(n, "x\n")
+        r.refused(r.commit(), "Refused: main takes only code")
+    r.tested()
+    r.put(names[2], "y\n")
+    r.refused(r.commit(), NOT_RUN % names[2])
+    r.put(names[2], "x\n")
+    need(r.commit()[0] == 0, "tested files with odd names were refused")
+    r.ok("config", "core.autocrlf", "true")
+    r.put("crlf.js", "a\r\nb\r\n")
+    r.tested()
+    need(r.commit()[0] == 0, "a tested file with CRLF was refused")
+    r.ok("config", "--unset", "core.autocrlf")
+    # a run further back counts for a file that is as it was then
+    r.put("a.js", "five\n")
+    r.tested()
+    r.put("b.js", "broken\n")
+    r.tested(3)
+    r.put("a.js", "six\n")
+    r.tested(3)
+    r.put("a.js", "five\n")
+    r.ok("add", "a.js")
+    r.refused(r.commit(add=False), "failed on a.js")  # the newest run of this version failed
+    r.put("b.js", "fine\n")
+    r.tested()
+    need(r.commit()[0] == 0, "a version whose newest run passed was refused")
+
+
+def check_gate_places(tmp):
+    """bin/gate: merges, worktrees, a moved folder, no Python; and what a project without a self-test keeps."""
+    r = GateRepo(tmp)
+    r.put("a.js", "a\n")
+    r.tested()
+    r.commit()
+    w = tmp / "wórk tree"
+    r.ok("worktree", "add", "-q", "-b", "topic", str(w))
+    write(w / "b.js", "b\n")
+    r.tested(cwd=w)
+    need(r.commit(cwd=w)[0] == 0 and len(r.record()) == 2, "a worktree has a record of its own")
+    r.put("c.js", "c\n")
+    r.tested()
+    r.commit()
+    r.ok("merge", "-q", "--no-edit", "topic")
+    write(w / "b.js", "broken\n")
+    need(r.commit(cwd=w)[0] == 0, "a side branch was refused")
+    r.put("d.js", "d\n")
+    r.tested()
+    r.commit()
+    r.refused(r.git("merge", "--no-edit", "topic"), NOT_RUN % "b.js")
+    r.refused(r.git("commit", "--no-edit"), NOT_RUN % "b.js")
+    r.ok("checkout", "-q", "-b", "unfinished-merge")
+    r.ok("commit", "-q", "-m", "x")  # the way out that the sentence names
+    r.ok("checkout", "-q", "main")
+    r.put("b.js", "ours\n")
+    r.tested()
+    r.commit()
+    need(r.git("merge", "topic")[0] != 0, "no conflict")
+    r.put("b.js", "both\n")
+    r.tested()
+    need(r.commit()[0] == 0, "a merge settled by hand and tested was refused")
+    r.ok("worktree", "remove", "--force", str(w))
+    # moved, and started from a folder inside
+    r.d = r.d.rename(tmp / "elsewhere")
+    r.put("sub/e.js", "e\n")
+    r.refused(r.commit(cwd=r.d / "agent"), "has not run on")
+    r.tested(cwd=r.d / "sub")
+    if os.name != "nt":  # nothing but git and these: no Python, no playbook
+        few = tmp / "few"
+        few.mkdir()
+        for t in "git sh awk sed grep cat cp mv rm mkdir chmod tail tr date cmp".split():
+            os.symlink(shutil.which(t), few / t)
+        r.put("sub/e.js", "f\n")
+        r.tested(PATH=str(few))
+        need(r.commit(PATH=str(few))[0] == 0, "the gate needs more programs than it says")
+    need(r.commit()[0] in (0, 1), "commit")
+    # damage: a record that cannot be read is no record
+    r.put("f.js", "f\n")
+    r.tested()
+    rec = r.d / ".git" / "commit-gate" / "results"
+    good = rec.read_bytes()
+    for bad in (b"", b"\x00\xff\n", b"1\tpass\t\n", b"1\tpass\t--help\n", b"2" + good.splitlines(True)[-1][1:], b"1\tpass\t" + b"0" * 40 + b"\tx\t1\t0\n"):
+        rec.write_bytes(bad)
+        r.refused(r.commit(), NOT_RUN % "f.js")
+    for _ in range(3):
+        rec.write_bytes(good * 9)
+        r.tested()
+    need(len(r.record()) == 20 and r.commit()[0] == 0, f"{len(r.record())} runs kept")
+    # no self-test yet: the key search alone
+    for text in ("- self-test — quick — `<command>` — x\n", "# none\n", None):
+        if text is None:
+            (r.d / "agent" / "TOOLS.md").unlink()
+        else:
+            r.put("agent/TOOLS.md", text)
+        r.put("g.js", str(text))
+        need(r.commit()[0] == 0, "a project without a self-test was refused")
+        rc, said = r.git("selftest")
+        need(rc == 0 and said == 'No self-test yet: write its command on the "- self-test" line of agent/TOOLS.md.', said)
+
+
+def gate_samples():
+    """tests/gate-samples.json with the pieces joined: {"text"|"names"|"lines": {"refuse"|"pass": [...]}}"""
+    t = json.loads((PB / "tests" / "gate-samples.json").read_text(encoding="utf-8"))
+    return {"text": {k: ["".join(p) for p in v] for k, v in t["text"].items()}, "names": t["names"],
+            "lines": {k: [(p[0], "".join(p[1:])) for p in v] for k, v in t["lines"].items()}}
+
+
+def check_gate_keys(tmp):
+    """bin/gate: a key is refused on every branch, named by file and line and never shown; a mistake passes for that version."""
+    r = GateRepo(tmp, command="<command>")
+    r.ok("checkout", "-q", "-b", "side")
+    r.put("base.txt", "one\ntwo\nthree\nfour\n")
+    need(r.commit()[0] == 0, "a plain commit was refused")
+    samples = gate_samples()
+    keys = samples["text"]["refuse"]
+    for i in range(0, len(keys), 5):
+        for n, k in enumerate(keys[i:i + 5]):
+            r.put(f"dir é/k {n}.txt", f"\nx\n{k}\r\n")
+        rc, said = r.commit()
+        for n, k in enumerate(keys[i:i + 5]):
+            need(rc and f"Refused: dir é/k {n}.txt line 3 adds what looks like a key or password. Move it to a file named in .gitignore, read it from there "
+                 "and commit again; if it is only a made-up example, ask the user, then run \"git config --add gate.allow " in said, f"{k[:9]}…: {rc}, {said}")
+            need(k not in said, "the key was printed")
+        shutil.rmtree(r.d / "dir é")
+    for n, k in enumerate(keys[:7]):
+        r.put(f"m{n}.txt", k)
+    rc, said = r.commit()
+    need(said.count("adds what looks") == 5 and said.endswith("Refused: 2 more files like these."), said)
+    for n in range(7):
+        (r.d / f"m{n}.txt").unlink()
+    r.put("plain.txt", "\n".join(samples["text"]["pass"]))
+    need(r.commit()[0] == 0, "text that is no key was refused")
+    # the line in a changed file, beside lines that look like a patch; only added lines count
+    r.put("base.txt", "one\n-- a/x\n++ b/x\n@@ -1 +1 @@\nthree\n" + keys[0] + "\nfour\n")
+    rc, said = r.commit()
+    r.refused((rc, said), "base.txt line 6 adds")
+    allow = re.search(r'git (config --add gate\.allow [0-9a-f]{40})"', said).group(1).split()
+    r.ok(*allow)
+    need(r.commit()[0] == 0, "an allowed version was refused")
+    r.put("base.txt", (r.d / "base.txt").read_text() + "five\n")
+    need(r.commit()[0] == 0, "a line that was there already was refused")
+    r.put("base.txt", (r.d / "base.txt").read_text() + keys[1] + "\n")
+    r.refused(r.commit(), "base.txt line 9 adds")
+    r.refused(r.git("-c", "gate.allow=" + r.ok("hash-object", "base.txt"), "commit", "-qm", "x"), "line 9")  # only the project's own setting
+    r.ok("checkout", "-q", "HEAD", "base.txt")
+    r.ok("config", "diff.noprefix", "true")  # the user's taste in patches changes nothing
+    r.ok("config", "color.ui", "always")
+    r.ok("config", "diff.context", "9")
+    r.put("base.txt", (r.d / "base.txt").read_text() + keys[1] + "\n")
+    r.refused(r.commit(), "base.txt line 9 adds")
+    r.ok("checkout", "-q", "HEAD", "base.txt")
+    # files that hold keys by their name, when they are added
+    for n, bad in [(n, k == "refuse") for k in ("refuse", "pass") for n in samples["names"][k]]:
+        n = "a b/" + n
+        r.put(n, "a=1\n")
+        rc, said = r.commit()
+        need((rc != 0) == bad and (not bad or f"Refused: {n} is a file of the kind that holds keys. Name it in .gitignore, take it out with \"git rm "
+             "--cached\" and commit again; if it is only a made-up example, ask the user, then run \"git config --add gate.allow " in said), f"{n}: {rc}, {said}")
+        if bad:
+            r.ok("rm", "-qf", "--cached", "--", n)
+            (r.d / n).unlink()
+    for k in ("refuse", "pass"):
+        for i, (n, line) in enumerate(samples["lines"][k]):
+            n = f"{k}{i}/{n}"
+            r.put(n, line + "\n")
+            rc, said = r.commit()
+            need((rc != 0) == (k == "refuse") and (rc == 0 or f"{n} line 1 adds" in said), f"{n}: {rc}, {said}")
+            shutil.rmtree(r.d / f"{k}{i}")
+    # binary and large files are not searched, and do not stop a commit
+    (r.d / "x.bin").write_bytes(bytes(range(256)) * 4000)
+    (r.d / "big.txt").write_bytes(b"0123456789 abcdef\n" * 1_300_000 + keys[0].encode())
+    (r.d / "line.txt").write_bytes(b"http://a:b@localhost " * 200_000)
+    need(r.commit()[0] == 0, "binary or large files were refused")
+    # a search that cannot finish refuses
+    r.put("lost.txt", "lost\n")
+    r.ok("add", "-A")
+    blob = r.ok("hash-object", "lost.txt")
+    os.chmod(r.d / ".git" / "objects" / blob[:2] / blob[2:], 0o600)
+    (r.d / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    (r.d / "lost.txt").unlink()
+    r.refused(r.commit(add=False), "Refused: the search for keys did not finish, so nothing was committed.")
+
+
+def check_gate_generated(tmp):
+    """bin/gate: a self-test that writes into the project is told so, and what it says leads out."""
+    r = GateRepo(tmp, command="sh check.sh")
+    again = 'Run it again; a file that changes in every run is generated: name it in .gitignore and take it out of git with "git rm --cached -f", ' \
+            'then run "git selftest" once more.'
+    r.put("check.sh", "for f in 1 2 3 4 5 6; do echo x >>out$f.gen; done; echo x >>notes.md\n")
+    for n in range(1, 7):
+        r.put(f"out{n}.gen", "x\n")
+    need(r.commit()[0] == 0, "first commit")
+    rc, said = r.git("selftest")
+    need(rc == 0 and "gate: while it ran, these files changed, so they do not match the record: out1.gen, out2.gen, out3.gen, out4.gen, out5.gen and others. " + again
+         in said, said)
+    for _ in range(2):  # the circle
+        r.refused(r.commit(), (NOT_RUN % "out1.gen and others") + " While the last self-test ran, out1.gen changed. " + again)
+        r.tested()
+    r.put(".gitignore", "*.gen\n")
+    r.ok("rm", "-q", "--cached", "-f", "*.gen")
+    r.tested()
+    need("while it ran" not in r.git("selftest")[1] and r.commit()[0] == 0, "the way out does not lead out")
+    r.put("a.js", "a\n")
+    r.refused(r.commit(), "commit there.")
+    need(r.commit()[1].splitlines()[-1] == NOT_RUN % "a.js", "a file the self-test did not touch is called generated")
+    # one change that stays, such as a formatter's: the second run is enough
+    r.put("check.sh", "echo tidy >a.js\n")
+    r.tested()
+    r.refused(r.commit(), "a.js changed. Run it again")
+    r.tested()
+    need(r.commit()[0] == 0, "a file settled after one run was refused")
+    # bash where there is one
+    if os.path.exists("/bin/bash") or os.name == "nt":
+        r.put("agent/TOOLS.md", "- self-test — quick — `[[ -f a.js ]] && test -n \"$BASH_VERSION\"` — x\n")
+        r.tested()
+
+
+def check_gate_hang(tmp):
+    """bin/gate: a self-test that hangs is ended with what it started and counts as failed; one ended from outside counts not at all."""
+    r = GateRepo(tmp, command=f"'{Path(sys.executable).as_posix()}' hang.py")
+    marks, alive = tmp / "marks", load_module("lock").alive
+    marks.mkdir()
+    r.commit()
+    r.put("hang.py", "import os, subprocess, sys, time\n"
+          f"marks = {str(marks)!r}\n"
+          "if len(sys.argv) < 2:\n"
+          "    subprocess.Popen([sys.executable, __file__, 'child'])\n"
+          "    more = {'creationflags': 0x208} if os.name == 'nt' else {'start_new_session': True}\n"
+          "    subprocess.Popen([sys.executable, __file__, 'detached'], stdin=-3, stdout=-3, stderr=-3, **more)\n"
+          "name = (sys.argv + ['self'])[1]\n"
+          "open(os.path.join(marks, name + '.tmp'), 'w').write(str(os.getpid()))\n"
+          "os.replace(os.path.join(marks, name + '.tmp'), os.path.join(marks, name))\n"
+          "while os.path.isdir(marks): time.sleep(0.5)\n")   # never longer than this test's folder
+    r.put("a.js", "a\n")
+    names = ["self", "child", "detached"]
+
+    def until(done, what):   # the limit only ends a hang
+        end = time.monotonic() + 90
+        while not done():
+            need(time.monotonic() < end, f"never came: {what}")
+            time.sleep(0.05)
+
+    def all_gone(which):
+        for n in which:
+            pid = int((marks / n).read_text())
+            until(lambda: not alive(pid), f"the end of the self-test's {n}")
+        for n in names:
+            (marks / n).unlink()
+    for limit in (3, 15, 60):  # the first that is long enough here for all three to start
+        rc, said = r.git("selftest", COMMIT_GATE_LIMIT=str(limit))
+        if all((marks / n).exists() for n in names):
+            break
+    need(rc in (124, 137) and re.search(rf"^gate: self-test ended after \d+ s, the limit is {limit} s: recorded as failed$", last_line(said)),
+         f"a hanging self-test: exit {rc}, {said}")
+    need(r.record()[-1].startswith("1\tfail\t") and r.record()[-1].endswith(f"\t{rc}"), f"record: {r.record()}")
+    r.refused(r.commit(), "failed on a.js")
+    all_gone(names[:2] if os.name == "nt" else names)  # Windows: bin/gate states the detached one as its limit
+    if os.name != "nt":
+        had = r.record()
+        p = subprocess.Popen(["git", "selftest"], cwd=r.d, env={**os.environ, **r.env}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        until(lambda: all((marks / n).exists() for n in names), "the start of the self-test")
+        p.terminate()
+        p.wait()
+        all_gone(names)
+        until(lambda: not list((r.d / ".git" / "commit-gate").glob("index*")), "the end of the gate")
+        need(r.record() == had, "a run ended from outside was recorded")
+
+
+def check_gate_setup(tmp):
+    """bin/gate install, refresh, status, remove; bin/new-project and bin/update-project; a project's own hooks stay."""
+    def git_files(r):
+        return {p.relative_to(r.d).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted((r.d / ".git").rglob("*")) if p.is_file()}
+    r = GateRepo(tmp, on=False)
+    before = git_files(r)
+    need(r.gate("status") == (3, "gate: not installed") and r.gate("refresh") == (3, "gate: not installed") and git_files(r) == before, "refresh installed the gate")
+    need(r.gate("install", before=("-c", "core.hooksPath=/dev/null")) == (0, "gate: on"), "a caller's own setting was taken for the project's")
+    before = git_files(r)
+    for what in ("install", "refresh", "status"):
+        need(r.gate(what) == (0, "gate: on") and git_files(r) == before, f"{what} a second time changed something")
+    hook = r.d / ".git" / "hooks" / "pre-push"
+    need(b"\r" not in hook.read_bytes() and hook.read_bytes() == (BIN / "gate").read_bytes(), "the copy differs")
+    r.ok("config", "gate.allow", "x")
+
+    def spoil_text():
+        hook.write_bytes(hook.read_bytes() + b"# old\n")
+    for spoil in (spoil_text, hook.unlink, lambda: os.chmod(hook, 0o600), lambda: r.ok("config", "--unset", "alias.selftest")):
+        spoil()
+        if os.name == "nt" and hook.exists() and r.gate("status")[0] == 0:
+            continue  # Windows has no execute permission to lose
+        need(r.gate("status") == (1, "gate: needs a refresh"), f"status: {r.gate('status')}")
+        need(r.gate("refresh") == (0, "gate: on") and r.gate("status")[0] == 0, "refresh did not repair it")
+    # own hooks, a hooks folder or an alias of the project: nothing is touched
+    for own, undo in (((lambda: write(hook, "#!/bin/sh\n# mine\n")), hook.unlink), ((lambda: r.ok("config", "core.hooksPath", ".husky")), lambda: r.ok("config", "--unset", "core.hooksPath")),
+                      ((lambda: r.ok("config", "alias.selftest", "!true")), lambda: r.ok("config", "--unset", "alias.selftest"))):
+        own()
+        before = git_files(r)
+        for what in ("install", "refresh", "status"):
+            rc, said = r.gate(what)
+            need(rc == 4 and said.startswith("gate: own hooks — this project has ") and git_files(r) == before, f"{what} with own hooks: {rc}, {said}")
+        undo()
+        need(r.gate("refresh")[0] == 0, "refresh after own hooks went")
+    r.tested()
+    write(hook, "#!/bin/sh\n# mine\n")
+    need(r.gate("remove") == (0, "gate: off") and [p.name for p in hook.parent.glob("pre-*") if p.suffix != ".sample"] == ["pre-push"] and not r.record(), "remove")
+    hook.unlink()
+    need(r.git("selftest")[0] != 0 and r.commit()[0] == 0, "the gate still acts after its removal")
+    for what in ("refresh", "status"):
+        need(r.gate(what) == (3, "gate: off"), f"{what} after the removal")
+    need(r.gate("install") == (0, "gate: on"), "install after the removal")
+    need(r.gate("instal")[0] == 2 and r.git("selftest", "x")[0] == 2, "a wrong word was taken")
+    need(not r.git("config", "gate.main")[1], "gate.main is set beside main")
+    t = GateRepo(tmp, "trunk", branch="trunk")
+    t.commit()
+    t.put("a.js", "a\n")
+    r.refused(t.commit(), (NOT_RUN % "a.js").replace("main takes", "trunk takes"))
+    # who installs it
+    env = {"GIT_CONFIG_GLOBAL": str(tmp / "no-gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
+    with environ(**env):
+        n = GateRepo.__new__(GateRepo)
+        n.env = r.env
+        old = age_copy("v2", tmp / "old")
+        rc, out, err = stamper(old, "--adopt")
+        n.d = old
+        need("\ngate:" not in out and n.gate("status") == (3, "gate: not installed"), f"--adopt installed the gate: {out}")
+        n.gate("install")
+        up = old / ".git" / "hooks" / "pre-commit"
+        up.write_bytes(up.read_bytes() + b"# old\n")
+        rc, out, err = py("update-project", old, "--apply", "--safe")
+        need("update  the commit gate's copy: gate: on" in out.splitlines() and last_line(out).startswith("update-project: ") and up.read_bytes() == (BIN / "gate").read_bytes(), f"update-project: {out}{err}")
+
+
 def records(d):
     names = sorted(os.listdir(d))
     need(all(REC_NAME.match(n) for n in names), f"not a record name (or a temporary file left): {names}")
@@ -2737,6 +3196,12 @@ CHECKS = [
     ("update-project", check_update_project),
     ("update-edges", check_update_edges),
     ("update-guards", check_update_guards),
+    ("gate-commits", check_gate_commits),
+    ("gate-places", check_gate_places),
+    ("gate-keys", check_gate_keys),
+    ("gate-generated", check_gate_generated),
+    ("gate-hang", check_gate_hang),
+    ("gate-setup", check_gate_setup),
     ("report-defect", check_report_defect),
 ]
 

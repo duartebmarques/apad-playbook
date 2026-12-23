@@ -1,0 +1,66 @@
+{
+ "about": "What bin/gate takes for a key and what not; for every program that has the same rules. text: the pieces of a line, to be joined (apart, no key search stops at this file). names: files refused by their name when they are added. lines: a line that counts only in a file of that name.",
+ "text": {
+  "refuse": [
+   ["sk-", "ant-api03-", "gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3"],
+   ["gh", "p_", "gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3"],
+   ["github", "_pat_", "gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3"],
+   ["-----BEGIN ", "RSA PRIVATE KEY-----"],
+   ["-----BEGIN ", "PRIVATE KEY-----"],
+   ["-----BEGIN ", "PGP PRIVATE KEY BLOCK-----"],
+   ["x = 's", "k-", "gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK", "'"],
+   ["s", "k-proj-", "gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3"],
+   ["s", "k_live_", "gK3gK3gK3gK3gK3g"],
+   ["r", "k_live_", "gK3gK3gK3gK3gK3g"],
+   ["AK", "IA", "7K2Q7K2Q7K2Q7K2Q"],
+   ["AS", "IA", "7K2Q7K2Q7K2Q7K2Q"],
+   ["AI", "za", "gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK"],
+   ["xo", "xb-", "gK3gK3gK3gK3"],
+   ["gl", "pat-", "gK3gK3gK3gK3gK3gK3gK"],
+   ["http://x/?tok", "en=", "gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK"],
+   ["next=%2F%3Ftok", "en=", "gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK"],
+   ["postgres://bob:s3cr3t", "@db.host.net/x"],
+   ["see https://x.org and ftp://a:b9", "@h.net,"],
+   ["redis://:r7Qs9", "@cache.host.net:6379/0"],
+   ["postgres://bob:s3cr3t", "@db:5432/x"],
+   ["redis://:r7Qs9", "@cache:6379/0"],
+   ["https://u:p%40ss9", "@10.", "0.0.5:8443/"],
+   ["amqp://root:toor", "@mq.host.net"],
+   ["mysql://a:a", "@db ", "mysql://a:b9", "@db.host.net"]],
+  "pass": [
+   ["risk-", "gK3gK3gK3gK3gK3gK3gK3gK3gK3gK3gK"],
+   ["s", "k-ant-short"],
+   ["AK", "IA", "7K2Q7K2Q7K2Q7K2Q7"],
+   ["password = \"rose12\""],
+   ["-----BEGIN PUBLIC KEY-----"],
+   ["https://host:80/a@b"],
+   ["https://bob", "@host.net/x"],
+   ["https://user:password", "@host.net/x"],
+   ["https://u:$PASS", "@host.net"],
+   ["https://u:${PASS}", "@host.net"],
+   ["https://u:<pass>", "@host.net"],
+   ["https://bob:your-key", "@host.net"],
+   ["redis://:changeme", "@cache.host.net"],
+   ["postgres://postgres:postgres", "@db.host.net/x"],
+   ["postgres://app:root", "@db:5432/x"],
+   ["amqp://guest:guest", "@rabbitmq"],
+   ["http://a:b9", "@localhost:80"],
+   ["http://a:b9", "@127.0.0.1/"],
+   ["http://a:b9", "@[::1]/"],
+   ["http://a:b9", "@www.example.com/"]]
+ },
+ "names": {
+  "refuse": [".env", "prod.env", ".env.local", ".envrc", ".git-credentials", "x.pem", "server.KEY", "a.p12", "ID_RSA", "id_ed25519", "credentials.json"],
+  "pass": [".env.example", ".env.sample", ".env.template", "environment.js", "id_rsa.pub", ".npmrc", ".netrc"]
+ },
+ "lines": {
+  "refuse": [
+   [".npmrc", "//registry.npmjs.org/:_auth", "Token=abc"],
+   [".npmrc", "_pass", "word = abc"],
+   [".netrc", "machine h.net login a pass", "word b9"]],
+  "pass": [
+   [".npmrc", "//registry.npmjs.org/:_auth", "Token=${T}"],
+   ["other.txt", "//registry.npmjs.org/:_auth", "Token=abc"],
+   [".netrc", "machine h.net"]]
+ }
+}
