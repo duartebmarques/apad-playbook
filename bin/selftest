@@ -79,7 +79,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   saved on another branch; without a self-test command the key search alone; each form of key and key file refused by
   file and line and never shown, a mistake let through for one file version; binary and large files do not stop a
   commit, a search that cannot finish does; files the self-test itself changes are named with the way out; a hanging self-test ended with what it started; install, refresh, status
-  and remove, hooks of the project's own untouched, not switched on in an adopted project;
+  and remove, hooks of the project's own untouched, on in a new project and not in an adopted one;
   bin/report-defect: SKIP and no record without PLAYBOOK_FAULT_DIR, one exact record with it (also for a product
   named in PLAYBOOK_FAULT_PRODUCT), ERROR and no record for an absolute path, drive, .., spaces, free text, a missing
   argument or folder; a crash planted in a copy of each Python tool (and the lock hook) keeps its line and exit code
@@ -3002,12 +3002,19 @@ def check_gate_setup(tmp):
     t.put("a.js", "a\n")
     r.refused(t.commit(), (NOT_RUN % "a.js").replace("main takes", "trunk takes"))
     # who installs it
+    new = tmp / "new project"
     env = {"GIT_CONFIG_GLOBAL": str(tmp / "no-gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
     with environ(**env):
+        rc, out, err = stamper(new)
+        need("new  .gitignore" in out and (new / ".gitignore").read_bytes() == (PB / "templates" / "gitignore").read_bytes(), f"no .gitignore in a new project: {tail(out)}")
+        need(rc == 0 and "\ngit init (new project)\ngate: on\n" in out.replace("\r\n", "\n"), f"new-project: {rc}, {out}{err}")
         n = GateRepo.__new__(GateRepo)
-        n.env = r.env
+        n.d, n.env = new, r.env
+        need(n.commit()[0] == 0, "the first commit of a new project was refused")
+        need(n.gate("remove")[0] == 0 and "\ngate:" not in stamper(new)[1] and n.gate("status")[0] == 3, "a second run switched it on again")
         old = age_copy("v2", tmp / "old")
         rc, out, err = stamper(old, "--adopt")
+        need(not (old / ".gitignore").exists(), "a project that has a history got a .gitignore")
         n.d = old
         need("\ngate:" not in out and n.gate("status") == (3, "gate: not installed"), f"--adopt installed the gate: {out}")
         n.gate("install")
