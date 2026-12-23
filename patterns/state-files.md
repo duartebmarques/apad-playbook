@@ -2,8 +2,7 @@
 - BF1 WHEN work will take more than one commit -> create agent/tasks/<name>.md with Goal, Owner (your role), State, Done-when and Log; append a dated Log line per Done-when item, before the next step. Why: a killed session resumes from the Log.
   Check: yours = created by you this session, or its Owner is your role (from the user or agent/RULES.md; none given: `main`); another role's task is not yours.
 - BF2 WHEN you write a date or time -> take it from the clock (`date '+%F %H:%M'`) instead of estimating. Why: guessed times are far off.
-- BF3 WHEN you defer or reject an idea -> add `- [todo] [asked] <idea> — <expected gain>` to agent/ideas/BACKLOG.md (`[asked]`: the user requested it; `[idea]`: an agent proposed it), asked lines above idea lines; or mark it `[rejected]` with the reason. Why: without its origin an agent's idea is ranked above the user's request.
-  Check: next task = an open defect, then the first `[asked]` line, then an `[idea]` line.
+- BF3 WHEN you defer or reject an idea -> add `- [todo] [asked|idea] <idea> — <expected gain>` to agent/ideas/BACKLOG.md (`[asked]`: the user requested it; `[idea]`: an agent proposed it, your own included), asked lines above idea lines; or mark it `[rejected]` with the reason. Why: the reason prevents a retry; the mark shows whose wish it is.
 - BF4 WHEN you measure an experiment -> write `agent/experiments/NNN-<name>.md` (hypothesis, change, method, result, verdict) and append one agent/results.csv row per run. Why: results stay comparable across sessions.
 - BF5 WHEN you learn a lesson or a fact about this project -> add it to agent/LEARNINGS.md (rule or `- fact:` line); if it fits other projects, add `- proposal (playbook): <observed failure>; remedy: <remedy>` there for the playbook's maintainers instead of editing a playbook copy. Why: lessons left in chat are lost.
   Not when: your session is the playbook's own (started in its development clone, or in a project whose CLAUDE.md or agent/RULES.md states that it maintains the playbook): follow `<playbook>/CONTRIBUTING.md`.
@@ -15,3 +14,5 @@
   Check: `bin/breaches` names each rule broken twice without a guard row; `bin/breaches add <id>` records a breach you notice.
 - BF11 WHEN you find a defect in this playbook or in the program that runs you, not in the project -> run `python3 <playbook>/bin/report-defect --component playbook|host|<product> --where <rule id or file> --kind <kind>` (`--help` lists them); on SKIP, follow BF6. Why: the program that started you collects these typed records; prose would carry private words.
   Check: for the playbook, `--where` is one of its rule ids or files; a program reading the records checks `where` against its own files.
+- BF12 WHEN you choose or list the next tasks -> take the `[todo] [asked]` lines of agent/ideas/BACKLOG.md before any `[idea]` line; a line without either mark counts as asked, and you mark it once you know. Why: an agent otherwise ranks its own proposals above the user's requests.
+  Not when: a defect breaks what users rely on now: fix it first.

@@ -17,7 +17,7 @@ The user's current instruction > the project's rules (its CLAUDE.md or AGENTS.md
 
 ## Routes: WHEN you are about to …, READ …
 - ask or wait for the user, handle a permission, pause request or mid-task message, or work until a time or beside another session -> patterns/autonomy-and-approval.md (AU)
-- create a task file, record an experiment, idea, defect, lesson or fact, write a date or time, or rename or move a file -> patterns/state-files.md (BF)
+- create a task file, choose next tasks, record an experiment, idea, defect, lesson or fact, write a date or time, or rename or move a file -> patterns/state-files.md (BF)
 - design what a tool prints, cut cost or time, run slow checks, add a cache -> patterns/token-efficiency.md (TK)
 - put a folder under version control, bump a version, edit an unversioned tool, or work in a fork -> patterns/version-control.md (VC)
 - write or run tests, debug a failure, prove a fix, write notes or a report, or decide if a feature is done -> patterns/testing-and-evidence.md (TE)
