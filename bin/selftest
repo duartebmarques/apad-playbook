@@ -681,6 +681,8 @@ def check_route_gate(tmp):
     rc, _, err = gate(dict(call("h11", "Agent", prompt="x"), cwd="/work/proj"))
     need(rc == 2 and "delegation-and-advisers.md" in err and str(BIN / "brief") in err,
          f"the first start of a helper was not held naming bin/brief: exit {rc}, {tail(err)}")
+    rc, _, err = gate(dict(call("h12", "Agent", subagent_type="web-fetch", prompt="x"), cwd="/work/proj"))
+    need(rc == 0, f"fetching a web page through its agent was held as a helper: exit {rc}, {tail(err)}")
     # a helper's calls carry the coordinator's session_id plus its own agent_id: each keeps its own told and read
     pytest = {"command": "python3 -m pytest -q"}
     for sid, first, then in (("p1", {}, {"agent_id": "x1"}), ("p2", {"agent_id": "x1"}, {}),
