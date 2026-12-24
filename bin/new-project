@@ -118,7 +118,8 @@ while IFS= read -r -d '' f; do
   printf '%s' "$c" >"$d/$rel"; echo "new  $rel"
 done < <(find "$tpl" -type f -print0 | sort -z)
 if ((git)) && [[ ! -d $d/.git ]]; then
-  git -C "$d" init -q && echo "git init ($name)"
+  # main, whatever this git calls a first branch: the user says "main", and a session then made a second one beside `master`
+  git -C "$d" init -q && git -C "$d" symbolic-ref HEAD refs/heads/main && echo "git init ($name)"
   # git starts the script: it brings its own sh on Windows; a project without the gate is still a project
   GATE=$pb/bin/gate git -C "$d" -c alias.gate='!sh "$GATE" install' gate || true
   [[ -e $d/.gitignore ]] || { cp "$pb/templates/gitignore" "$d/.gitignore"; echo "new  .gitignore"; } # never into a project that has a history

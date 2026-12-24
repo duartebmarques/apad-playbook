@@ -3035,13 +3035,15 @@ def check_gate_setup(tmp):
     r.refused(t.commit(), (NOT_RUN % "a.js").replace("main takes", "trunk takes"))
     # who installs it
     new = tmp / "new project"
-    env = {"GIT_CONFIG_GLOBAL": str(tmp / "no-gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
+    write(tmp / "trunk-gitconfig", "[init]\n\tdefaultBranch = trunk\n")
+    env = {"GIT_CONFIG_GLOBAL": str(tmp / "trunk-gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
     with environ(**env):
         rc, out, err = stamper(new)
         need("new  .gitignore" in out and (new / ".gitignore").read_bytes() == (PB / "templates" / "gitignore").read_bytes(), f"no .gitignore in a new project: {tail(out)}")
         need(rc == 0 and "\ngit init (new project)\ngate: on\n" in out.replace("\r\n", "\n"), f"new-project: {rc}, {out}{err}")
         n = GateRepo.__new__(GateRepo)
         n.d, n.env = new, r.env
+        need(n.ok("symbolic-ref", "HEAD") == "refs/heads/main" and not n.git("config", "gate.main")[1], "a new project does not start on main")
         need(n.commit()[0] == 0, "the first commit of a new project was refused")
         need(n.gate("remove")[0] == 0 and "\ngate:" not in stamper(new)[1] and n.gate("status")[0] == 3, "a second run switched it on again")
         old = age_copy("v2", tmp / "old")
