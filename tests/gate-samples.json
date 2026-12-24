@@ -65,10 +65,29 @@
   "refuse": [
    [".npmrc", "//registry.npmjs.org/:_auth", "Token=abc"],
    [".npmrc", "_pass", "word = abc"],
-   [".netrc", "machine h.net login a pass", "word b9"]],
+   [".netrc", "machine h.net login a pass", "word b9"],
+   ["src/mail.py", "PASS", "WORD = \"Sunshine", "2024!\""],
+   ["app.js", "  API_", "KEY: '", "k9Qz72hXw1Lm", "',"],
+   ["conf.json", "{\"password\"", ": \"Rk7-blue-", "Moon\"}"],
+   ["app.go", "authToken", " := \"MySecret", "2024x\""],
+   ["app.yml", "  password", ": Sunshine", "2024!  # mail"],
+   ["deploy.ini", "db_passwd", "=blue7", "Moon"]],
   "pass": [
    [".npmrc", "//registry.npmjs.org/:_auth", "Token=${T}"],
    ["other.txt", "//registry.npmjs.org/:_auth", "Token=abc"],
-   [".netrc", "machine h.net"]]
+   [".netrc", "machine h.net"],
+   ["src/mail.py", "password = os.environ[\"MAIL_PASSWORD1\"]"],
+   ["src/mail.py", "if password == \"Sunshine", "2024!\":"],
+   ["src/mail.py", "password = \"password123\""],
+   ["src/mail.py", "password = \"short1\""],
+   ["src/mail.py", "password = \"no digits here at all\""],
+   ["src/mail.py", "API_KEY = \"MAIL_API_KEY_2\""],
+   ["src/mail.py", "secret = \"<your-secret-1>\""],
+   ["src/mail.py", "password = Sunshine", "2024"],
+   ["app.yml", "  password: ${MAIL_PASSWORD_1}"],
+   ["app.yml", "  secret: app-login-v2"],
+   ["src/test_mail.py", "password = \"Sunshine", "2024!\""],
+   ["notes.txt", "password: \"Sunshine", "2024!\""],
+   ["package-lock.json", "\"password\": \"Sunshine", "2024!\""]]
  }
 }

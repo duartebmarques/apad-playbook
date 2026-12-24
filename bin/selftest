@@ -2621,7 +2621,7 @@ class GateRepo:
 
 NOT_RUN = ("Refused: main takes only code that passed the self-test, and it has not run on %s as it is now. Run \"git selftest\" (in "
            "the background if it takes minutes), fix what fails and commit again; to save unfinished work now, run \"git checkout "
-           "-b unfinished-<topic>\" and commit there.")
+           "-b unfinished-<topic>\" and commit there; stay on that branch until it is finished.")
 
 
 def check_gate_commits(tmp):
@@ -2656,7 +2656,10 @@ def check_gate_commits(tmp):
            "again; another branch can be pushed as it is."
     r.refused(r.git("push", "origin", "HEAD:main"), push % "failed")
     r.ok("checkout", "-q", "main")
-    r.ok("merge", "-q", "unfinished-a")  # a fast-forward: git runs no hook
+    r.refused(r.git("merge", "unfinished-a"), (NOT_RUN % "a.js").replace("has not run on", "failed on"),
+              ' To give up this merge, run "git merge --abort"; the other branch keeps its work.')  # no other commit on main: git would only move it
+    r.ok("merge", "--abort")
+    r.ok("merge", "-q", "--ff-only", "unfinished-a")  # asked for by name, git runs no hook: the push is refused
     r.refused(r.git("push", "origin", "main"), push % "failed")
     r.put("a.js", "two\n")
     r.refused(r.git("commit", "-qam", "x"), NOT_RUN % "a.js")
@@ -2664,6 +2667,15 @@ def check_gate_commits(tmp):
     r.ok("commit", "-qam", "x")
     r.ok("push", "-q", "origin", "main")
     r.ok("push", "-q", "origin", "main:master", "main:refs/heads/new", ":unfinished-a")  # new there, and a deletion
+    # a pull still only moves main forward, and makes no commit of its own
+    r.ok("clone", "-q", (tmp / "far.git").as_posix(), str(tmp / "other"), cwd=tmp)
+    write(tmp / "other" / "far.md", "x\n")
+    r.ok("add", "-A", cwd=tmp / "other")
+    r.ok("commit", "-qm", "far", cwd=tmp / "other")
+    r.ok("push", "-q", "origin", "main", cwd=tmp / "other")
+    r.ok("branch", "-q", "--set-upstream-to=origin/main")
+    r.ok("pull", "-q")
+    need(r.ok("rev-parse", "HEAD") == r.ok("rev-parse", "HEAD", cwd=tmp / "other"), "a pull made a commit of its own")
     # only what the commit holds counts: some files, some lines, a file changed during the run or after it
     r.put("a.js", "three\n")
     r.tested()
@@ -2889,7 +2901,7 @@ def check_gate_generated(tmp):
     r.tested()
     need("while it ran" not in r.git("selftest")[1] and r.commit()[0] == 0, "the way out does not lead out")
     r.put("a.js", "a\n")
-    r.refused(r.commit(), "commit there.")
+    r.refused(r.commit(), "until it is finished.")
     need(r.commit()[1].splitlines()[-1] == NOT_RUN % "a.js", "a file the self-test did not touch is called generated")
     # one change that stays, such as a formatter's: the second run is enough
     r.put("check.sh", "echo tidy >a.js\n")
@@ -3047,6 +3059,20 @@ def check_gate_setup(tmp):
     t.commit()
     t.put("a.js", "a\n")
     r.refused(t.commit(), (NOT_RUN % "a.js").replace("main takes", "trunk takes"))
+    # what keeps a merge from only moving main: set, the user's own left alone, and taken back
+    m = GateRepo(tmp, "merges", on=False)
+    before = m.ok("config", "--local", "--list")
+    m.gate("install")
+    keys = ("branch.main.mergeOptions", "branch.master.mergeOptions", "pull.ff")
+    need([m.git("config", k)[1] for k in keys] == ["--no-ff", "--no-ff", "true"], "merges on main can still move it alone")
+    m.gate("remove")
+    need(m.ok("config", "--local", "--list").replace("gate.state=off", "").strip() == before, f"remove left settings: {m.ok('config', '--local', '--list')}")
+    m.ok("config", "branch.main.mergeOptions", "--ff --stat")
+    m.ok("config", "pull.ff", "only")
+    need(m.gate("install") == (5, "gate: partly on — without fast-forward") and m.gate("refresh")[0] == 5, "the user's own merge option")
+    m.gate("remove")
+    need([m.git("config", k)[1] for k in keys] == ["--ff --stat", "", "only"], "the user's own settings were changed")
+    need(t.git("config", "branch.trunk.mergeOptions")[1] == "--no-ff", "trunk")
     # who installs it
     new = tmp / "new project"
     write(tmp / "trunk-gitconfig", "[init]\n\tdefaultBranch = trunk\n")

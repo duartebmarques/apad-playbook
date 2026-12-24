@@ -7,7 +7,8 @@
 #        last line, exit code: `gate: on` 0 | `gate: needs a refresh` 1 | an error 2 | `gate: off`, `gate: not installed` 3
 #        | `gate: own hooks — …` 4 (hooks, core.hooksPath or a selftest alias of the project's own: nothing is touched)
 #        | `gate: partly on — without <names>` 5 (switched on, then another program put its own pre-commit, pre-merge-commit
-#        or pre-push hook or `selftest` alias in place of ours: the others go on). `gate: off — <why>` 3: hooks cannot run there.
+#        or pre-push hook or `selftest` alias in place of ours: the others go on; `fast-forward`: the user's own branch.main.mergeOptions lets main
+#        move without a hook, which the push then checks). `gate: off — <why>` 3: hooks cannot run there.
 #        refresh acts only where the gate is on; remove answers `gate: off` with 0 and is remembered.
 # This one file, copied, is each of the three hooks (pre-commit, pre-merge-commit, pre-push), and the program of the alias
 # beside the record (a hook can be replaced by another program's), so a project needs neither the playbook nor Python. The hooks start no project code: they search added lines for keys and read the record.
@@ -46,6 +47,18 @@ function login(s,   n, i, at, part, user, pass, host) { # an address with a pass
   }
   return 0
 }
+function assigned(s, plain,   low, q, v) { # password = "..." and its like: 8 or more characters with letters and digits, no name, no placeholder
+  while (match(low = tolower(s), /(password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key)["\047`]?[ \t]*(:=|=>|=|:)[ \t]*/)) {
+    s = substr(s, RSTART + RLENGTH); q = substr(s, 1, 1)
+    if (q ~ /["\047`]/) { v = substr(s, 2); if (!index(v, q)) continue; v = substr(v, 1, index(v, q) - 1) }
+    else if (plain) { v = s; sub(/[ \t]+#.*/, "", v); sub(/[ \t\r]+$/, "", v) }
+    else continue
+    if (q !~ /["\047`]/ && v ~ /^[a-z0-9]+([-.\/_][a-z0-9]+)+$/) continue # the name of something, or a path
+    if (length(v) >= 8 && v ~ /[A-Za-z]/ && v ~ /[0-9]/ && v !~ /[ \t<>{}()\[\]\\]|:\/\/|^[$%@#&*\/.]/ && v !~ /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/ &&
+        tolower(v) !~ /example|change[-_]?me|^your|xxx|dummy|placeholder|sample|fake|^(test|demo|pass|secret)[a-z]*[^a-z]*$/) return 1
+  }
+  return 0
+}
 BEGIN {
   a = "[A-Za-z0-9]"; w = "[A-Za-z0-9_-]"; e = "([^A-Za-z0-9_]|$)" # no {n}: older awks do not know it
   KEY = "sk-ant-(api|oat|admin|sid)[0-9][0-9]-" rep(w, 40) "|-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----" \
@@ -60,7 +73,7 @@ old + new > 0 {
     new--; line++
     # the first pattern only saves time: the second alone takes 20 times as long
     if (($0 ~ /sk-|k_live_|AKIA|ASIA|AIza|xox|glpat-|gh[pousr]_|github_pat_|token=|PRIVATE KEY/ && $0 ~ KEY) ||
-        (index($0, "://") && login($0)) || (id in tokens && tolower(substr($0, 2)) ~ \
+        (index($0, "://") && login($0)) || (id in values && length($0) < 2000 && assigned(substr($0, 2), values[id])) || (id in tokens && tolower(substr($0, 2)) ~ \
         /(_authtoken|_auth|_password)[ \t]*=[ \t]*[^ \t\r$]|(^|[^a-z0-9_])password[ \t]+[^ \t\r]/)) find("K", id, line)
   }
   next
@@ -68,6 +81,8 @@ old + new > 0 {
 /^:/ {
   split($0, f, "\t"); split(f[1], g, " "); p = f[2]; id = g[4]; if (!(id in path)) path[id] = p
   p = tolower(p); gsub(/^"|"$/, "", p); if (p !~ /^(agent|docs)\/|\.md$|(^|\/)\.gitignore$/) print g[5] == "D" ? "D" : "C", f[2]
+  # where a value given to a password is looked at: not in tests, examples, texts and lock files. 1: also one without quotes
+  if (p !~ /test|(^|[^a-z])spec|fixture|mock|example|sample|\.(md|txt|lock)$|[.-]lock\./) values[id] = p ~ /\.(ya?ml|ini|cfg|conf|properties|env)$|(^|\/)\.env/
   sub(/.*\//, "", p); if (p ~ /^\.(npmrc|netrc)$/) tokens[id] = 1
   if (g[5] == "A" && p !~ /^\.env\.(example|sample|template)$/ && p ~ \
       /\.env$|^\.env\..|^\.envrc$|^\.git-credentials$|.\.(pem|key|p12)$|^id_(rsa|dsa|ecdsa|ed[2]5519)$|^credentials\.json$/) find("F", id, 0)
@@ -184,8 +199,10 @@ EOT
   branch=$(git rev-parse -q --verify --symbolic-full-name HEAD) && branch=${branch#refs/heads/} && is_main "$branch" || exit 0
   code=$found
   tested '' && exit 0
+  merge=''
+  if [ "$1" = pre-merge-commit ] || [ -e "$(git rev-parse --git-path MERGE_HEAD)" ]; then merge=' To give up this merge, run "git merge --abort"; the other branch keeps its work.'; fi
   if [ "$why" = failed ]; then why='failed on'; else why='has not run on'; own_changes; fi
-  say "Refused: $branch takes only code that passed the self-test, and it $why $files as $now now. Run \"git selftest\" (in the background if it takes minutes), fix what fails and commit again; to save unfinished work now, run \"git checkout -b unfinished-<topic>\" and commit there.$made"
+  say "Refused: $branch takes only code that passed the self-test, and it $why $files as $now now. Run \"git selftest\" (in the background if it takes minutes), fix what fails and commit again; to save unfinished work now, run \"git checkout -b unfinished-<topic>\" and commit there; stay on that branch until it is finished.$merge$made"
   exit 1
 }
 
@@ -255,8 +272,10 @@ self_test() {
 
 ours() { { read -r _ && read -r l; } <"$1" 2>/dev/null; case $l in '# commit-gate'*) [ ! -L "$1" ] ;; *) return 1 ;; esac; }
 
+mine() { git config --local "$1" "$2" && git config --local --add gate.set "$1" || exit 2; }
+
 setup() { # install | refresh | status
-  gate='' main='' alias='' path='' lost='' same=1
+  gate='' main='' alias='' path='' lost='' same=1 set='' free='' pull='' apart=''
   while IFS=$T read -r scope l; do
     case $scope:$l in
       command:*) ;; # the caller's own `-c`, not the project's
@@ -264,9 +283,11 @@ setup() { # install | refresh | status
       *:'alias.selftest '*) alias=${l#* }; case $alias in "$ALIAS") ;; "$ALIAS_1") alias='' ;; *) lost=' selftest' ;; esac ;;
       local:'gate.state '*) gate=${l#* } ;;
       local:'gate.main '*) main=${l#* } ;;
+      *:branch.*.mergeoptions*) k=${l%% *} k=${k#branch.} k=${k%.mergeoptions} set="$set $k"; case $l in *--no-ff*) ;; *) free="$free $k" ;; esac ;;
+      *:pull.ff*) pull=1 ;;
     esac
   done <<EOT
-$(git config --show-scope --get-regexp '^(core\.hookspath|alias\.selftest|gate\.(state|main))$')
+$(git config --show-scope --get-regexp '^(core\.hookspath|alias\.selftest|gate\.(state|main)|branch\..*\.mergeoptions|pull\.ff)$')
 EOT
   for h in $HOOKS; do
     f=$common/hooks/$h l=''
@@ -275,6 +296,11 @@ EOT
   done
   [ "$1$gate" = installoff ] || [ "$gate" != off ] || { echo 'gate: off'; exit 3; }
   cmp -s "$0" "$common/commit-gate/gate" || same=''
+  for h in main master $main; do
+    case "$set " in *" $h "*) ;; *) same='' ;; esac
+    case "$free " in *" $h "*) apart=' fast-forward' ;; esac
+  done
+  [ -n "$pull" ] || same=''
   own=''
   case $lost in *pre-commit*pre-merge-commit*pre-push*) own="hooks of its own" ;; ?*) [ "$gate" = on ] || own="its own$lost" ;; esac
   [ -z "$path" ] || own='core.hooksPath'
@@ -289,15 +315,20 @@ EOT
       cp "$0" "$f.$$" && chmod +x "$f.$$" && mv -f "$f.$$" "$f" || { rm -f "$f.$$"; say "gate: $f could not be written"; exit 2; }
     done
     l=$(git symbolic-ref -q --short HEAD)
-    case $l in main | master | '') main=known ;; esac
-    [ -n "$main" ] || [ -n "$(git for-each-ref refs/heads/main refs/heads/master)" ] || git config --local gate.main "$l" || exit 2
+    case $main$l in main | master | '') ;; *) [ -n "$main" ] || [ -n "$(git for-each-ref refs/heads/main refs/heads/master)" ] || { main=$l; git config --local gate.main "$l" || exit 2; } ;; esac
+    # git runs no hook for a merge that only moves main forward: here each merge into main makes a commit, a pull does not.
+    # gate.set names what was set, for remove: a value of the user's own stays, and is never taken away
+    for h in main master $main; do
+      case "$set " in *" $h "*) ;; *) mine "branch.$h.mergeOptions" --no-ff ;; esac
+    done
+    [ -n "$pull" ] || mine pull.ff true
     case $lost in *selftest*) ;; *) git config --local alias.selftest "$ALIAS" || exit 2 ;; esac
     git config --local gate.state on || exit 2
     for h in $HOOKS; do # a drive that keeps no permissions: git skips such a hook without a word that stops anything
       case "$lost " in *" $h "*) ;; *) [ -x "$common/hooks/$h" ] || { echo 'gate: off — this drive cannot mark a file as a program, so git runs no hooks here'; exit 3; } ;; esac
     done
   fi
-  [ -z "$lost" ] || { echo "gate: partly on — without$lost"; exit 5; }
+  [ -z "$lost$apart" ] || { echo "gate: partly on — without$lost$apart"; exit 5; }
   echo 'gate: on'
 }
 
@@ -307,6 +338,10 @@ remove() {
     [ ! -e "$f" ] || ! ours "$f" || rm -f "$f" || exit 2
   done
   case $(git config --local alias.selftest) in "$ALIAS" | "$ALIAS_1") git config --local --unset alias.selftest || exit 2 ;; esac
+  for l in $(git config --local --get-all gate.set); do
+    case $l=$(git config --local "$l") in pull.ff=true | branch.*=--no-ff) git config --local --unset "$l" ;; esac
+  done
+  git config --local --unset-all gate.set
   rm -rf "$common/commit-gate" && git config --local gate.state off || exit 2
   echo 'gate: off'
 }
@@ -317,7 +352,7 @@ case ${0##*/}:${1-} in
 esac
 record=$common/commit-gate/results changes=$common/commit-gate/changed made=''
 case ${0##*/}:${1-}:$# in
-  pre-commit::0 | pre-merge-commit::0) on_commit ;;
+  pre-commit::0 | pre-merge-commit::0) on_commit "${0##*/}" ;;
   pre-push:*) on_push ;;
   *:selftest:1) self_test ;;
   *:install:1 | *:refresh:1 | *:status:1) setup "$1" ;;
