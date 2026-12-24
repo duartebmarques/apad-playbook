@@ -2971,7 +2971,9 @@ def check_gate_setup(tmp):
 
     def spoil_text():
         hook.write_bytes(hook.read_bytes() + b"# old\n")
-    for spoil in (spoil_text, hook.unlink, lambda: os.chmod(hook, 0o600), lambda: r.ok("config", "--unset", "alias.selftest")):
+    def older_alias():
+        r.ok("config", "alias.selftest", '!exec sh "$(git rev-parse --git-common-dir)/hooks/pre-commit" selftest')
+    for spoil in (spoil_text, hook.unlink, older_alias, (r.d / ".git" / "commit-gate" / "gate").unlink, lambda: os.chmod(hook, 0o600), lambda: r.ok("config", "--unset", "alias.selftest")):
         spoil()
         if os.name == "nt" and hook.exists() and r.gate("status")[0] == 0:
             continue  # Windows has no execute permission to lose
@@ -3005,6 +3007,17 @@ def check_gate_setup(tmp):
     r.put("k.txt", gate_samples()["text"]["refuse"][0])
     r.refused(r.commit(), "k.txt line 1 adds")
     (r.d / "k.txt").unlink()
+    # pre-commit too: `git selftest` still runs ours and records, so the push has a way on
+    theirs = first.read_bytes()
+    write(first, "#!/bin/sh\n# mine\nexit 0\n")
+    hook.unlink()
+    need(r.gate("refresh") == (5, "gate: partly on — without pre-commit"), "partly on without pre-commit")
+    had = len(r.record())
+    r.put("p.js", "p\n")
+    r.tested()
+    need(len(r.record()) == had + 1 and r.commit()[0] == 0, "no record while another program holds pre-commit")
+    first.write_bytes(theirs)
+    write(hook, "#!/bin/sh\n# mine\nexit 0\n")
     r.ok("config", "alias.selftest", "!true")
     need(r.gate("refresh") == (5, "gate: partly on — without selftest pre-push") and r.git("config", "alias.selftest")[1] == "!true", "another's alias")
     r.ok("config", "--unset", "alias.selftest")
@@ -3023,6 +3036,7 @@ def check_gate_setup(tmp):
     write(hook, "#!/bin/sh\n# mine\n")
     need(r.gate("remove") == (0, "gate: off") and [p.name for p in hook.parent.glob("pre-*") if p.suffix != ".sample"] == ["pre-push"] and not r.record(), "remove")
     hook.unlink()
+    r.put("q.js", "q\n")
     need(r.git("selftest")[0] != 0 and r.commit()[0] == 0, "the gate still acts after its removal")
     for what in ("refresh", "status"):
         need(r.gate(what) == (3, "gate: off"), f"{what} after the removal")
@@ -3046,6 +3060,10 @@ def check_gate_setup(tmp):
         need(n.ok("symbolic-ref", "HEAD") == "refs/heads/main" and not n.git("config", "gate.main")[1], "a new project does not start on main")
         need(n.commit()[0] == 0, "the first commit of a new project was refused")
         need(n.gate("remove")[0] == 0 and "\ngate:" not in stamper(new)[1] and n.gate("status")[0] == 3, "a second run switched it on again")
+        n.ok("branch", "side")
+        n.ok("worktree", "add", "-q", str(tmp / "linked"), "side")  # its .git is a file: the history is another folder's
+        rc, out, err = stamper(tmp / "linked")
+        need(rc == 0 and "git init" not in out and n.ok("symbolic-ref", "HEAD", cwd=tmp / "linked") == "refs/heads/side", f"a linked worktree was moved to another branch: {tail(out)}")
         old = age_copy("v2", tmp / "old")
         rc, out, err = stamper(old, "--adopt")
         need(not (old / ".gitignore").exists(), "a project that has a history got a .gitignore")

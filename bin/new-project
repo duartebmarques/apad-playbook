@@ -117,7 +117,7 @@ while IFS= read -r -d '' f; do
   c=$(cat "$f"; printf x); c=${c%x}; c=${c//'{{PLAYBOOK}}'/$pb}; c=${c//'{{TODAY}}'/$today}
   printf '%s' "$c" >"$d/$rel"; echo "new  $rel"
 done < <(find "$tpl" -type f -print0 | sort -z)
-if ((git)) && [[ ! -d $d/.git ]]; then
+if ((git)) && [[ ! -e $d/.git && ! -L $d/.git ]]; then # a file: a linked worktree or a submodule, whose history is elsewhere
   # main, whatever this git calls a first branch: the user says "main", and a session then made a second one beside `master`
   git -C "$d" init -q && git -C "$d" symbolic-ref HEAD refs/heads/main && echo "git init ($name)"
   # git starts the script: it brings its own sh on Windows; a project without the gate is still a project

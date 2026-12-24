@@ -29,6 +29,8 @@
    ["postgres://postgres:postgres", "@db.host.net/x"],
    ["mysql://app:root", "@10.", "0.0.5:3306/x"],
    ["amqp://guest:guest", "@mq.host.net"],
+   ["postgres://bob:s3cr3t", "@127.db.host.net/x"],
+   ["postgres://app:root", "@127.db.host.net/x"],
    ["https://bob:Bob", "@host.net/x"],
    ["mysql://a:a", "@db ", "mysql://a:b9", "@db.host.net"]],
   "pass": [

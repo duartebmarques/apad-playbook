@@ -9,8 +9,8 @@
 #        | `gate: partly on — without <names>` 5 (switched on, then another program put its own pre-commit, pre-merge-commit
 #        or pre-push hook or `selftest` alias in place of ours: the others go on). `gate: off — <why>` 3: hooks cannot run there.
 #        refresh acts only where the gate is on; remove answers `gate: off` with 0 and is remembered.
-# This one file, copied, is each of the three hooks (pre-commit, pre-merge-commit, pre-push), so a project needs neither
-# the playbook nor Python. The hooks start no project code: they search added lines for keys and read the record.
+# This one file, copied, is each of the three hooks (pre-commit, pre-merge-commit, pre-push), and the program of the alias
+# beside the record (a hook can be replaced by another program's), so a project needs neither the playbook nor Python. The hooks start no project code: they search added lines for keys and read the record.
 # Main: main, master and the project's `gate.main`. Code: all but agent/, docs/, *.md and .gitignore; each code file a
 # commit changes must be as it was in one of the last 20 runs (a deleted one: gone in the last run), and the newest such run
 # must have passed. The first commit of all, and a project without a self-test command, have the key search alone. A key
@@ -23,7 +23,8 @@
 # environment, all it started; on Windows a program that detached itself from the run may go on.
 # POSIX sh, awk and git only. Process starts are what costs time on Windows: count them before you add one.
 T='	' END=commit-gate-end HOOKS='pre-commit pre-merge-commit pre-push'  # T is a tab
-ALIAS='!exec sh "$(git rev-parse --git-common-dir)/hooks/pre-commit" selftest'
+ALIAS='!exec sh "$(git rev-parse --git-common-dir)/commit-gate/gate" selftest'
+ALIAS_1='!exec sh "$(git rev-parse --git-common-dir)/hooks/pre-commit" selftest' # an older copy's: replaced
 say() { printf '%s\n' "$*" >&2; }
 
 # Reads git's raw list of changes, then the patch without context. Prints `C <path>` for each code file (`D`: deleted) and,
@@ -40,7 +41,7 @@ function login(s,   n, i, at, part, user, pass, host) { # an address with a pass
     # no key: a placeholder, or a host that is this computer or an example; a known default, or the user name again, only at a
     # host whose name has no dot (a container, a local network): anywhere else it is a password that works
     if (part[i - 1] ~ /[A-Za-z0-9+.-]$/ && pass !~ /^(pass(word|wd)?|pwd|secret|token|changeme|example|your.*|x+|\*+|\.+|[$%{[(].*)$/ &&
-        host !~ /^(localhost|127\..*|\[.*|(.*\.)?example\.(com|org|net))$/ &&
+        host !~ /^(localhost|127\.[0-9]+\.[0-9]+\.[0-9]+|\[.*|(.*\.)?example\.(com|org|net))$/ &&
         (index(host, ".") || (pass != user && pass !~ /^(root|guest|postgres|test)$/))) return 1
   }
   return 0
@@ -260,7 +261,7 @@ setup() { # install | refresh | status
     case $scope:$l in
       command:*) ;; # the caller's own `-c`, not the project's
       *:core.hookspath*) path=1 ;;
-      *:'alias.selftest '*) alias=${l#* }; [ "$alias" = "$ALIAS" ] || lost=' selftest' ;;
+      *:'alias.selftest '*) alias=${l#* }; case $alias in "$ALIAS") ;; "$ALIAS_1") alias='' ;; *) lost=' selftest' ;; esac ;;
       local:'gate.state '*) gate=${l#* } ;;
       local:'gate.main '*) main=${l#* } ;;
     esac
@@ -273,6 +274,7 @@ EOT
     [ -x "$f" ] && cmp -s "$0" "$f" || same=''
   done
   [ "$1$gate" = installoff ] || [ "$gate" != off ] || { echo 'gate: off'; exit 3; }
+  cmp -s "$0" "$common/commit-gate/gate" || same=''
   own=''
   case $lost in *pre-commit*pre-merge-commit*pre-push*) own="hooks of its own" ;; ?*) [ "$gate" = on ] || own="its own$lost" ;; esac
   [ -z "$path" ] || own='core.hooksPath'
@@ -280,10 +282,10 @@ EOT
   [ "$1" = install ] || [ "$gate" = on ] || { echo 'gate: not installed'; exit 3; }
   if [ -z "$same" ] || [ -z "$alias" ] || [ "$gate" != on ]; then
     [ "$1" != status ] || { echo 'gate: needs a refresh'; exit 1; }
-    mkdir -p "$common/hooks" || exit 2
-    for h in $HOOKS; do
+    mkdir -p "$common/hooks" "$common/commit-gate" || exit 2
+    for h in $HOOKS gate; do
       case "$lost " in *" $h "*) continue ;; esac
-      f=$common/hooks/$h
+      f=$common/hooks/$h; [ $h != gate ] || f=$common/commit-gate/gate
       cp "$0" "$f.$$" && chmod +x "$f.$$" && mv -f "$f.$$" "$f" || { rm -f "$f.$$"; say "gate: $f could not be written"; exit 2; }
     done
     l=$(git symbolic-ref -q --short HEAD)
@@ -304,7 +306,7 @@ remove() {
     f=$common/hooks/$h
     [ ! -e "$f" ] || ! ours "$f" || rm -f "$f" || exit 2
   done
-  [ "$(git config --local alias.selftest)" != "$ALIAS" ] || git config --local --unset alias.selftest || exit 2
+  case $(git config --local alias.selftest) in "$ALIAS" | "$ALIAS_1") git config --local --unset alias.selftest || exit 2 ;; esac
   rm -rf "$common/commit-gate" && git config --local gate.state off || exit 2
   echo 'gate: off'
 }
