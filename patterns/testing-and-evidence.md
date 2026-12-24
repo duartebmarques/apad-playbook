@@ -5,7 +5,7 @@
 - TE5 WHEN a shell line acts on a test's result -> gate the step with `&&` (not `;`) under `set -o pipefail`; match captured output (`out=$(cmd)`), not `| grep -q`. Why: `;` and pipes hide failures.
 - TE6 WHEN you support an operating system you have no machine for -> test on a virtual machine of it; run hosted CI by hand only to confirm a commit that already passed. Why: remote runs are slow and alert the owner.
   Check: a check written where it cannot run is marked unproven and run on the first machine that can.
-- TE7 WHEN a failure looks transient -> retry once, keep the first failure's output, report a pass as not reproduced, not fixed; to reproduce, loop the trigger by script, stop at the first fault, save its logs. Why: a passing retry proves no cause; logs rotate.
+- TE7 WHEN a failure looks transient -> retry once, keep the first failure's output, report a pass as not reproduced, not fixed; to reproduce, loop the trigger by script, until the first fault (for a rate: N runs), save each fault's log. Why: a passing retry proves no cause; logs rotate.
 - TE8 WHEN you trim tests -> keep the cases for malformed input, cancellation, cleanup and permission errors. Why: these catch the worst regressions.
 - TE9 WHEN you write notes or a report -> label each statement observed, derived, inferred or unknown; a log or success status proves its own event, not its effect or lasting past a restart; a reviewer's finding stays inferred until a run confirms. Why: guesses harden into facts.
 - TE10 WHEN you call a user-reported bug fixed -> replay their failure end to end and see it pass; where logs or internal state disagree with the user, trust the user. Why: state can look right while it fails.
