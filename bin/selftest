@@ -2799,10 +2799,10 @@ def check_gate_places(tmp):
 
 
 def gate_samples():
-    """tests/gate-samples.json with the pieces joined: {"text"|"names"|"lines": {"refuse"|"pass": [...]}}"""
+    """tests/gate-samples.json with the pieces joined: {"text"|"names"|"lines"|"code": {"refuse"|"pass": [...]}}"""
     t = json.loads((PB / "tests" / "gate-samples.json").read_text(encoding="utf-8"))
     return {"text": {k: ["".join(p) for p in v] for k, v in t["text"].items()}, "names": t["names"],
-            "lines": {k: [(p[0], "".join(p[1:])) for p in v] for k, v in t["lines"].items()}}
+            **{s: {k: [(p[0], "".join(p[1:])) for p in v] for k, v in t[s].items()} for s in ("lines", "code")}}
 
 
 def check_gate_keys(tmp):
@@ -2866,6 +2866,17 @@ def check_gate_keys(tmp):
             rc, said = r.commit()
             need((rc != 0) == (k == "refuse") and (rc == 0 or f"{n} line 1 adds" in said), f"{n}: {rc}, {said}")
             shutil.rmtree(r.d / f"{k}{i}")
+    bad, fine = samples["code"]["refuse"], samples["code"]["pass"]
+    for i, (n, line) in enumerate(fine):
+        r.put(f"c{i}/{n}", line + "\n")
+    need(r.commit() == (0, ""), f"ordinary code was refused: {r.commit()[1]}")
+    for at in range(0, len(bad), 5):
+        for i, (n, line) in enumerate(bad[at:at + 5]):
+            r.put(f"d{i}/{n}", line + "\n")
+        said = r.commit()[1]
+        for i, (n, line) in enumerate(bad[at:at + 5]):
+            need(f"Refused: d{i}/{n} line 1 adds" in said, f"passed: {n}: {line}")
+            shutil.rmtree(r.d / f"d{i}")
     # binary and large files are not searched, and do not stop a commit
     (r.d / "x.bin").write_bytes(bytes(range(256)) * 4000)
     (r.d / "big.txt").write_bytes(b"0123456789 abcdef\n" * 1_300_000 + keys[0].encode())
@@ -3072,6 +3083,15 @@ def check_gate_setup(tmp):
     need(m.gate("install") == (5, "gate: partly on — without fast-forward") and m.gate("refresh")[0] == 5, "the user's own merge option")
     m.gate("remove")
     need([m.git("config", k)[1] for k in keys] == ["--ff --stat", "", "only"], "the user's own settings were changed")
+    m.ok("config", "--unset", "branch.main.mergeOptions")
+    m.ok("config", "--unset", "pull.ff")
+    m.gate("install")
+    for value, want in (("true", (5, "gate: partly on — without fast-forward")), ("only", (5, "gate: partly on — without fast-forward")), ("false", (0, "gate: on"))):
+        m.ok("config", "merge.ff", value)  # the user's own word on every merge
+        need(m.gate("refresh") == want and m.gate("status") == want, f"merge.ff={value}: {m.gate('status')}")
+        need([m.git("config", k)[1] for k in keys] == ["", "", ""], f"merge.ff={value} and a setting of ours beside it")
+    m.ok("config", "--unset", "merge.ff")
+    need(m.gate("refresh") == (0, "gate: on") and m.git("config", keys[0])[1] == "--no-ff", "merge.ff gone again")
     need(t.git("config", "branch.trunk.mergeOptions")[1] == "--no-ff", "trunk")
     # who installs it
     new = tmp / "new project"
