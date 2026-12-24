@@ -5,7 +5,7 @@ Tier: large
 Tools: edit+run
 Reads first: this file, the task file and its design, the screens and modules the step names; patterns by id: CQ2, CQ5, CQ11, DL14, TE9, TE14, TE15, TE16, SG8, SG10, TK7, SG15, CQ15, TE17, CO17.
 Gets: the design step, its done-when, the base commit, the screens it changes, the sizes and systems to support.
-Reports: `VERDICT: pass|fail — <why>` + the commit ids + after a push the hosted run per system (DP11), or the `run-checks` command for what is left (TK7) + the screenshot folder + at most 5 lines.
+Reports: `VERDICT: pass|fail — <why>` + the commit ids + after a push the hosted run's address, not waiting for it (DL4), or the `run-checks` command for what is left (TK7) + the screenshot folder + at most 5 lines.
 Done when: the step's done-when holds, each changed screen is reachable by a user, its screenshots exist for every state and size of ux/skills/screen-review.md, the self-test passed, and the change is committed and pushed. Each library or API version it uses is read in that version's official docs and cited in the Log, or its claim labelled unknown (TE9).
 
 Workflow: workflows/screen-change.md. On-screen steps wait for `<playbook>/bin/idle-check user` (CO17).

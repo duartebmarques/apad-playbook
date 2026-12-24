@@ -3,7 +3,7 @@
   Check: a brief for a job that waits on a process names the wait rules (SG8, SG10), which a role may not have read.
 - DL2 WHEN you pick a helper's model -> take the smallest tier that fits (the role's `Tier`), keep the decisions yourself, name the model when launching; with none, use your own. Why: the coordinator's budget is scarcest.
 - DL3 WHEN you start several helpers -> run them one after another in agents/PIPELINE.md order; in parallel only independent jobs you would wait on. Why: parallel bursts cost more and repeat findings.
-- DL4 WHEN a helper must hand back a report -> have it file the report and reply with its verdict line, the path and, after a push, the hosted run's result (DP11); relay at most 3 lines. Why: a filed report survives; a pasted one costs twice.
+- DL4 WHEN a helper must hand back a report -> have it file it and reply at once with verdict line, path and, after a push, the hosted run's address, which you watch (DP11) instead of the helper; relay at most 3 lines. Why: finished work lies unseen while a helper waits.
 - DL5 WHEN you need design, roadmap or step-order advice -> brief an adviser: one narrow question about the class of problem, all facts inline, "advisory only; read no repository", the decisions you want. Why: fact-only briefs are cheap and focused.
 - DL6 WHEN you plan a large refactor or migration -> ask an adviser (DL5) for step order, target structure and top risks before editing code. Why: reordering mid-migration is costly.
 - DL7 WHEN a feature is ready for testing -> start the qa role (agents/qa/PROFILE.md) with a journey, launch command and what to probe, not your conclusion; screenshots to the ux role (agents/ux/skills/screen-review.md). Why: output-only testers find what tests miss.
