@@ -79,7 +79,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   saved on another branch; without a self-test command the key search alone; each form of key and key file refused by
   file and line and never shown, a mistake let through for one file version; binary and large files do not stop a
   commit, a search that cannot finish does; files the self-test itself changes are named with the way out; a hanging self-test ended with what it started; install, refresh, status
-  and remove, hooks of the project's own untouched, on in a new project and not in an adopted one;
+  and remove, hooks of the project's own untouched, partly on when another program replaces one later, off where none can run, on in a new project and not in an adopted one;
   bin/report-defect: SKIP and no record without PLAYBOOK_FAULT_DIR, one exact record with it (also for a product
   named in PLAYBOOK_FAULT_PRODUCT), ERROR and no record for an absolute path, drive, .., spaces, free text, a missing
   argument or folder; a crash planted in a copy of each Python tool (and the lock hook) keeps its line and exit code
@@ -2882,7 +2882,7 @@ def check_gate_generated(tmp):
     need(rc == 0 and "gate: while it ran, these files changed, so they do not match the record: out1.gen, out2.gen, out3.gen, out4.gen, out5.gen and others. " + again
          in said, said)
     for _ in range(2):  # the circle
-        r.refused(r.commit(), (NOT_RUN % "out1.gen and others") + " While the last self-test ran, out1.gen changed. " + again)
+        r.refused(r.commit(), (NOT_RUN % "out1.gen and others").replace("as it is", "as they are") + " While the last self-test ran, out1.gen changed. " + again)
         r.tested()
     r.put(".gitignore", "*.gen\n")
     r.ok("rm", "-q", "--cached", "-f", "*.gen")
@@ -2977,16 +2977,48 @@ def check_gate_setup(tmp):
             continue  # Windows has no execute permission to lose
         need(r.gate("status") == (1, "gate: needs a refresh"), f"status: {r.gate('status')}")
         need(r.gate("refresh") == (0, "gate: on") and r.gate("status")[0] == 0, "refresh did not repair it")
-    # own hooks, a hooks folder or an alias of the project: nothing is touched
-    for own, undo in (((lambda: write(hook, "#!/bin/sh\n# mine\n")), hook.unlink), ((lambda: r.ok("config", "core.hooksPath", ".husky")), lambda: r.ok("config", "--unset", "core.hooksPath")),
-                      ((lambda: r.ok("config", "alias.selftest", "!true")), lambda: r.ok("config", "--unset", "alias.selftest"))):
+    # a hooks folder of the project: none of ours acts, and nothing is touched
+    r.ok("config", "core.hooksPath", ".husky")
+    before = git_files(r)
+    for what in ("install", "refresh", "status"):
+        rc, said = r.gate(what)
+        need(rc == 4 and said.startswith("gate: own hooks — this project has core.hooksPath") and git_files(r) == before, f"{what} with a hooks folder: {rc}, {said}")
+    r.ok("config", "--unset", "core.hooksPath")
+    need(r.gate("refresh")[0] == 0, "refresh after the hooks folder went")
+    # another program puts a hook or an alias in place of ours later: the rest goes on, is refreshed, and goes with the switch
+    fresh = GateRepo(tmp, "other", on=False)
+    theirs = fresh.d / ".git" / "hooks" / "pre-push"
+    for own, undo in ((lambda: write(theirs, "#!/bin/sh\n# mine\n"), theirs.unlink), (lambda: fresh.ok("config", "alias.selftest", "!true"), lambda: None)):
         own()
-        before = git_files(r)
+        before = git_files(fresh)
         for what in ("install", "refresh", "status"):
-            rc, said = r.gate(what)
-            need(rc == 4 and said.startswith("gate: own hooks — this project has ") and git_files(r) == before, f"{what} with own hooks: {rc}, {said}")
+            rc, said = fresh.gate(what)
+            need(rc == 4 and said.startswith("gate: own hooks — this project has its own ") and git_files(fresh) == before, f"{what} with own hooks: {rc}, {said}")
         undo()
-        need(r.gate("refresh")[0] == 0, "refresh after own hooks went")
+    write(hook, "#!/bin/sh\n# mine\nexit 0\n")
+    first = r.d / ".git" / "hooks" / "pre-commit"
+    first.write_bytes(first.read_bytes() + b"# old\n")
+    need(r.gate("status") == (1, "gate: needs a refresh"), f"partly on and old: {r.gate('status')}")
+    for what in ("refresh", "install", "status"):
+        need(r.gate(what) == (5, "gate: partly on — without pre-push"), f"{what} beside another's hook: {r.gate(what)}")
+    need(first.read_bytes() == (BIN / "gate").read_bytes() and b"mine" in hook.read_bytes(), "partly on: ours not refreshed, or theirs changed")
+    r.put("k.txt", gate_samples()["text"]["refuse"][0])
+    r.refused(r.commit(), "k.txt line 1 adds")
+    (r.d / "k.txt").unlink()
+    r.ok("config", "alias.selftest", "!true")
+    need(r.gate("refresh") == (5, "gate: partly on — without selftest pre-push") and r.git("config", "alias.selftest")[1] == "!true", "another's alias")
+    r.ok("config", "--unset", "alias.selftest")
+    r.gate("refresh")
+    if os.name != "nt":  # a drive that keeps no execute permission: a chmod that does nothing, and a source without it
+        d, here = GateRepo(tmp, "stick", on=False), tmp / "no-chmod"
+        here.mkdir()
+        write(here / "chmod", "#!/bin/sh\n")
+        os.chmod(here / "chmod", 0o755)
+        shutil.copyfile(BIN / "gate", here / "gate")
+        for what in ("install", "refresh"):
+            rc, said = d.git("-c", "alias.gate=!sh \"$GATE\" " + what, "gate", GATE=str(here / "gate"), PATH=f"{here}:{os.environ['PATH']}")
+            need(rc == 3 and last_line(said).startswith("gate: off — this drive "), f"{what} where no hook can run: {rc}, {said}")
+        need(d.gate("refresh") == (0, "gate: on"), "back on a drive where they run")
     r.tested()
     write(hook, "#!/bin/sh\n# mine\n")
     need(r.gate("remove") == (0, "gate: off") and [p.name for p in hook.parent.glob("pre-*") if p.suffix != ".sample"] == ["pre-push"] and not r.record(), "remove")

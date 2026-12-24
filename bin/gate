@@ -5,7 +5,9 @@
 #        gate install | refresh | status | remove   in a project, started by git, which brings its own sh and tools:
 #          GATE=<playbook>/bin/gate git -C <project> -c alias.gate='!sh "$GATE" install' gate
 #        last line, exit code: `gate: on` 0 | `gate: needs a refresh` 1 | an error 2 | `gate: off`, `gate: not installed` 3
-#        | `gate: own hooks — …` 4 (hooks, core.hooksPath or a selftest alias of the project's own: nothing is touched).
+#        | `gate: own hooks — …` 4 (hooks, core.hooksPath or a selftest alias of the project's own: nothing is touched)
+#        | `gate: partly on — without <names>` 5 (switched on, then another program put its own pre-commit, pre-merge-commit
+#        or pre-push hook or `selftest` alias in place of ours: the others go on). `gate: off — <why>` 3: hooks cannot run there.
 #        refresh acts only where the gate is on; remove answers `gate: off` with 0 and is remembered.
 # This one file, copied, is each of the three hooks (pre-commit, pre-merge-commit, pre-push), so a project needs neither
 # the playbook nor Python. The hooks start no project code: they search added lines for keys and read the record.
@@ -35,9 +37,11 @@ function login(s,   n, i, at, part, user, pass, host) { # an address with a pass
   for (i = 2; i <= n; i++) if (match(part[i], /^[^ \t\r\/:@"\047`<>]*:[^ \t\r\/@"\047`<>]+@[^ \t\r\/:"\047`<>]+/)) {
     host = tolower(substr(part[i], 1, RLENGTH)); at = index(host, ":"); user = substr(host, 1, at - 1); host = substr(host, at + 1)
     at = index(host, "@"); pass = substr(host, 1, at - 1); host = substr(host, at + 1)
-    # no key: the password is the user name again or a placeholder or known default, the host is this computer or an example
-    if (part[i - 1] ~ /[A-Za-z0-9+.-]$/ && pass != user && pass !~ /^(pass(word|wd)?|pwd|secret|token|changeme|example|root|guest|postgres|test|your.*|x+|\*+|\.+|[$%{[(].*)$/ &&
-        host !~ /^(localhost|127\.0\.0\.1|\[.*|(.*\.)?example\.(com|org|net))$/) return 1
+    # no key: a placeholder, or a host that is this computer or an example; a known default, or the user name again, only at a
+    # host whose name has no dot (a container, a local network): anywhere else it is a password that works
+    if (part[i - 1] ~ /[A-Za-z0-9+.-]$/ && pass !~ /^(pass(word|wd)?|pwd|secret|token|changeme|example|your.*|x+|\*+|\.+|[$%{[(].*)$/ &&
+        host !~ /^(localhost|127\..*|\[.*|(.*\.)?example\.(com|org|net))$/ &&
+        (index(host, ".") || (pass != user && pass !~ /^(root|guest|postgres|test)$/))) return 1
   }
   return 0
 }
@@ -109,7 +113,7 @@ changed() { git -c core.quotePath=false "$@" && echo $END; } # git's list with a
 # Is every code file of $code, as SEARCH printed it, as it was in a recorded run, the newest of which passed? If not: $why,
 # and $files names them.
 tested() { # the git command that lists what differs from the tree given after it; $1 = the commit, or nothing for the index
-  runs='' why='not run' files='' older=''
+  runs='' why='not run' files='' older='' now='it is'
   if [ -f "$record" ]; then
     while IFS=$T read -r v result tree _; do
       case $v$tree in 1*[!0-9a-f]* | 1) ;; 1*) runs="$result:$tree $runs" ;; esac
@@ -129,7 +133,7 @@ tested() { # the git command that lists what differs from the tree given after i
   [ -n "$code" ] || return 0
   files=${code%%"
 "*} code=${code#??} files=${files#??}
-  [ "$files" = "$code" ] || files="$files and others"
+  [ "$files" = "$code" ] || files="$files and others" now='they are'
   return 1
 }
 
@@ -180,7 +184,7 @@ EOT
   code=$found
   tested '' && exit 0
   if [ "$why" = failed ]; then why='failed on'; else why='has not run on'; own_changes; fi
-  say "Refused: $branch takes only code that passed the self-test, and it $why $files as it is now. Run \"git selftest\" (in the background if it takes minutes), fix what fails and commit again; to save unfinished work now, run \"git checkout -b unfinished-<topic>\" and commit there.$made"
+  say "Refused: $branch takes only code that passed the self-test, and it $why $files as $now now. Run \"git selftest\" (in the background if it takes minutes), fix what fails and commit again; to save unfinished work now, run \"git checkout -b unfinished-<topic>\" and commit there.$made"
   exit 1
 }
 
@@ -251,12 +255,12 @@ self_test() {
 ours() { { read -r _ && read -r l; } <"$1" 2>/dev/null; case $l in '# commit-gate'*) [ ! -L "$1" ] ;; *) return 1 ;; esac; }
 
 setup() { # install | refresh | status
-  gate='' main='' alias='' own='' same=1
+  gate='' main='' alias='' path='' lost='' same=1
   while IFS=$T read -r scope l; do
     case $scope:$l in
       command:*) ;; # the caller's own `-c`, not the project's
-      *:core.hookspath*) own='core.hooksPath' ;;
-      *:'alias.selftest '*) alias=${l#* }; [ "$alias" = "$ALIAS" ] || own='a selftest alias' ;;
+      *:core.hookspath*) path=1 ;;
+      *:'alias.selftest '*) alias=${l#* }; [ "$alias" = "$ALIAS" ] || lost=' selftest' ;;
       local:'gate.state '*) gate=${l#* } ;;
       local:'gate.main '*) main=${l#* } ;;
     esac
@@ -265,24 +269,33 @@ $(git config --show-scope --get-regexp '^(core\.hookspath|alias\.selftest|gate\.
 EOT
   for h in $HOOKS; do
     f=$common/hooks/$h l=''
-    if [ -e "$f" ] || [ -L "$f" ]; then ours "$f" || own="a $h hook"; fi
+    if { [ -e "$f" ] || [ -L "$f" ]; } && ! ours "$f"; then lost="$lost $h"; continue; fi
     [ -x "$f" ] && cmp -s "$0" "$f" || same=''
   done
   [ "$1$gate" = installoff ] || [ "$gate" != off ] || { echo 'gate: off'; exit 3; }
+  own=''
+  case $lost in *pre-commit*pre-merge-commit*pre-push*) own="hooks of its own" ;; ?*) [ "$gate" = on ] || own="its own$lost" ;; esac
+  [ -z "$path" ] || own='core.hooksPath'
   [ -z "$own" ] || { echo "gate: own hooks — this project has $own, which stays as it is"; exit 4; }
   [ "$1" = install ] || [ "$gate" = on ] || { echo 'gate: not installed'; exit 3; }
   if [ -z "$same" ] || [ -z "$alias" ] || [ "$gate" != on ]; then
     [ "$1" != status ] || { echo 'gate: needs a refresh'; exit 1; }
     mkdir -p "$common/hooks" || exit 2
     for h in $HOOKS; do
+      case "$lost " in *" $h "*) continue ;; esac
       f=$common/hooks/$h
       cp "$0" "$f.$$" && chmod +x "$f.$$" && mv -f "$f.$$" "$f" || { rm -f "$f.$$"; say "gate: $f could not be written"; exit 2; }
     done
     l=$(git symbolic-ref -q --short HEAD)
     case $l in main | master | '') main=known ;; esac
     [ -n "$main" ] || [ -n "$(git for-each-ref refs/heads/main refs/heads/master)" ] || git config --local gate.main "$l" || exit 2
-    git config --local alias.selftest "$ALIAS" && git config --local gate.state on || exit 2
+    case $lost in *selftest*) ;; *) git config --local alias.selftest "$ALIAS" || exit 2 ;; esac
+    git config --local gate.state on || exit 2
+    for h in $HOOKS; do # a drive that keeps no permissions: git skips such a hook without a word that stops anything
+      case "$lost " in *" $h "*) ;; *) [ -x "$common/hooks/$h" ] || { echo 'gate: off — this drive cannot mark a file as a program, so git runs no hooks here'; exit 3; } ;; esac
+    done
   fi
+  [ -z "$lost" ] || { echo "gate: partly on — without$lost"; exit 5; }
   echo 'gate: on'
 }
 
