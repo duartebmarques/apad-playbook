@@ -32,6 +32,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   its one permission: a lease-protected push to an own topic branch passes; a bare force, `+`, --mirror, a tag, another's branch, another repository or address, an unresolved branch or folder still asks; a broad,
   unrecorded or unreadable entry loosens nothing and is told; the integration branch (main, master, the remote's default,
   one the project names) is refused for every form of force and deletion, with the permission too; a rule without its permission: the question says so;
+  a remote branch is deleted unasked only when an integration branch of the remote holds its tip, as last fetched;
   a new permission is asked, except in a test's own file that is plainly one: a literal path under the temp folder, there
   already, no link, no checkout with a remote, not through /proc or /dev, and nothing else in the command that could carry
   it into a project; a copied folder or glob is judged by the RULES.md and guards.json in it;
@@ -1232,6 +1233,96 @@ def check_guard_permission(tmp):
     put(grant)
     rc, out, err = py("breaches", "line", "--project", proj, env=gate_env(tmp))
     need(rc == 0 and "CO6 relaxed for leased pushes to own topic branches of example.test/own/proj" in out, f"line: {tail(out)}")
+
+
+def check_guard_deletion(tmp):
+    """Deleting a remote branch passes only when nothing is lost: an integration branch of the remote holds its tip."""
+    proj = tmp / "proj"
+    need(run(["git", "init", "-q", "-b", "main", proj], env=GIT_ENV)[0] == 0, "git init failed")
+    write(proj / "agent" / "guards.json", json.dumps({"integration": ["next"]}))
+    commit_all(proj)
+    git(proj, "remote", "add", "origin", "https://example.test/o/r.git")
+    git(proj, "remote", "add", "fork", "https://example.test/me/r.git")
+
+    def branch(name, base, new):
+        git(proj, "checkout", "-q", "--detach", base)
+        if new:
+            need(run(["git", "-C", proj, "commit", "-q", "--allow-empty", "-m", name], env=GIT_ENV)[0] == 0, "git commit failed")
+        git(proj, "update-ref", f"refs/remotes/origin/{name}", "HEAD")
+    branch("merged", "main", True)
+    branch("main", "origin/merged", True)
+    for name in ("develop", "stable", "marked", "feat/one", "v2", "release/1", "1.2"):
+        branch(name, "origin/merged", False)
+    branch("unmerged", "origin/merged", True)
+    branch("low", "origin/merged", True)
+    branch("high", "origin/low", True)
+    branch("twin1", "origin/merged", True)
+    branch("twin2", "origin/twin1", False)
+    branch("next", "origin/merged", True)
+    branch("onnext", "origin/next", False)
+    git(proj, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/stable")
+    git(proj, "update-ref", "refs/remotes/fork/merged", "origin/merged")
+    git(proj, "tag", "marked")
+    git(proj, "tag", "v9")
+    git(proj, "branch", "unmerged", "origin/unmerged")  # held here, but by no other branch of the remote
+    gate = load_module("route-gate")
+
+    def verdict(cmd, cwd=proj):
+        with environ(CLAUDE_PROJECT_DIR=str(proj)):
+            return ",".join(sorted({f"{r['action']} {r['name']}" for r in gate.find_hits("Bash", {"command": cmd}, str(cwd))[0]}))
+    for cmd in ("git push origin --delete merged", "git push origin :merged", "git push -d origin merged", "git push -q origin :refs/heads/merged", "git push origin --delete merged feat/one", f"cd {proj.as_posix()} && git push origin --delete merged",
+                "git branch -D merged; git push origin --delete merged 2>&1 | tail -1", "git push origin HEAD:other :merged",
+                "git push origin --delete onnext"):  # held by a branch that main's own file names
+        need(verdict(cmd) == "", f"a deletion that loses nothing: {cmd!r}: {verdict(cmd)!r}")
+    for cmd in ("git push origin --delete low", "git push origin --delete twin1",  # held only by a branch that may be gone there
+                "git fetch -p && git push origin --delete merged", "git pull; git push origin --delete merged", "git remote update; git push origin --delete merged", "git push origin --delete release/1", "git push origin --delete 1.2",
+                "git push origin --delete unmerged", "git push origin :unmerged", "git push origin --delete merged unmerged", "git push origin --delete high", "git push origin --delete low high",
+                "git push origin :low; git push origin :high", "git push origin --delete twin1 twin2", "git push origin --delete unknown", "git push origin --delete marked", "git push origin --delete v9",
+                "git push origin :refs/tags/v9", "git push origin --delete tags/v9", "git push origin --delete develop", "git push fork --delete merged", "git push https://example.test/o/r.git --delete merged",
+                "git push --prune origin merged", "git push origin --delete $b", "for b in merged; do git push origin --delete $b; done", "echo merged | xargs git push origin --delete",
+                "git remote set-url origin x; git push origin --delete merged", "git -c remote.origin.pushurl=x push origin --delete merged", "GIT_DIR=x git push origin --delete merged",
+                "cd $x; git push origin --delete merged", "gh api -X DELETE repos/o/r/git/refs/heads/merged"):
+        need(verdict(cmd) == "ask remote deletion", f"a deletion to ask about: {cmd!r}: {verdict(cmd)!r}")
+    for cmd in ("git push origin --delete main", "git push origin :stable", "git push origin --delete merged next"):
+        need("deny integration branch" in verdict(cmd), f"{cmd!r}: {verdict(cmd)!r}")
+    # what a command can write here makes no branch a holder: the file in the working tree and origin/HEAD
+    guards = proj / "agent" / "guards.json"
+    kept = guards.read_text(encoding="utf-8")
+    write(guards, json.dumps({"integration": ["next", "high"]}))
+    need(verdict("git push origin --delete low") == "ask remote deletion", "a name only the working tree's guards.json has holds a tip")
+    need("deny integration branch" in verdict("git push origin --delete high"), "a name of the working tree does not protect its branch")
+    git(proj, "checkout", "-q", "--detach", "origin/high")
+    write(guards, json.dumps({"integration": ["high"]}))
+    commit_all(proj)
+    git(proj, "update-ref", "refs/remotes/origin/high", "HEAD")
+    git(proj, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/high")
+    need(verdict("git push origin --delete low") == "ask remote deletion", "the branch a forged origin/HEAD names holds a tip")
+    need("deny integration branch" in verdict("git push origin --delete high"), "the branch of origin/HEAD is not protected")
+    write(guards, kept)
+    # the default branch has another name and this clone does not know it
+    held = run(["git", "-C", proj, "rev-parse", "refs/remotes/origin/main"], env=GIT_ENV)[1].strip()
+    git(proj, "symbolic-ref", "-d", "refs/remotes/origin/HEAD")
+    for name in ("main", "next"):
+        git(proj, "update-ref", "-d", f"refs/remotes/origin/{name}")
+    git(proj, "update-ref", "refs/remotes/origin/production", held)
+    for cmd in ("git push origin --delete production", "git push origin --delete merged", "git push origin --delete feat/one"):
+        need(verdict(cmd) == "ask remote deletion", f"without a known integration branch: {cmd!r}: {verdict(cmd)!r}")
+    git(proj, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/production")
+    need("deny integration branch" in verdict("git push origin --delete production") and verdict("git push origin --delete merged") == "ask remote deletion", "the remote's own default branch is not protected, or holds a tip")
+    git(proj, "update-ref", "refs/remotes/origin/master", held)
+    need(verdict("git push origin --delete merged") == "", "master is not used")
+    git(proj, "remote", "set-url", "--add", "--push", "origin", "https://example.test/else/r.git")
+    need(verdict("git push origin --delete merged") == "ask remote deletion", "another push address was not asked")
+    git(proj, "config", "--unset-all", "remote.origin.pushurl")
+    need(verdict("git push origin --delete merged", tmp) == "ask remote deletion", "outside a repository it was not asked")
+    real = gate.git_out
+
+    def silent(d, *args):
+        if "--contains" in args:
+            raise gate.NoAnswer("no git")
+        return real(d, *args)
+    gate.git_out = silent
+    need(verdict("git push origin --delete merged") == "ask remote deletion", "a git that gives no answer was not asked")
 
 
 def check_guard_branches(tmp):
@@ -4540,6 +4631,7 @@ CHECKS = [
     ("guard-project", check_guard_project),
     ("guard-branches", check_guard_branches),
     ("guard-permission", check_guard_permission),
+    ("guard-deletion", check_guard_deletion),
     ("guard-grants", check_guard_grants),
     ("guard-scratch", check_guard_scratch),
     ("guard-copies", check_guard_copies),
