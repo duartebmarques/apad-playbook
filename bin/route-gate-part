@@ -110,33 +110,32 @@ def written(lines, control, cwd):
 
 
 # ---- the value of a variable
-KEEP_VALUES = ("cd", "echo", "cat", "head", "tail", "ls", "grep", "wc", "mkdir", "sleep", "true", "false", "git")  # they set no variable of the shell
-OWN_VALUES = r"(IFS|_|PWD|OLDPWD|RANDOM|SRANDOM|SECONDS|LINENO|U?ID|EUID|PPID|SHLVL|GROUPS|DIRSTACK|EPOCH\w*|BASH\w*)$"  # the shell sets or uses them itself
+PLAIN_SETS = r"(?:[A-Za-z_]\w*=%s/[\w./-]*[ \t]*[;\n][ \t\n]*)+" % ("(?:[A-Za-z]:)?" if os.name == "nt" else "")
+# the shell sets or uses these itself
+OWN_NAMES = (r"(?i)(_|IFS|(CD|F|MAN)?PATH|HOME|ENV|PWD|OLDPWD|S?RANDOM|SECONDS|LINENO|E?UID|PPID|SHLVL|SHELLOPTS|GROUPS|DIRSTACK|"
+             r"HISTCMD|EPOCH\w*|BASH\w*|COMP_\w+|REPLY|OPT\w+|PIPESTATUS|STATUS|FUNCNAME|MAPFILE|COPROC|COLUMNS|LINES)$")
+# they can set a variable whose name the text does not show
+SETTERS = r"(eval|source|\.|read|readarray|mapfile|printf|declare|typeset|local|readonly|unset|let|getopts|\$[^/]*)$"
 
 
-def filled(word, at, lines, control):
-    """The word of the line `at` with each $NAME and ${NAME} replaced that the command itself has set to a plain text;
-    unchanged when one of them cannot be told."""
-    values, before = {}, ""
-    for x in lines:
-        if x is at:
-            break
-        if x.sets:
-            sure = not x.deep and before in ("", ";", "\n") and x.after in (";", "\n", "&&")
-            for name, value in x.sets:
-                if re.match("IFS$", name):
-                    return word
-                values[name] = value if sure and value and re.match(r"[\w./:+@=,-]+$", value) and not re.match(OWN_VALUES, name) else None
-            before = before if x.after == "&&" else x.after
-        elif x.words:
-            if x.words[0] not in KEEP_VALUES or "$()" in "".join(x.words + list(x.targets)):
-                return word
-            before = "?" if x.deep else x.sep
-        elif not re.match(gate.ASSIGN_RE, x.text) or "$()" in x.text:
-            return word
-    if control or any(x.blind for x in lines) or not all(values.get(a or b) for a, b in re.findall(r"\$(?:(\w+)|\{(\w+)\})", word)):
+def filled(word, at, lines):
+    """The word of the line `at` with the $NAME or ${NAME} it begins with replaced; unchanged unless the command begins
+    with plain assignments (NAME=/plain/path, unquoted, each ended by `;` or a new line), one of them NAME's, and NAME
+    stands nowhere else in the text, quotes and comments included, but as an unquoted $NAME or ${NAME} before `/`, a blank,
+    `;`, `&` or the end. Any other form asks."""
+    text, var = lines[0].source, re.match(r"\$(?:(\w+)|\{(\w+)\})(?=/|$)", word, re.A)
+    head = re.match(PLAIN_SETS, text, re.A)
+    if not var or not head or at.deep or re.search(r"\$\[|`|\bIFS\b", text) or \
+            any(x.words and re.match(SETTERS, x.words[0]) for x in lines):
         return word
-    return re.sub(r"\$(?:(\w+)|\{(\w+)\})", lambda m: values[m.group(1) or m.group(2)], word)
+    name = var.group(1) or var.group(2)
+    value = re.search(rf"(?<!\w){name}=([^\s;]+)", head.group(), re.A)
+    stands = re.findall(rf"(?<!\w){name}(?!\w)", text, re.A)
+    used = re.findall(rf"(?<!['\"\\])\$(?:{name}|\{{{name}\}})(?=[/ \t\n;&]|\Z)", text)
+    apart = re.findall(r"\$(\w*)(?=['\"\\]|\$['\"])", text)   # `"$S"2` and `$"S2"` are the word $S2 here, not to the shell
+    if not value or re.match(OWN_NAMES, name) or len(stands) != len(used) + 1 or any(name.startswith(a) for a in apart):
+        return word
+    return value.group(1) + word[var.end():]
 
 
 # ---- a new permission

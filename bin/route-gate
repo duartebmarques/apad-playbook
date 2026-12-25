@@ -115,8 +115,10 @@ PowerShell for that tool. In a line: an absolute program path is its bare name w
 end the line (`> path`). Left out: heredoc bodies, here-strings and comments. So writing about a command is no hit.
 Not seen: a command inside a script file, standard input, `eval`, an alias, a remote shell or another program's argument
 (only `sh -c '<text>'`, `cmd /c`, `wsl` and Invoke-Expression with a literal text are opened; `Start-Process` is not), a
-variable's value (so nothing of `cp -r $X <project>`; but the folder of a `cd` or `git -C` is known when the command itself
-sets the variable to a plain text, surely and before that, and runs nothing between that could set it), git settings given by the environment (GIT_CONFIG_COUNT). For AU3: text written by a script or
+variable's value (so nothing of `cp -r $X <project>`; one form is known: `NAME=/plain/path;` at the very beginning, for a
+`cd $NAME/x` or `git -C $NAME/x` after it, by the conditions at filled() in bin/route-gate-part), git settings given by the
+environment (GIT_CONFIG_COUNT). For the folder a command runs in: that an assignment or a bracket before `&&` or `||` failed
+(`T=$(false) && cd x; …`, `(false) && cd x; …`: `cd` counts as run), CDPATH, a HOME the command sets before `cd ~`. For AU3: text written by a script or
 by a program other than a redirection, `tee`, `sed -i`, `perl -i`, `dd`, `cp`, `mv`, `ln`, `rsync`, `install`, their
 PowerShell likes, and `patch`, `git apply`, `ex`, `ed` and `vi` where the command itself holds the words; a folder that
 another program copies or the same command fills first, a patch file, an archive unpacked without naming the file, a
@@ -485,9 +487,9 @@ IN_QUOTES_RE = re.compile(r"""[^\\"`$]+""")
 class Line:
     """One simple command: `text` (see the header), `words` (its words, program first), `sep` (the separator after it),
     `deep` (in brackets, a substitution or a -c text), `wrapped` (run by sudo, env or xargs), `before` (git's options
-    before the subcommand), `targets` (the files its output is redirected to). The last line of a command that only sets variables
-    has `sets` ([(name, value or None)]) and `after`, the separator after it. `blind`: a `$` in the text is no variable."""
-    sets, after, blind = None, "", False
+    before the subcommand), `targets` (the files its output is redirected to). The first line of a command for a POSIX shell has the
+    whole of it as `source`."""
+    source = ""
 
     def __init__(self, text, words, sep="", deep=False, wrapped=False, before=(), targets=()):
         self.text, self.words, self.sep = text, words, sep
@@ -499,7 +501,6 @@ class Reader:
         self.s, self.ps, self.lines, self.esc = text, ps, [], "`" if ps else "\\"
         self.level = level  # how many read() calls deep
         self.unread = False  # some of it is nested deeper than MAX_DEPTH
-        self.blind = False  # a `$` in quotes or after a backslash: in the words it looks like a variable
         self.deep = self.control = False  # the command at hand is nested; the text holds conditions, loops or blocks
 
     def quoted(self, i):
@@ -509,7 +510,6 @@ class Reader:
             c = s[i]
             if c == self.esc:
                 nxt = s[i + 1:i + 2]
-                self.blind |= nxt == "$"
                 out.append("" if nxt == "\n" else nxt if self.ps or nxt in '$`"\\' else c + nxt)
                 i += 2
             elif c == '"':
@@ -593,7 +593,6 @@ class Reader:
                 elif s[i + 1:i + 2] == "\n":
                     i += 2
                 else:
-                    self.blind |= s[i + 1:i + 2] == "$"
                     cur = (cur or []) + [s[i + 1:i + 2]]
                     i += 2
             elif c == "'":
@@ -601,7 +600,6 @@ class Reader:
                 while ps and j > 0 and s[j + 1:j + 2] == "'":
                     j = s.find("'", j + 2)
                 j = n if j < 0 else j
-                self.blind |= "$" in s[i + 1:j]
                 cur = (cur or []) + [s[i + 1:j].replace("''", "'") if ps else s[i + 1:j]]
                 was_quoted, i = True, j + 1
             elif c == '"':
@@ -618,7 +616,6 @@ class Reader:
                 cur, i = (cur or []) + [s[i:j]], j
             elif c == "$" and s[i + 1:i + 2] == "'" and not ps:
                 m = re.compile(r"(?:[^'\\]|\\.)*", re.S).match(s, i + 2)
-                self.blind = True
                 cur, was_quoted, i = (cur or []) + [m.group()], True, m.end() + 1
             elif ps and s.startswith("<#", i):
                 j = s.find("#>", i)
@@ -654,7 +651,7 @@ class Reader:
                     i, cur = r.read(i + 1, ")"), cur + ["()"]
                     self.unread |= r.unread
                 elif s.startswith("((", i) and not words and cur is None and not ps:
-                    i, self.control = self.arithmetic(i), True  # it can set variables
+                    i = self.arithmetic(i)
                 else:
                     finish()
                     depth, i = depth + 1, i + 1
@@ -674,13 +671,12 @@ class Reader:
 
     def command(self, w, targets, sep):
         """One simple command: peel off what runs another command, then add its line."""
-        wrapped, sets, run = False, [], False
+        wrapped = False
         while w:
             v, was_quoted = w[0]
             env = re.match(r"(?i)\$env:(\w+)(=.*)?$", v) if self.ps else None
             name = program(v).lower()
             if v in KEYWORDS and not was_quoted:
-                run = True
                 self.control |= v != "!"
                 w = w[1:]
             elif env:
@@ -691,7 +687,6 @@ class Reader:
             elif ASSIGN_RE.match(v):
                 key, _, value = v.partition("=")
                 self.add(f"{key}={shown(value) if value else ''}")
-                sets.append((re.match(r"\w+", key).group(), value if key.isidentifier() else None))
                 w = w[1:]
             elif name == "export" and len(w) > 1:
                 w = w[1:]  # its assignments, as before a command
@@ -699,7 +694,6 @@ class Reader:
                     break
             elif name in WRAPPERS:
                 self.add(name + " _")
-                run = True
                 wrapped |= name in ("sudo", "doas", "env", "xargs", "wsl")
                 takes, own = WRAPPERS[name]
                 i = 1
@@ -715,8 +709,6 @@ class Reader:
                 w = w[i + own:]
             else:
                 break
-        if not w and sets and not run and not self.ps:
-            self.lines[-1].sets, self.lines[-1].after = [(k, None if targets else v) for k, v in sets], sep
         tail = "".join(f" > {t}" for t in targets)
         if not w:
             return self.add(tail[1:], [], sep, targets=targets) if tail else None
@@ -814,8 +806,8 @@ def read_command(cmd, ps=False):
     r.read()
     if r.unread and re.search(r"\bpush\b", cmd):
         r.lines.append(Line(UNREAD, [], deep=True))
-    for ln in r.lines if r.blind else ():
-        ln.blind = True
+    if r.lines and not ps:
+        r.lines[0].source = cmd
     return r.lines, r.control or r.unread
 
 
@@ -866,7 +858,7 @@ def git_out(folder, *args):
 def folder_of(ln, lines, control, cwd):
     """The folder a line runs in, '' when the text does not tell."""
     def move(base, to, at):
-        to = os.path.expanduser(part().filled(to, at, lines, control) if "$" in to else to)
+        to = os.path.expanduser(part().filled(to, at, lines) if "$" in to else to)
         if not to or re.search(r"[$*?\[`]", to) or to == "-":
             return ""
         d = os.path.normpath(os.path.join(base, to))
@@ -883,10 +875,7 @@ def folder_of(ln, lines, control, cwd):
                     x.sep not in ("&&", ";", "\n") or before == "&&" and x.sep != "&&":
                 return ""
             d, chained = move(d, x.words[1], x), before == "&&"
-        if x.words or x.sep:
-            before = x.sep
-        elif x.after and x.after != "&&":  # setting a variable never fails: what comes before it decides
-            before = x.after
+        before = x.sep
     i = 0
     while d and i < len(ln.before):
         if ln.before[i] in ("-C", "-c"):
@@ -1396,7 +1385,7 @@ def install(folder):
         there = next(filter(None, own.values()), new)  # both events run the same copy of this file
         for event in EVENTS:
             if not own[event]:
-                hooks.setdefault(event, []).append({"matcher": "*", "hooks": [{k: there[k] for k in ("type", "command", "args", "shell") if k in there}]})
+                hooks.setdefault(event, []).append({"matcher": "*", "hooks": [{k: there[k] for k in ("type", "command", "args", "shell", "timeout") if k in there}]})
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.{os.getpid()}.tmp"
         mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else None

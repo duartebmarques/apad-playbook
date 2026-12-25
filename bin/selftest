@@ -29,7 +29,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   POSIX shell and as PowerShell read them; the message form; `ask` and `deny` on every call, deny first;
   a project's agent/guards.json: its rows refuse or note a command, a variable or a written file, loosen no generic row;
   17 broken files each told once, with the generic and the valid rows still in force; --rows;
-  its one permission: a lease-protected push to an own topic branch passes; a bare force, `+`, --mirror, a tag, another's branch, another repository or address, an unresolved branch or folder (a variable the command itself surely sets is resolved) still asks; a broad,
+  its one permission: a lease-protected push to an own topic branch passes; a bare force, `+`, --mirror, a tag, another's branch, another repository or address, an unresolved branch or folder (a variable is followed in one narrow form) still asks; a broad,
   unrecorded or unreadable entry loosens nothing and is told; the integration branch (main, master, the remote's default,
   one the project names) is refused for every form of force and deletion, with the permission too; a rule without its permission: the question says so;
   --unattended <time>: until then each question is a refusal that says so, in every worktree, nothing asked passes, wrong
@@ -757,7 +757,7 @@ def check_route_gate(tmp):
     said = [gate("", "--install", str(proj)) for _ in range(2)]
     need([x[1].split(" in ")[0] for x in said] == ["route-gate: switched on", "route-gate: already on"], f"--install twice: {said}")
     need(json.loads(cfg.read_text(encoding="utf-8")) == {"hooks": {"PreToolUse": [mine, {"matcher": "*", "hooks": [own]}], "SubagentStop": [
-        mine, {"matcher": "*", "hooks": [{"type": "command", "command": "py /x/route-gate"}]}]}}, f"--install on an older hook: {cfg.read_text(encoding='utf-8')}")
+        mine, {"matcher": "*", "hooks": [own]}]}}, f"--install on an older hook: {cfg.read_text(encoding='utf-8')}")
     need([p.name for p in cfg.parent.iterdir()] == [cfg.name], f"--install left files behind: {list(cfg.parent.iterdir())}")
     sd = tmp / "state" / "agentic-pipeline-playbook" / "route-gate"
     need((sd / "a.json").is_file(), f"no per-user state file in {sd}")
@@ -1159,21 +1159,34 @@ def check_guard_permission(tmp):
     for cmd in passes:
         need(not verdict(cmd), f"the permitted push was held: {cmd!r}")
     need(not verdict(f"cd {proj.as_posix()} && {lease}", cwd=tmp), "the folder of `cd` was not used")
-    # the folder named with a variable: known when the command itself surely sets it to a plain text, else asked
-    up, own = tmp.as_posix(), f"{lease} origin topic"
-    go = f"cd $S/proj && git rebase origin/main; {own}"
-    for cmd in (f"S={up}; {go}", f"S={up}\n{go}", f"S={up} && {go}", f"S='{up}'; {go}", f'S="{up}"; cd "${{S}}/proj" && {own}', f"export S={up}; {go}", f"S={other.as_posix()}; S={up}; {go}",
-                f"S={up} T=proj; cd $S/$T; {own}", f"S={up}; ls $S; echo ok | cat; {go}", f"S={up}; X=1 git -C $S/proj push --force-with-lease origin topic", f"false && S={up}; S={up}; {go}"):
-        need(not verdict(cmd, cwd=other), f"a folder the command itself names was not known: {cmd!r}")
-    s, o = f"S={up}", f"S={(tmp / 'none').as_posix()}"
-    for cmd in (go, f"{s} {go}", f"{s}/$X; {go}", f"{s}/$(ls); {go}", f"S=~; {go}", f"{s}/pro?; cd $S; {own}", f"S='{up} x'; {go}", f"{s} | cat; {go}", f"{s} & {go}", f"({s}); {go}", f"({s}; ls); {go}", f"false && {s}; {go}",
-                f"true || {s}; {go}", f"env {s}; {go}", f"command {s}; {go}", f"! {s} && {go}", f"{s}; read S; {go}", f"{s}; unset S; {go}", f"{s}; eval x; {go}", f"{s}; . x; {go}", f"{s}; f; {go}", f"{s}; S+=x; {go}",
-                f"{s}; S[0]=x; {go}", f"{s}; (( S = 1 )); {go}", f"{s}; echo $((S = 1)); {go}", f"{s}; true && {o}; {go}", f"{s}; true && {o} && {go}", f"{s}; {o}; {go}", f"{s}; declare {o}; {go}", f"{s}; printf -v S x; {go}",
-                f"{s}; IFS=/; {go}", f"if true; then {s}; fi; {go}", f"for S in x; do true; done; {go}", f"{s}; for S in x; do true; done; {go}", f"{s}; case x in x) {o};; esac; {go}", f"{s}; f() {{ {o}; }}; {go}",
-                f"{s}; cd '$S/proj'; {own}", f"{s}; cd \\$S/proj; {own}", f'{s}; cd "\\$S/proj"; {own}', f"{s}; cd ${{S%x}}/proj; {own}", f"{s}; cd $S_/proj; {own}", f"{s}; bash -c 'cd $S/proj && {own}'", f"PWD={up}; cd $PWD/proj && {own}",
-                f"{s} > x; {go}", f"{s}; cd {other.as_posix()} && {own}", f"{s}; cd $S/other && {own}", f"T=x; {go}", f"{s} || cd {proj.as_posix()}; {own}"):
+    # the folder named with a variable: known in one narrow form, else asked
+    up, own = os.path.realpath(tmp).replace("\\", "/"), f"{lease} origin topic"
+    s, o, there, go = f"S={up}", f"S={other.as_posix()}", f"S={up}/proj", f"cd $S/proj && git rebase origin/main; {own}"
+    plain = re.match(r"([A-Za-z]:)?[\w./-]+$", up, re.A)   # a user's temp folder can have a blank in its name: then it is asked
+    for cmd in (f"{s}; {go}", f"{s}\n{go}", f"{s} ;\n  S2=/x\n{go}", f"S2=/x; {s}; cd ${{S}}/proj && {own}", f"{s}; git -C $S/proj push --force-with-lease origin topic",
+                f"{s}; ls $S; git add . && git commit -m 'it was eval'; cd $S&&cd proj && {own}"):
+        need(bool(verdict(cmd, cwd=other)) != bool(plain), f"a folder the command itself names was not known: {cmd!r}")
+    for cmd in (
+            # what the shell reads in another way than it looks
+            f'{o}; S2={up}/proj; cd "$S"2 && {own}', f'{o}; S2={up}/proj; git -C "$S"2 push --force-with-lease origin topic', f'S2={up}/proj; ls $S2; cd "$S"2 && {own}', f"S2={up}/proj; ls $S2; cd $S\\2 && {own}", f"{there}; ! {o}; cd $S && {own}",
+            f"{o}; T=$(</nofile) && {there}; cd $S && {own}", f"{o}; </nofile && {there}; cd $S && {own}", f'{o}; "{there}"; cd $S && {own}',
+            f"{o}; S\\={up}/proj; cd $S && {own}", f"{there}; echo $[S=0]; cd $S; {own}",
+            # one condition broken in each: it begins with plain assignments, unquoted, each ended by `;` or a new line
+            go, f"true; {s}; {go}", f"export {s}; {go}", f"S='{up}'; {go}", f'S="{up}"; {go}', f"{s}/$X; {go}", f"{s}/pro?; cd $S; {own}", f"S=~; {go}", f"{s}\\\n; {go}",
+            f"{s} && {go}", f"{s} & {go}", f"{s} | cat; {go}", f"{s} {go}", f"{s} T=x; {go}", f"{s} > x; {go}", f"({s}); {go}",
+            # its name stands nowhere else
+            f"{s}; {s}; {go}", f"{s}; read S; {go}", f"{s}; unset S; {go}", f"{s}; S+=x; {go}", f"{s}; (( S = 1 )); {go}", f"{s}; for S in x; do true; done; {go}", f"{s}; {go} # S", f"T=x; {go}",
+            # but as $S before one of a few characters, without a quote or backslash
+            f'{s}; cd $S"/proj"; {own}', f"{s}; cd ${{S%x}}/proj; {own}", f"{s}; echo $S:x; {go}", f"{s}; cd $S_/proj; {own}", f'{s}; cd "$S/proj"; {own}', f"{s}; cd '$S/proj'; {own}", f"{s}; cd \\$S/proj; {own}",
+            # the shell's own names
+            f"PWD={up}; cd $PWD/proj && {own}", f"HOME={up}; cd $HOME/proj && {own}", f"{s}; IFS=/; {go}",
+            # what can set it unseen, and another shell
+            f"{s}; echo $[X=0]; {go}", f"{s}; echo `ls`; {go}", f"{s}; eval x; {go}", f"{s}; source x; {go}", f"{s}; . x; {go}", f"{s}; printf -vS x; {go}", f"{s}; export $(cat x); {go}", f"{s}; $X y; {go}",
+            f"{s}; bash -c ' git -C $S/proj push --force-with-lease origin topic'", f"{s}; cd $S/other && {own}"):
         need(asks(cmd, cwd=other), f"a folder nobody can know, or another one, was not asked: {cmd!r}: {verdict(cmd, cwd=other)!r}")
-    need(verdict(f"{s}; cd $S/proj && {lease} origin main", cwd=other) == "deny", "the integration branch, in a folder named with a variable")
+    shutil.copytree(proj, tmp / "a+b")
+    need(not verdict(own, cwd=tmp / "a+b") and asks(f"{s}/a+b; cd $S; {own}", cwd=other) and asks(f"S=proj; cd $S; {own}", cwd=tmp), "a value that is no plain path was followed")
+    need(not plain or verdict(f"{s}; cd $S/proj && {lease} origin main", cwd=other) == "deny", "the integration branch, in a folder named with a variable")
     for cmd in ("git push --force origin topic", "git push -f", "git push origin +topic",
                 f"{lease} --force origin topic", f"{lease} origin +topic", f"{lease} origin develop", "git push --prune origin",
                 f"{lease} origin theirs", f"{lease} origin topic theirs", f"{lease} origin topic:theirs",
