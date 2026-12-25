@@ -20,6 +20,8 @@ to the task and step in the record of stages (bin/record): leave it as it is. Th
 load by themselves, and the profile names the rest. What the profile asks for and nothing gives is a line `MISSING <label>: ...` naming the
 line to add to the task file. The report path is the task file's `Report:`, else a new file in the folder review/ beside
 its tasks/ folder (two briefs of one role, task and step made before the first report name the same file).
+The brief for ux holds no goal, done-when or range and tells it to leave the task file closed: a critic who knows what was
+meant looks for that alone. Its texts are never cut.
   brief: OK — <role>, <n> fields                     exit 0
   brief: INCOMPLETE — <n> missing: <labels>          exit 1: fill them in and run it again, or add them to the brief
   brief: ERROR — <why>                               exit 2 (bad usage, an unknown role, no such file, a bad range)
@@ -34,6 +36,7 @@ from pathlib import Path
 PB = Path(__file__).resolve().parent.parent
 CAP = 1500   # characters of one value
 FILES = 20   # changed files named
+UNTOLD = ("ux",)   # roles that judge what a person sees: what the change is for would tell them what to find
 # what a `Gets` line asks for (pattern) -> the label printed, the labels it has in a task file, where else it comes from
 FIELDS = (
     (r"done-when", "Done when", ("done when",), None),
@@ -281,7 +284,7 @@ def main(argv):
     found = read_range(rng, copy if copy and (copy / ".git").exists() else project) if rng else {}
     number, said = the_step or (None, None)
     found.update(report=report_path(task, project, role, step), step=said)
-    lines, missing, seen = [], [], set()
+    lines, missing, seen, untold = [], [], set(), role in UNTOLD
 
     def add(text, optional=False):
         rows = [r[1:] for r in FIELDS if re.search(r[0], text)] or [(text[:1].upper() + text[1:], (norm(text),), None)]
@@ -296,21 +299,24 @@ def main(argv):
         # a range given for this job is newer than what the task file says; a path or report named there is a choice
         value = computed or told if source in ("range", "base", "head") else told or computed
         if value:
-            value = cut(value)
+            value = value if untold else cut(value)   # the rest would be in the task file
             lines.append(f"{label}:" + ("\n" if "\n" in value else " ") + value)
         elif not optional:
             missing.append(label)
             how = which if source == "step" and which else f"add a line `{label}: ...` to the task file, above its Log"
             lines.append(f"MISSING {label}: the profile asks for {text}; {how}")
-    add("the goal")
-    add("the done-when")
+    if not untold:
+        add("the goal")
+        add("the done-when")
     for text, optional in asked:
         add(text, optional)
-    if found.get("range"):
+    if found.get("range") and not untold:
         add("the range")
     add("where the report goes")
     print(f"You are the {role}. Read {profile} first and work by it.")
     print(f"Task file: {task}" + (f", Step {number}" if number is not None else ""))
+    if untold:
+        print("Leave the task file closed: it says what others expect of these screens. Judge what a person sees.")
     print(f"Work in: {copy or project}")
     print("\n".join(lines))
     print("Say plainly what is bad, also in this brief or a decision it rests on, and name the better way (agents/README.md).")

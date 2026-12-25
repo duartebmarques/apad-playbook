@@ -3570,6 +3570,14 @@ def check_brief(tmp):
     rc, text, last = brief("reviewer", task)
     need(rc == 1 and last.endswith("missing: Range") and "prompt" not in text, f"reviewer without a range: {last}: {text}")
     need(brief("qa", task)[2] == "brief: INCOMPLETE — 3 missing: Journey, Launch, Probe", f"qa: {brief('qa', task)}")
+    # who judges what a person sees is not told what was meant: no goal, no done-when, no range, nothing "in the task file"
+    write(plan, "Goal: calm rows\nDone-when: no frames\nProduct: notes\nUsers: one person, phone\nJourney: " + "opens it " * 200 +
+          "\nScreenshots: shots\nScreens: the list\nCompare with: settings\n## Step 1: the rows\nthinner\n")
+    rc, text, last = brief("ux", plan, "--range", "HEAD~1..HEAD")
+    need(rc == 0 and last.startswith("brief: OK — ux, "), f"ux: exit {rc}, {last}: {text}")
+    for told in ("Goal", "Done when", "calm rows", "no frames", "thinner", "Range", base, head, "[cut"):
+        need(told not in text, f"the brief for ux tells {told!r}: {text}")
+    need(f"Task file: {plan}\nLeave the task file closed" in text and "Screens: the list\n" in text, f"ux: {text}")
     for args, why in ((("coordinator", task), "no helper role"), (("backend", d / "none.md"), "no task file"), (("qa",), "usage"),
                       (("qa", task, "--copy", d / "none"), "--copy is not a folder"), (("qa", task, "--x"), "unexpected argument"),
                       (("qa", task, "--range", "HEAD"), "takes A..B"), (("qa", task, "--range", "--all..HEAD"), "takes A..B"),
