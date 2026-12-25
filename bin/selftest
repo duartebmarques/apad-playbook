@@ -60,7 +60,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   bin/stages: a fixture project's stage map gives the due stages in pipeline order (rename, nested pattern,
   file-name pattern, a folder pattern only at the project root, no change, product between ux and release), the default map without one, and
   ERROR on an unknown stage or a bad range; the stderr WARN line for changed work no pattern matches (not for
-  text or licence files, submodules or files mapped to `gate`), with the stages and verdict unchanged;
+  text or licence files, submodules or files mapped to `gate`), with the stages and verdict unchanged; the one for a role's
+  `Disagree:` line, from its report or the task file, until the file answers it;
   bin/idle-check: usage error, and the UNSUPPORTED line on systems without a probe;
   bin/adoption-check: a filled project passes (also with a review report present), and each planted defect
   flips its check (A12: CLAUDE.md without a working @-import of CORE.md; A13: no route-gate hook; A14: a top-level
@@ -2705,11 +2706,11 @@ def record_ends(tmp):
         if not i:
             r.start(other, "docs", at=t + 2)
         n = len(r.lines())
-        locked(aid, "VERDICT: fail — the list is empty", t + 10)
+        locked(aid, "Disagree: the brief — better: ask\nVERDICT: fail — the list is empty", t + 10)
         need(len(r.lines()) == n, "written without the lock")
         r.start(other, "docs", at=t + 20) if i else r.ends(other, "VERDICT: pass", "docs", at=t + 20)
         ends = [e for e in r.lines()[n:] if e["e"] == "end" and e["stage"] == "qa"]
-        need([(e["result"], e["why"], e["t"]) for e in ends] == [("fail", "the list is empty", r.mod.stamp(t + 10))], f"a locked end, {other}: {ends}")
+        need([(e["result"], e["why"], e["t"], e.get("disagree")) for e in ends] == [("fail", "the list is empty", r.mod.stamp(t + 10), 1)], f"a locked end, {other}: {ends}")
         r.ends(aid, "VERDICT: pass — again", "qa", at=t + 30)
         need(len([e for e in r.lines()[n:] if e["e"] == "end" and e["stage"] == "qa"]) == 1, "a locked end was written twice")
     # git hangs: all its calls together get a second, and the end is noted
@@ -3110,6 +3111,31 @@ def check_record_scripts(tmp):
         need(rc == 2 and out.startswith(f"stages: ERROR — --task {name}: no such file"), f"stages, an unknown task: exit {rc}, {out}")
     need(len(r.lines()) == n and len(r.lines("none")) == none, "an unknown task left something in the record")
     need(not records(tmp / "faults"), "a fault while recording")
+    # a role that disagreed, by its report alone or by the task file, until each such line has an answer
+    def unanswered(*more):
+        rc, out, err = stages("main..HEAD", tree, *more)
+        need((rc, out) == due[:2], f"a disagreement changed the answer: exit {rc}, {out}")
+        found = re.findall(r"^stages: WARN — the task demo holds (\d+) `Disagree:` and (\d+) `Answer:`", err, re.M)
+        need(len(found) == err.count("WARN") - due[2].count("WARN"), f"another warning: {err}")
+        return [tuple(map(int, x)) for x in found]
+    plain = task.read_text(encoding="utf-8")
+    need(unanswered() == [], "nobody disagreed")
+    write(task, plain + "Log:\n- a role writes `Disagree: <what> — better: <way>`, an answer is `Answer: changed | kept`\n- Disagree: none\n")
+    need(unanswered() == [], "the bare form of the lines was counted")
+    for at, more in enumerate(("**Disagree:** the brief — better: ask\n- Disagree: `x` twice — better: once\n", "Disagree: none\n")):
+        r.start(f"d{at}", "ux", "Task file: agent/tasks/demo.md")
+        r.hands_back(f"d{at}", more + "VERDICT: pass", "ux")
+    need([e.get("disagree") for e in r.lines() if e.get("role") == "ux" and e["e"] == "end"] == [2, None], f"counted from a report: {r.lines()[-4:]}")
+    need(unanswered() == unanswered("--task", "demo") == [(2, 0)], "a disagreement the Log leaves out")
+    log = plain + "Log:\n- ux: Disagree: the brief — better: ask. Answer: changed, asked\n- Disagree: x twice — better: once\n"
+    write(task, log)
+    need(unanswered() == [(2, 1)], "one of two answered")
+    write(task, log + "- to ux: Answer: kept, because both are read\n")
+    need(unanswered() == [], "all answered")
+    write(task, log + "- Answer: kept, because both are read\n- Disagree: still — better: once\n")
+    need(unanswered() == [(3, 2)], "a disagreement in the Log alone")
+    write(task, plain)
+    r.home.joinpath("t-demo.jsonl").write_bytes(b"".join(x for x in r.home.joinpath("t-demo.jsonl").read_bytes().splitlines(True) if b'"ux"' not in x))
     # damaged compiled copies beside the tools are not used
     import importlib.util
     import py_compile

@@ -7,3 +7,5 @@
 - CD6 WHEN the user's request adds or renames something a user sees and the task file states no user outcome -> start product (agents/product/workflows/user-outcome.md) before the architect; its acceptance checks become the task's Done-when. Why: a feature built to the builder's reading is tested against the wrong goal.
   Not when: a fix that restores behaviour the spec already states.
 - CD7 WHEN the user asks for a mockup, prototype or variants of a screen -> start designer (HTML by default) and show the user the files; settle the design with their choice before frontend builds it. Why: a mockup built as product code gets kept.
+- CD8 WHEN a role's report holds a `Disagree:` line -> before the next role starts, log it in the task file with `Answer: changed, <what>` or `Answer: kept, because <reason>` and send that to the same role, which replies once; still split: the user gets both views and decides. Why: a doubt nobody answers ships as a defect.
+  Check: `bin/stages` warns while a task holds more `Disagree:` than `Answer:`.

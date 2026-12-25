@@ -22,7 +22,8 @@ Place: the folder pipeline/ in the repository's common git folder: one for all w
   agents/<agent id>            which run a helper works on ({}: one that is no part of the pipeline)
 A line holds `v` (1), `t` (UTC, YYYY-MM-DDThh:mm:ssZ) and `e`, what happened:
   start  a stage began                                  end  it ended: `result` pass, fail or stopped (none: the
-  gap    no sign for over 15 minutes: `from`, `to`           hand-back gave no verdict), `why` when one was given
+  gap    no sign for over 15 minutes: `from`, `to`           hand-back gave no verdict), `why` when one was given,
+                                                             `disagree`: how many such lines the report holds
   title  the task's `title`, when new or changed        cut  `lines` older lines were removed (over 512 KB)
   place  `branch`, `head`: where the task is built      due  `stages`: those its change has to pass, by bin/stages
 start, end and gap also hold `run` (12 hex digits), `stage`, `role`, `sid` (the session, when known) and, when known,
@@ -56,7 +57,7 @@ None or several left: the run goes to none.jsonl.
 Kept of a script's run: the names of the checks that failed, each with its exit code or the like, left
 out like a reason that seems to hold a key; never a command.
 Kept of what agents write: the reason of the last `VERDICT:` line, one line of at most 200 characters, and the title;
-either is left out when it looks as if it held a key or password. Never a prompt, a command or an answer.
+either is left out when it looks as if it held a key or password; of its `Disagree:` lines the number alone. Never a prompt, a command or an answer.
 A task or verdict is looked for in the first 32,000 characters of a prompt and the last 32,000 of a report. Links and what
 is no regular file are neither read nor written.
 Standard library only; Linux, macOS and Windows.
@@ -303,11 +304,11 @@ def begin(base, who, now, aid="", **live):
     noted(base, aid, who, write)
 
 
-def finish(base, who, now, result, why="", aid=""):
+def finish(base, who, now, result, why="", aid="", disagree=0):
     path = live_file(base, who["run"])
     work = (object_of(path) or {}).get("work")   # a helper that works again after its end does so there
     noted(base, aid, dict(base_of(who), ended=now, result=result, why=why, **({"work": work} if work else {})),
-          lambda: add(base, who.get("task"), now, "end", **base_of(who), result=result, why=why))
+          lambda: add(base, who.get("task"), now, "end", **base_of(who), result=result, why=why, disagree=disagree or None))
     drop(path)
 
 
@@ -357,7 +358,7 @@ def drop_one(base, kind, path, now):
         known = object_of(os.path.join(base, "agents", aid)) or {} if aid else {}
         if not (known.get("run") == who["run"] and known.get("ended") or has_end(base, who)):   # else only this file stayed
             if mark:
-                finish(base, who, mark["at"], str(mark.get("result", "")), clean(mark.get("why", "")), aid)
+                finish(base, who, mark["at"], str(mark.get("result", "")), clean(mark.get("why", "")), aid, mark.get("disagree", 0))
             else:
                 finish(base, who, last, "stopped", aid=aid)
         drop(path)
@@ -620,6 +621,25 @@ def verdict(message):
     return found[-1][0].lower(), clean(found[-1][1].lstrip(" \t\r\xa0*_`:.,;–—-").rstrip(" \t\r\xa0*_`"))
 
 
+def disagreements(text):
+    """How many `Disagree: <what>` a text holds; `Disagree: none` and the bare form of the line are not one."""
+    return len(re.findall(r"\bDisagree[*_]*:(?!`)[^\w<\n]*(?!none\b)\w", text))
+
+
+def answers(text):
+    return len(re.findall(r"\bAnswer[*_]*:[^\w<\n]*(?:changed|kept)\b(?!\s*\|)", text, re.I))
+
+
+def exchange(path, task):
+    """(how often a role disagreed on the task, how many answers its file holds). A disagreement stands in the record, and
+    in the file once the coordinator logged it: the higher number counts. The file may be newer in the main checkout."""
+    base, d = folder(path), os.path.abspath(path)
+    folders = {d, os.path.dirname(os.path.dirname(base))} if base else {d}
+    texts = [text_of(os.path.join(f, "agent", "tasks", f"{task}.md"), MAX_BYTES, links=True) for f in folders]
+    told = [e.get("disagree") for e in read(os.path.join(base, f"t-{task}.jsonl"))[0] if e["e"] == "end"] if base else []
+    return max([sum(n for n in told if isinstance(n, int)), *map(disagreements, texts)]), max(map(answers, texts))
+
+
 def taskless(tool, inp, root):
     """What to say once when a role's helper is about to start without a task, '' for nothing."""
     if tool not in STARTS or not role_of(inp) or not folder(root) or not os.path.isdir(os.path.join(root, "agent", "tasks")) \
@@ -718,7 +738,7 @@ def helper(base, call, aid, handed, now):
         if handed is not None:
             if at:
                 built(base, who, at, now, str(handed))
-            finish(base, who, now, result, why, aid)
+            finish(base, who, now, result, why, aid, disagreements(str(handed)))
             drop_old(base, now, ("live",))
 
 
@@ -751,13 +771,13 @@ def left(base, call, aid, now):
                 sign(base, who, now, agent=aid)
                 if at:
                     built(base, who, at, now, said)
-                finish(base, who, now, result, why, aid)
+                finish(base, who, now, result, why, aid, disagreements(said))
                 drop_old(base, now, ("live",))
     except OSError:   # no turn: this was the last call of the helper, so another writer has to note its end
         path = live_file(base, who["run"])
         run = object_of(path)
         if run:
-            put(path, dict(run, agent=aid, left={"at": now, "result": result, "why": why}))
+            put(path, dict(run, agent=aid, left={"at": now, "result": result, "why": why, "disagree": disagreements(said)}))
 
 
 def call_id(call, aid):
