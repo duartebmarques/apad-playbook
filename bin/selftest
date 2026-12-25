@@ -38,6 +38,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   of one role at once, no call id, a gap, no key or command kept, the size cap, a torn line; through the hook: 20 writers at
   once, a worktree, no call held back by a broken record, under 10 ms a call; tests/record-samples.jsonl made again the same;
   a damaged compiled copy, long hostile texts, folders that cannot be written, a file held open, links and pipes;
+  which task a script's run belongs to: by branch, by commit, on main, two tasks on one branch, none;
   bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
   OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
   a program left behind (its parent ended, its profile or state folder in the temp folder) is listed, one of the user's,
@@ -1615,10 +1616,42 @@ def record_samples(tmp):
     r.hands_back("b1", "No verdict in here.", "reviewer", t0 + 42 * 60)
     stage("running", "architect", 100, 108, "VERDICT: pass — design note in the task file")
     stage("running", "frontend", 110, 131, "", 1)
+    # built on a branch; what the scripts write of themselves: the checks, the hosted run, the stages due
+    at, sid = [("feat/sort", "1" * 40)], r.known["start"]["session_id"]
+    r.mod.checkout = lambda path, ref="HEAD": at[0]
+    r.mod.process, r.mod.gone = lambda: {"pid": 4711, "born": "8154"}, lambda who: False
+
+    def script(stage, begin, end, result, why=""):
+        with environ(CLAUDE_CODE_SESSION_ID=sid):
+            run = r.mod.Script(str(r.d), stage, t0 + begin * 60)
+            for m in range(begin + 1, end):
+                run.sign(t0 + m * 60)
+            if result:
+                run.end(result, why, t0 + end * 60)
+    for name, title in (("scripts", "Sort by date"), ("killed", "Undo a deletion")):
+        r.task(name, title)
+    stage("scripts", "backend", 20, 21, "", 1)
+    at[0] = ("feat/sort", "2" * 40)
+    r.hands_back(f"a{r.n}", "VERDICT: pass — sorted by date", at=t0 + 30 * 60)
+    script("gate", 31, 34, "fail", "selftest (exit 1)")
+    at[0] = ("feat/sort", "3" * 40)
+    stage("scripts", "backend", 35, 39, "VERDICT: pass — the empty date comes last", 1)
+    script("gate", 40, 44, "pass")
+    with environ(CLAUDE_CODE_SESSION_ID=sid):
+        r.mod.due(str(r.d), ["gate", "reviewer", "qa"], now=t0 + 45 * 60)
+    stage("scripts", "reviewer", 46, 52, "VERDICT: pass")
+    script("hosted", 53, 65, "fail", "push: failure")
+    script("hosted", 70, 82, "pass")
+    at[0] = ("feat/undo", "4" * 40)
+    stage("killed", "backend", 100, 110, "VERDICT: pass — 1 commit")
+    script("gate", 111, 114, "")
+    at[0] = ("main", "5" * 40)
+    script("gate", 120, 122, "stopped", "interrupted")
     out = [{"about": "Record files as bin/record writes them; bin/selftest makes them again and compares. `file`, `line`: a line of a "
                      "file in the folder pipeline/. `live`, `sign`, `holds`: a file in pipeline/live/, its time and its content. `expect`: "
                      "what a reader makes of a file: its unreadable lines and its runs (time in seconds, less the gaps). `now`: when to "
-                     "read them. The session ending in 9 (task cut-off) is gone, the other one is alive.",
+                     "read them. The session ending in 9 (task cut-off) is gone, the other one is alive; "
+                     "so is no process: the script's run in live/ (`pid`) was killed.",
             "now": r.mod.stamp(t0 + 133 * 60)}]
     files = sorted(r.home.glob("*.jsonl"))
     out += [{"file": p.name, "line": x} for p in files for x in p.read_text(encoding="utf-8").splitlines()]
@@ -1753,10 +1786,118 @@ def check_record(tmp):
     for raw in (b"[]", b"1", b'{"v": 2}', b'{"v": 1, "e": "start", "t": 5}', b"\xff", b"[" * 100000,
                 b'{"v": 1, "e": "gap", "t": "2100-01-01T08:00:00Z", "run": "a", "stage": "b"}'):
         need(r.mod.event(raw) is None, f"read as an event: {raw[:60]}")
+    check_record_places(tmp / "places")
     # the samples every reader is tested with
     (tmp / "samples").mkdir()
     need(record_samples(tmp / "samples") == (PB / "tests" / "record-samples.jsonl").read_text(encoding="utf-8"),
          "tests/record-samples.jsonl is not what bin/record writes: put the text of record_samples() there")
+
+
+def check_record_places(tmp):
+    """Which task a script's run is written to: by the branch its builder worked on, never by a guess."""
+    now, r = 4102473600, Recorder(tmp)
+    commit_all(r.d)
+    for name in ("one", "two"):
+        r.task(name, name)
+
+    def tree(branch):
+        d = tmp / re.sub(r"\W", "-", branch)
+        git(r.d, "worktree", "add", "-q", "-b", branch, d)
+        return d
+
+    def commit(d):
+        git(d, "commit", "-q", "--allow-empty", "-m", "test: more")
+        return git(d, "rev-parse", "HEAD").strip()
+
+    def builds(aid, task, d, role="backend", at=now, form="Work in: {}"):
+        r.start(aid, role, f"Task file: agent/tasks/{task}.md\n" + form.format(d), at)
+        r.works(aid, role, at + 1)
+
+    def places(task):
+        return [(e["branch"], e["head"]) for e in r.lines(f"t-{task}") if e["e"] == "place"]
+
+    def tied(d, ref="HEAD"):
+        return r.mod.tied(str(r.home), str(d), ref)
+    a, b = tree("feat/a"), tree("feat/b")
+    base = git(r.d, "rev-parse", "HEAD").strip()
+    builds("a1", "one", a, form="Work in: `{}` (a worktree; its branch is made)")
+    need(places("one") == [("feat/a", base)] and tied(a) == "one" and tied(b) == "" and tied(r.d) == "", f"at the start: {places('one')}")
+    head = commit(a)
+    r.hands_back("a1", "VERDICT: pass", at=now + 2)
+    need(places("one") == [("feat/a", base), ("feat/a", head)], f"at the hand-back: {places('one')}")
+    r.works("a1", at=now + 60)   # continued, on a commit of its own
+    head = commit(a)
+    r.hands_back("a1", "VERDICT: pass — again", at=now + 62)
+    need(places("one")[2:] == [("feat/a", head)], f"continued: {places('one')}")
+    # a copy without a branch, a commit named by hand, a later commit on the branch
+    git(r.d, "worktree", "add", "-q", "--detach", tmp / "frozen", head)
+    need(tied(tmp / "frozen") == "one" and tied(r.d, "feat/a") == "one" and tied(r.d, head) == "one" and tied(r.d, "none") == "", "a copy without a branch")
+    commit(a)
+    need(tied(a) == "one" and tied(tmp / "frozen") == "", "a commit after the hand-back")
+    # who does not build, another repository, no such folder: no place
+    builds("b1", "two", b, "reviewer")
+    other = Recorder(tmp / "x").d
+    commit_all(other)
+    for n, d in enumerate((other, tmp / "gone")):
+        builds(f"b{n + 2}", "two", d)
+        r.hands_back(f"b{n + 2}", "VERDICT: pass", at=now + 3)
+    need(places("two") == [], f"no place of the task: {places('two')}")
+    late = tmp / "late"   # made after its builder was started
+    builds("b5", "two", late)
+    git(r.d, "worktree", "add", "-q", "-b", "feat/late", late)
+    r.hands_back("b5", "VERDICT: pass", at=now + 4)
+    need(tied(late) == "two", "a folder made after the start")
+    # two tasks on one branch: only the commit tells them apart
+    builds("c1", "two", a, at=now + 70)
+    need(tied(a) == "two", f"the commit the second one began at: {tied(a)}")
+    commit(a)
+    need(tied(a) == "", "two tasks on a branch, and a commit of neither")
+    head = commit(a)
+    r.hands_back("c1", "VERDICT: pass", at=now + 71)
+    need(tied(a) == "two", "two tasks on a branch, the commit of one")
+    # on the integration branch: the commit handed back, unless nothing was committed or another task was being built
+    r.stops("b1", now + 72)
+    n = len(places("one"))
+    builds("d1", "one", r.d, at=now + 5000)
+    r.hands_back("d1", "VERDICT: pass", at=now + 5010)
+    need(len(places("one")) == n and tied(r.d) == "", "nothing was committed on main")
+    builds("d2", "one", r.d, at=now + 5100)
+    builds("d3", "two", b, at=now + 5100)
+    commit(r.d)
+    r.hands_back("d2", "VERDICT: pass", at=now + 5110)
+    need(len(places("one")) == n, "another task was being built")
+    r.hands_back("d3", "VERDICT: pass", at=now + 5111)
+    builds("d4", "one", r.d, at=now + 5200)
+    commit(r.d)
+    r.hands_back("d4", "VERDICT: pass", at=now + 5210)
+    need(tied(r.d) == "one", "the commit handed back on main")
+    commit(r.d)
+    need(tied(r.d) == "", "a later commit on main")
+    # a script's run: its signs, a long silence, its end; one whose process is gone ends at its last sign when the next begins
+    x = r.mod.Script(str(b), "gate", now + 6000)
+    x.sign(now + 6030)
+    x.sign(now + 8000)
+    x.end("fail", "token: abc", now + 8010)
+    need([e["e"] for e in r.lines("t-two")[-3:]] == ["start", "gap", "end"] and "why" not in r.lines("t-two")[-1], f"a script's run: {r.lines('t-two')[-3:]}")
+    x = r.mod.Script(str(b), "gate", now + 8100)
+    live, me = r.home / "live" / x.who["run"], r.mod.process()
+    need(json.loads(live.read_text(encoding="utf-8"))["pid"] == os.getpid() and me["born"], f"its process: {live.read_text(encoding='utf-8')}")
+    dead = subprocess.Popen([sys.executable, "-c", ""])
+    dead.wait()
+    write(live, json.dumps(dict(json.loads(live.read_text(encoding="utf-8")), pid=dead.pid)))
+    os.utime(live, (now + 8130, now + 8130))
+    rc, out, _ = py("record", "show", "two", "--project", r.d)
+    need(rc == 0 and "gate, try 2 (scripts, 30 s): stopped, last sign" in out and f"\n  built on feat/a, {head[:7]}\n" in out, f"show, killed: {out}")
+    y = r.mod.Script(str(b), "gate", now + 8200)
+    end = r.lines("t-two")[-2]
+    need(end["e"] == "end" and end["result"] == "stopped" and end["t"] == r.mod.stamp(now + 8130) and not live.exists(), f"killed: {end}")
+    z = r.mod.Script(str(r.d), "gate", now + 8201)
+    need(sorted(e.name for e in (r.home / "live").iterdir() if e.name in (y.who["run"], z.who["run"])) == sorted((y.who["run"], z.who["run"]))
+         and r.lines("none")[-1]["run"] == z.who["run"], "a run that goes on was ended, or one without a task is not in none")
+    r.mod.due(str(r.d), [], "feat/b", now + 8300)
+    need(r.lines("t-two")[-1]["stages"] == [], "no stage due")
+    for raw in (b'{"v": 1, "e": "place", "t": "2100-01-01T08:00:00Z"}', b'{"v": 1, "e": "due", "t": "2100-01-01T08:00:00Z", "stages": [1]}'):
+        need(r.mod.event(raw) is None, f"read as an event: {raw}")
 
 
 def check_record_hook(tmp):
@@ -1788,7 +1929,8 @@ def check_record_hook(tmp):
     gate(first)
     gate(r.call("call"))
     gate(in_tree)
-    need(r.story() == ["title", "start build 1", "start build 1", "end build 1 pass said hi"] and r.lines()[2]["run"] == r.lines()[3]["run"],
+    need(r.story() == ["title", "start build 1", "start build 1", "place", "end build 1 pass said hi"] and
+         r.lines()[2]["run"] == r.lines()[4]["run"] and r.lines()[3]["branch"] == "tree",
          f"by the hook: {r.story()}")
     rc, out, err = py("record", "show", "demo", "--project", tree)
     need(rc == 0 and "demo: Demo thing\n" in out and "build step 1, try 2 (backend" in out and "passed — said hi" in out and
@@ -1854,7 +1996,7 @@ def check_record_hook(tmp):
     need(not list(BIN.glob("__pycache__/record*")), "a compiled file was left in bin/")
 
 
-def raises(*args):
+def raises(*args, **more):
     raise PermissionError(13, "planted")
 
 
@@ -1893,7 +2035,7 @@ def record_long_texts(tmp):
         r.__loader__.exec_module(r)
         n = 400000
         for unit in ("-", "\\n", " ", "a", ":", "*", "/", "agent/tasks/", "agent/tasks/a.md,", ".md ", "Task file:", "\\nTask file: ",
-                     "\\nTask file:::::::::", "VERDICT:", "\\nVERDICT: pass", "\\nStep ", "bearer ", "a:", "://a:", "-u ", "aA"):
+                     "\\nTask file:::::::::", "VERDICT:", "\\nVERDICT: pass", "\\nStep ", "bearer ", "a:", "://a:", "-u ", "aA", "\\nWork in ", "\\nWork in: (", "Work in::::"):
             for text in (unit * (n // len(unit)), "Task file: " + unit * (n // len(unit)), "Task file: a.md " + unit * (n // len(unit)),
                          "VERDICT: fail " + unit * (n // len(unit)) + "x"):
                 r.role_of({"prompt": text})
@@ -1901,6 +2043,9 @@ def record_long_texts(tmp):
                 r.step_in(text[:r.LOOK])
                 r.verdict(text)
                 r.clean(text)
+                if hasattr(r, "work_in"):
+                    r.work_in(text)
+                    r.work_in("Work in: " + text)
         """
     write(tmp / "long.py", code.replace("r.LOOK", "getattr(r, 'LOOK', n)"))
     try:
@@ -1972,8 +2117,50 @@ def record_once(tmp):
     finally:
         os.replace = real
     need(r.story()[3:] == ["start build 1", "end build 1 pass two"], f"a file held for a moment: {r.story()}")
+    # a script's run: its file in live/ that cannot be removed gives no second end; one damaged file there blocks no start
+    commit_all(r.d)
+    x, drop = r.mod.Script(str(r.d), "gate", now + 70), r.mod.drop
+    try:
+        r.mod.drop = lambda path: None
+        x.end("pass", now=now + 80)
+    finally:
+        r.mod.drop = drop
+    left = r.home / "live" / x.who["run"]
+    dead = subprocess.Popen([sys.executable, "-c", ""])
+    dead.wait()
+    write(left, json.dumps(dict(json.loads(left.read_text(encoding="utf-8")), pid=dead.pid)))
+    for i, text in enumerate(('{"run": 5, "pid": %d}' % dead.pid, '{"run": "x", "pid": %d}' % 10 ** 30, "[]",
+                              '{"run": "x", "stage": "gate", "task": "blocked", "pid": %d}' % dead.pid)):
+        write(r.home / "live" / f"bad{i}", text)
+    (r.home / "t-blocked.jsonl").mkdir()
+    y = r.mod.Script(str(r.d), "gate", now + 90)
+    y.end("pass", now=now + 95)
+    ends = [e["run"] for e in r.lines("none") if e["stage"] == "gate" and e["e"] == "end"]
+    need(ends == [x.who["run"], y.who["run"]] and not left.exists(), f"a script's run ended twice: {ends}")
+    # an end without its line: the run stays open, and says so
+    x, add = r.mod.Script(str(r.d), "gate", now + 100), r.mod.add
+    try:
+        r.mod.add = raises
+        tries(lambda: x.end("pass", now=now + 101))
+    finally:
+        r.mod.add = add
+    need((r.home / "live" / x.who["run"]).exists() and r.lines("none")[-1]["e"] == "start", "a failed end left no open run")
+    x.end("pass", now=now + 102)
+    # git that hangs or is missing: the run is noted, its task is unknown
+    real = subprocess.run
+    for fault in (OSError("no git"), subprocess.TimeoutExpired("git", 5)):
+        def fails(*a, fault=fault, **k):
+            raise fault
+        try:
+            subprocess.run = fails
+            r.start("g1", prompt="Task file: agent/tasks/demo.md", at=now + 110)
+            z = r.mod.Script(str(r.d), "gate", now + 111)
+        finally:
+            subprocess.run = real
+        z.end("pass", now=now + 112)
+        need(r.lines()[-1]["e"] == "start" and r.lines("none")[-1]["run"] == z.who["run"], f"{fault!r}: not noted")
     # an ended run whose file in live/ stayed is not ended again after 14 days
-    ended = r.lines()[-1]["run"]
+    ended = [e for e in r.lines() if e["e"] == "end"][-1]["run"]
     write(r.home / "live" / ended, json.dumps({"run": ended, "task": "demo", "stage": "build", "role": "backend", "agent": "a2"}))
     os.utime(r.home / "live" / ended, (now + 60, now + 60))
     r.start("a3", at=now + 20 * 86400)
@@ -1998,6 +2185,37 @@ def record_waits(tmp):
         finally:
             time.sleep, time.monotonic = kept
     need(len(waits) == 2 and waits[0] < 0.5 and waits[1] > 2, f"waited {waits} s for a held lock")
+    # a script's sign gives way as soon, its end waits; and git, which can take long, runs while no lock is held
+    commit_all(r.d)
+    r.task("demo", "Demo thing")
+    x, waits = r.mod.Script(str(r.d), "gate", now), []
+    with load_module("breaches").Turn(str(r.home / "lock")):
+        try:
+            time.sleep, time.monotonic = lambda s: clock.__setitem__(0, clock[0] + s), lambda: clock[0]
+            for act in (lambda: x.sign(now + 1000), lambda: x.end("pass", now=now + 1001)):
+                clock[0] = 0.0
+                try:
+                    act()
+                except OSError:
+                    waits.append(clock[0])
+        finally:
+            time.sleep, time.monotonic = kept
+    need(len(waits) == 2 and waits[0] < 0.5 and waits[1] > 2, f"a script waited {waits} s for a held lock")
+    asked, real, held = [], r.mod.git, load_module("breaches")
+    held.LOCK_WAIT = 0
+
+    def git_free(*a):
+        with held.Turn(str(r.home / "lock")):
+            asked.append(a)
+        return real(*a)
+    r.mod.git = git_free
+    r.start("b1", at=now + 2000)
+    r.hands_back("b1", "VERDICT: pass", at=now + 2001)   # its first call
+    r.works("b1", at=now + 2100)
+    r.hands_back("b1", "VERDICT: pass — again", at=now + 2101)
+    r.mod.Script(str(r.d), "gate", now + 2200).end("pass", now=now + 2201)
+    r.mod.due(str(r.d), ["reviewer"], now=now + 2202)
+    need(len(asked) > 5 and r.story().count("start build 1") == 2, f"git beside the lock: {len(asked)} calls, {r.story()}")
 
 
 def record_keys(tmp):
@@ -2010,6 +2228,19 @@ def record_keys(tmp):
     for text in ("2 commits, " + "c89" "77dd", "an empty list writes a broken file", "the password is never shown", "all checks pass: 38 of 38",
                  "the bearer of the name is missing", "sort -u leaves one line"):
         need(r.mod.clean(text) == text, f"left out: {text}")
+    # what a script's run and a place could bring: the name of a failed check, a branch, a folder
+    commit_all(r.d)
+    r.task("demo", "Demo thing")
+    key = "g" + "hp_" + "a1B2" * 9
+    r.mod.Script(str(r.d), "gate", 4102473600).end("fail", f"tests (exit 1), {key} (exit 1)", 4102473601)
+    need(r.story("none") == ["start gate", "end gate fail"], f"a failed check's name: {r.story('none')}")
+    for i, (branch, folder) in enumerate(((key, "plain"), ("feat/plain", key))):
+        git(r.d, "worktree", "add", "-q", "-b", branch, r.tmp / folder)
+        r.start(f"k{i}", prompt=f"Task file: agent/tasks/demo.md\nWork in: {r.tmp / folder}", at=4102473602 + i)
+        r.works(f"k{i}", at=4102473603 + i)
+        r.hands_back(f"k{i}", "VERDICT: pass", at=4102473604 + i)
+    found = [str(p) for p in r.home.rglob("*") if p.is_file() and key.encode() in p.read_bytes()]
+    need(not found and r.story()[1:] == ["start build", "end build pass"] * 2, f"a branch or folder: {found}, {r.story()}")
 
 
 def record_plain_files(tmp):
@@ -2019,6 +2250,7 @@ def record_plain_files(tmp):
     for name in ("t-demo.jsonl", "none.jsonl", "lock", "task"):
         for kind in ("link", "pipe"):
             r = Recorder(tmp, f"{kind}-{name[:4]}")
+            commit_all(r.d)
             r.task("demo", "Demo thing")
             r.home.mkdir()
             aim, place = tmp / f"aim-{kind}-{name}", r.home / name
@@ -2031,7 +2263,9 @@ def record_plain_files(tmp):
                     "from importlib.util import module_from_spec, spec_from_loader\n"
                     "r = module_from_spec(spec_from_loader('record', SourceFileLoader('record', sys.argv[1])))\n"
                     "r.__loader__.exec_module(r)\n"
-                    "for c in json.loads(sys.argv[3]):\n    try:\n        r.hook(c, sys.argv[2], True)\n    except OSError:\n        pass\n")
+                    "for c in json.loads(sys.argv[3]):\n    try:\n        r.hook(c, sys.argv[2], True)\n    except OSError:\n        pass\n"
+                    "for act in (lambda: r.Script(sys.argv[2], 'gate').end('pass'), lambda: r.due(sys.argv[2], [])):\n"
+                    "    try:\n        act()\n    except OSError:\n        pass\n")
             calls = json.dumps([r.call("start"), r.call("start", prompt="no task")])
             for args in (["-c", code, str(BIN / "record"), str(r.d), calls], [str(BIN / "record"), "--project", str(r.d)]):
                 try:
@@ -2042,6 +2276,8 @@ def record_plain_files(tmp):
             need(aim.read_text(encoding="utf-8") == "# Task: elsewhere\n", f"written through the link {name}")
             if name == "task":   # else r.story() would itself open the link or the pipe
                 need(r.story() == ["start build 1"], f"a title read from a {kind}: {r.story()}")
+            if name == "t-demo.jsonl":   # it harms its own task alone
+                need([e["e"] for e in r.lines("none")][-3:] == ["start", "end", "due"], f"a script beside a {kind}: {r.story('none')}")
             need(name != "t-demo.jsonl" or b"demo  its record cannot be read" in x.stdout, f"the list: {x.stdout}")
 
 

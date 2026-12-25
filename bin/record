@@ -9,20 +9,25 @@ usage: python3 bin/record [--project DIR]                  one line per task tha
 Last line: `record: OK — <n> tasks|runs, <m> unreadable lines`, exit 0; `record: ERROR — <why>`, exit 2 (bad usage, no
 git repository, no record of that task).
 
-Nobody has to write it: bin/route-gate calls hook() for each step of a helper and for the calls that start or stop one.
+Nobody has to write it: bin/route-gate calls hook() for each step of a helper and for the calls that start or stop one;
+bin/run-checks notes its own runs with Script, bin/stages the stages it prints with due().
 Place: the folder pipeline/ in the repository's common git folder: one for all worktrees, never committed or pushed.
   t-<task>.jsonl, none.jsonl   the record, one JSON object a line, oldest first; none.jsonl: runs without a known task
   live/<run>                   a run that has not ended; the file's time is the helper's last sign, `agent` in it is
-                               there once the helper has made its first call
+                               there once the helper has made its first call; `pid` and `born` name the process of a
+                               script's run (`born`: its mark, by bin/lock); `work` and `head`: where a builder works and
+                               the commit it began at
   agents/<agent id>            which run a helper works on ({}: one that is no part of the pipeline)
 A line holds `v` (1), `t` (UTC, YYYY-MM-DDThh:mm:ssZ) and `e`, what happened:
   start  a stage began                                  end  it ended: `result` pass, fail or stopped (none: the
   gap    no sign for over 15 minutes: `from`, `to`           hand-back gave no verdict), `why` when one was given
   title  the task's `title`, when new or changed        cut  `lines` older lines were removed (over 512 KB)
-  place  `branch`, `head`: where the task is built      due  `stages`: those the change still has to pass
-start, end and gap also hold `run` (12 hex digits), `stage` (build for backend and frontend, else the role), `role`,
-`sid` (the session) and, when known, `task` and `step` (a number). A reader skips a line it cannot read and counts it,
-and computes from the order which try a run is. A run open for 14 days without a sign ends as stopped at its last sign.
+  place  `branch`, `head`: where the task is built      due  `stages`: those its change has to pass, by bin/stages
+start, end and gap also hold `run` (12 hex digits), `stage`, `role`, `sid` (the session, when known) and, when known,
+`task` and `step` (a number). `stage` is build for the roles backend and frontend, else the role; for the role scripts it
+is gate (the automatic checks) or hosted (the hosted run, on every system the product is for). A reader skips a line it
+cannot read and counts it, and computes from the order which try a run is. A run open for 14 days without a sign ends as
+stopped at its last sign, and so does a script's run whose process is gone, when the next run begins.
 Who a helper is: its first call is joined to the start whose call id the harness noted beside the session's transcript
 (agent-<id>.meta.json, the key toolUseId alone; the transcript is never opened); without that note, to the one open
 start of its type in its session, if that type is a role; if there are none or several, the run goes to none.jsonl,
@@ -30,6 +35,14 @@ never to a guess. A helper that works again after its end begins a new run; its 
 sent before it.
 A start is written when the call that starts a helper passes the hook. If something else refuses that call afterwards,
 its run stays open with no `agent` in live/<run>.
+Which task a script's run belongs to: the one whose place names the branch checked out, or the only branch that ends at a
+commit checked out without one. A place is written when a helper that builds (backend, frontend, docs) starts and when it
+hands back, for the folder its prompt names in a line `Work in:`, else the one it runs in. When several tasks were built
+on the branch, and always on the integration branch (main, master, the remote's default; there a place is written at the
+hand-back alone, when the helper committed and no other task was being built), the commit has to be the place's too.
+None or several left: the run goes to none.jsonl.
+Kept of a script's run: the names of the checks that failed, each with its exit code or the like, left
+out like a reason that seems to hold a key; never a command.
 Kept of what agents write: the reason of the last `VERDICT:` line, one line of at most 200 characters, and the title;
 either is left out when it looks as if it held a key or password. Never a prompt, a command or an answer.
 A task or verdict is looked for in the first 32,000 characters of a prompt and the last 32,000 of a report. Links and what
@@ -54,6 +67,7 @@ SHORT_WAIT = 0.2   # seconds for the lock where the helper's next call can do th
 RUN_KEYS = ("run", "task", "step", "stage", "role", "sid")
 KINDS = ("start", "end", "gap", "place", "due", "title", "cut")
 STARTS = ("Agent", "Task")
+BUILDERS = ("backend", "frontend", "docs")
 # What bin/gate refuses (tests/gate-samples.json), and wider: here a harmless text left out costs little.
 KEY = (r"sk-ant-|PRIVATE KEY|(?<![A-Za-z0-9])[sr]k[-_][\w-]{16}|(AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{20}|xox[a-z]-"
        r"|glpat-|gh[pousr]_\w{16}|github_pat_|://[^\s/@]*:[^\s/]*@"
@@ -182,7 +196,7 @@ def load(tool):
     sys.dont_write_bytecode = True
     loader = SourceFileLoader(tool.replace("-", "_"), os.path.join(PLAYBOOK, "bin", tool))
     mod = module_from_spec(spec_from_loader(loader.name, loader))
-    loader.exec_module(mod)
+    exec(loader.source_to_code(loader.get_data(loader.path), loader.path), mod.__dict__)   # a compiled copy may be damaged
     return mod
 
 
@@ -241,6 +255,10 @@ def base_of(who):
     return {k: who.get(k) for k in RUN_KEYS}
 
 
+def live_file(base, run):
+    return os.path.join(base, "live", run)
+
+
 def noted(base, aid, who, write):
     """agents/ says `who`, then write() adds the line: a note that fails leaves no line to be written again by each later
     call. When write() fails, agents/ says what it said before."""
@@ -259,10 +277,10 @@ def noted(base, aid, who, write):
 def begin(base, who, now, aid="", **live):
     """A run starts: its file in live/, and its line. `aid`: the helper, when it is known."""
     drop_old(base, now)
-    path = os.path.join(base, "live", who["run"])
+    path = live_file(base, who["run"])
 
     def write():
-        put(path, {**{k: v for k, v in base_of(who).items() if v}, **live, **({"agent": aid} if aid else {})})
+        put(path, {k: v for k, v in {**base_of(who), **live, "agent": aid}.items() if v})
         try:
             os.utime(path, (now, now))
             add(base, who.get("task"), now, "start", **base_of(who))
@@ -273,18 +291,32 @@ def begin(base, who, now, aid="", **live):
 
 
 def finish(base, who, now, result, why="", aid=""):
-    noted(base, aid, dict(base_of(who), ended=now, result=result, why=why),
+    path = live_file(base, who["run"])
+    work = (object_of(path) or {}).get("work")   # a helper that works again after its end does so there
+    noted(base, aid, dict(base_of(who), ended=now, result=result, why=why, **({"work": work} if work else {})),
           lambda: add(base, who.get("task"), now, "end", **base_of(who), result=result, why=why))
-    drop(os.path.join(base, "live", who["run"]))
+    drop(path)
 
 
-def sign(base, who, aid, now):
-    """The helper of a run did something now; a long silence before it becomes a gap."""
-    path = os.path.join(base, "live", who["run"])
+def touched(base, run, now):
+    """The usual sign of an open run: no lock, no line. False when it takes sign()."""
+    path = live_file(base, run)
+    try:
+        if now - os.stat(path).st_mtime > GAP:
+            return False
+        os.utime(path, (now, now))
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def sign(base, who, now, **live):
+    """The one who does a run did something now; a long silence before it becomes a gap."""
+    path = live_file(base, who["run"])
     try:
         last = os.stat(path).st_mtime
     except FileNotFoundError:
-        put(path, {**{k: v for k, v in base_of(who).items() if v}, "agent": aid})
+        put(path, {k: v for k, v in {**base_of(who), **live}.items() if v})
         last = now
     if now - last > GAP:
         add(base, who.get("task"), now, "gap", **base_of(who), **{"from": stamp(last), "to": stamp(now)})
@@ -295,20 +327,178 @@ def drop_old(base, now):
     for kind in ("live", "agents"):
         d = os.path.join(base, kind)
         for name in os.listdir(d) if os.path.isdir(d) else ():
-            path = os.path.join(d, name)
-            last = os.stat(path).st_mtime
-            if now - last <= KEEP:
-                continue
-            who = object_of(path) or {}
-            if kind == "live" and who.get("run"):
-                aid = ident(who.get("agent"))
-                known = object_of(os.path.join(base, "agents", aid)) or {}
-                if known.get("run") == who["run"] and known.get("ended"):  # it has its end, only this file stayed
-                    drop(path)
-                else:
-                    finish(base, who, last, "stopped", aid=aid)
-            elif not os.path.exists(os.path.join(base, "live", str(who.get("run")))):
-                os.remove(path)
+            try:
+                drop_one(base, kind, os.path.join(d, name), now)
+            except (OSError, ValueError):
+                pass   # what is wrong with one old run keeps no new one from being noted
+
+
+def drop_one(base, kind, path, now):
+    last, who = os.stat(path).st_mtime, object_of(path) or {}
+    if now - last <= KEEP and not (kind == "live" and gone(who)):
+        return
+    if kind == "live" and isinstance(who.get("run"), str) and isinstance(who.get("stage"), str):   # else damaged
+        aid = ident(who.get("agent"))
+        known = object_of(os.path.join(base, "agents", aid)) or {} if aid else {}
+        if not (known.get("run") == who["run"] and known.get("ended") or has_end(base, who)):   # else only this file stayed
+            finish(base, who, last, "stopped", aid=aid)
+        drop(path)
+    elif kind == "live" or not os.path.exists(live_file(base, str(who.get("run")))):
+        os.remove(path)
+
+
+def has_end(base, who):
+    name = who.get("task")
+    events = read(os.path.join(base, f"t-{name}.jsonl" if name else "none.jsonl"))[0]
+    return any(e["e"] == "end" and e["run"] == who["run"] for e in events)
+
+
+def gone(who):
+    """Is the process of this open run of a script known to have ended? False for a helper's run and when in doubt."""
+    pid = who.get("pid")
+    return type(pid) is int and 0 < pid < 2 ** 31 and not load("lock").runs(pid, who.get("born"))
+
+
+# ---- which task a checkout belongs to
+def git(path, *args):
+    """What git prints, '' when it fails, is missing or takes over 5 s: then the place or task is unknown, not the run."""
+    import subprocess
+    try:
+        got = subprocess.run(["git", "-C", path, *args], capture_output=True, stdin=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return "" if got.returncode else got.stdout.decode("utf-8", "replace").strip()
+
+
+def checkout(path, ref="HEAD"):
+    """(branch, commit) that `ref` names in the checkout at `path`; '' for what it does not name."""
+    commit, _, name = git(path, "rev-parse", ref, "--symbolic-full-name", ref).partition("\n")
+    return name[11:] if name.startswith("refs/heads/") else "", commit
+
+
+def shared(path, branch):
+    """Is it the integration branch, which the work of every task reaches?"""
+    return branch in ("main", "master") or \
+        git(path, "symbolic-ref", "-q", "refs/remotes/origin/HEAD") == f"refs/remotes/origin/{branch}"
+
+
+def work_in(prompt):
+    """The folder a prompt's line `Work in:` names, '' without one; a remark may stand behind it."""
+    m = re.search(r"^[^\w\n]*Work in\W{0,9}?:[*_\s`\"'<]{0,20}(\S.{0,1000})", prompt, re.M | re.I)
+    if not m:
+        return ""
+    said = m.group(1).strip()
+    forms = [said, re.split(r"[`\"<>]|\s\(|[,;]\s", said)[0].rstrip(" .")]
+    return next((f for f in forms if os.path.isdir(f)), forms[-1])   # it may still be in the making
+
+
+def spot(base, path):
+    """checkout() of a folder of this repository; nothing for any other folder."""
+    if not path or not os.path.isdir(path) or \
+            os.path.normcase(os.path.realpath(folder(path) or os.sep)) != os.path.normcase(os.path.realpath(base)):
+        return "", ""
+    return checkout(path)
+
+
+def place(base, task, branch, head, now):
+    """Note where a task is built, when that is news."""
+    if not branch or clean(branch) != branch:
+        return
+    known = [e.get("head") for e in read(os.path.join(base, f"t-{task}.jsonl"))[0] if e["e"] == "place" and e["branch"] == branch]
+    if known[-1:] != [head]:
+        add(base, task, now, "place", task=task, branch=branch, head=head)
+
+
+def where(base, who, cwd):
+    """For built(): (branch, commit, is it the integration branch) of the folder a builder works in, None for who builds
+    no task. It starts git, so it is called before the lock is taken."""
+    if not who or not who.get("task") or who.get("role") not in BUILDERS:
+        return None
+    path = (object_of(live_file(base, who["run"])) or {}).get("work") or who.get("work") or cwd
+    branch, head = spot(base, path)
+    return branch, head, bool(branch) and shared(path, branch)
+
+
+def built(base, who, at, now):
+    """A builder hands back: where its work is now, as where() said."""
+    branch, head, common = at
+    if common:
+        if (object_of(live_file(base, who["run"])) or {}).get("head") in (None, head):
+            return
+        for e in os.scandir(os.path.join(base, "live")):
+            other = object_of(e.path) or {}
+            if other.get("role") in BUILDERS and other.get("task") != who["task"] and now - os.stat(e.path).st_mtime <= GAP:
+                return
+    place(base, who["task"], branch, head, now)
+
+
+def tied(base, path, ref="HEAD"):
+    """The one task that built what `ref` names in the checkout at `path`, '' when none or several did."""
+    branch, head = checkout(path, ref)
+    if head and not branch:
+        tips = git(path, "for-each-ref", "--points-at", head, "--format=%(refname)", "refs/heads").splitlines()
+        branch = tips[0][11:] if len(tips) == 1 else ""
+    if not branch or not os.path.isdir(base):
+        return ""
+    on = {}
+    for name in os.listdir(base):
+        if not re.match(r"t-.+\.jsonl$", name):
+            continue
+        try:
+            with opened(os.path.join(base, name), "rb") as f:
+                rows = f.read(2 * MAX_BYTES).split(b"\n")
+        except OSError:   # it harms its own task alone
+            continue
+        for e in map(event, (raw for raw in rows if b'"place"' in raw)):
+            if e and e["e"] == "place" and e["branch"] == branch:
+                on.setdefault(name[2:-6], set()).add(e.get("head"))
+    if len(on) > 1 or shared(path, branch):
+        on = [task for task in on if head in on[task]]
+    return list(on)[0] if len(on) == 1 else ""
+
+
+# ---- what scripts write; it may raise, and the script goes on without it
+def session():
+    return ident(os.environ.get("CLAUDE_CODE_SESSION_ID"))
+
+
+def process():
+    return {"pid": os.getpid(), "born": load("lock").born(os.getpid())}
+
+
+class Script:
+    """The run of a stage that this process does itself; outside a git repository nothing is written."""
+
+    def __init__(self, path, stage, now=None):
+        now = time.time() if now is None else now
+        self.base, self.live = folder(path), process()
+        self.who = {"run": run_of(None), "stage": stage, "role": "scripts", "sid": session()}
+        if self.base:
+            self.who["task"] = tied(self.base, path)
+            with turn(self.base):
+                begin(self.base, self.who, now, **self.live)
+
+    def sign(self, now=None):
+        now = time.time() if now is None else now
+        if self.base and not touched(self.base, self.who["run"], now):
+            with turn(self.base, SHORT_WAIT):   # the next sign does the same
+                sign(self.base, self.who, now, **self.live)
+
+    def end(self, result, why="", now=None):
+        now = time.time() if now is None else now
+        if self.base:
+            with turn(self.base):
+                sign(self.base, self.who, now, **self.live)
+                finish(self.base, self.who, now, result, clean(why))
+
+
+def due(path, stages, ref="HEAD", now=None):
+    """The stages the change that ends at `ref` has to pass."""
+    base = folder(path)
+    if base:
+        task = tied(base, path, ref)
+        with turn(base):
+            add(base, task, time.time() if now is None else now, "due", task=task, sid=session(), stages=list(stages))
 
 
 # ---- reading a call
@@ -393,12 +583,22 @@ def hook(call, root, went, now=None):
         role = role_of(inp)
         who = {"run": run_of(call.get("tool_use_id")), "task": task, "step": step_in(prompt) if task else None,
                "stage": stage_of(role), "role": role, "sid": ident(call.get("session_id"))}
+        work, cwd = work_in(prompt), str(call.get("cwd") or root)
+        work = work if clean(work) == work else "-"   # a folder's name can hold a key too
+        branch = head = ""
+        if not (task and role in BUILDERS):
+            work = ""
+        elif work or inp.get("isolation") != "worktree":   # else its folder is still to be made
+            branch, head = spot(base, work or cwd)
+            branch = "" if branch and shared(work or cwd, branch) else branch
         title = re.search(r"^#[ \t]+(?:Task:[ \t]*)?(.+)", text_of(path), re.M) if task else None
         with turn(base):
             title = clean(title.group(1)) if title else ""
             if title and title != last_title(base, task):
                 add(base, task, now, "title", task=task, title=title)
-            begin(base, who, now, type=str(inp.get("subagent_type") or "").lower())
+            if branch:
+                place(base, task, branch, head, now)
+            begin(base, who, now, type=str(inp.get("subagent_type") or "").lower(), work=work, head=head)
     elif went and tool == "TaskStop" and os.path.isdir(base):
         aid = ident(inp.get("task_id"))
         with turn(base):
@@ -424,18 +624,16 @@ def helper(base, call, aid, handed, now):
     who = object_of(mine)
     if who == {}:
         return
-    if who and not who.get("ended") and handed is None:  # the usual call: no lock, no line
-        live = os.path.join(base, "live", who["run"])
-        try:
-            if now - os.stat(live).st_mtime <= GAP:
-                os.utime(live, (now, now))
-                return
-        except FileNotFoundError:
-            pass
-    kind = str(call.get("agent_type") or "").lower()
+    if who and not who.get("ended") and handed is None and touched(base, who["run"], now):
+        return
+    kind, cwd = str(call.get("agent_type") or "").lower(), str(call.get("cwd") or "")
     if who is None and not role_in(kind) and not os.path.isdir(base):
         return
+    if who is None and handed is not None:   # its first call: who it is has to be known before where() is asked
+        with turn(base):
+            who = object_of(mine) or join(base, call, aid, kind, now)
     result, why = verdict(str(handed)) if handed is not None else ("", "")
+    at = where(base, who, cwd)
     with turn(base, SHORT_WAIT if handed is None else None):
         who = object_of(mine)  # another call of this helper may have been first
         if who is None:
@@ -446,10 +644,13 @@ def helper(base, call, aid, handed, now):
             again = handed is not None and (result, why) != (who.get("result"), who.get("why"))
             if not again and (handed is not None or now - who["ended"] < GRACE):
                 return
+            work = who.get("work")
             who = dict(base_of(who), run=run_of(None), sid=ident(call.get("session_id")))
-            begin(base, who, now, aid)
-        sign(base, who, aid, now)
+            begin(base, who, now, aid, work=work, head=at[1] if at else "")
+        sign(base, who, now, agent=aid)
         if handed is not None:
+            if at:
+                built(base, who, at, now)
             finish(base, who, now, result, why, aid)
 
 
@@ -493,6 +694,10 @@ def event(raw):
                 seconds(e[k])
         if fine and e["e"] in ("start", "end", "gap"):
             fine = isinstance(e.get("run"), str) and isinstance(e.get("stage"), str)
+        if fine and e["e"] == "place":
+            fine = isinstance(e.get("branch"), str)
+        if fine and e["e"] == "due":
+            fine = isinstance(e.get("stages"), list) and all(isinstance(x, str) for x in e["stages"])
         if fine and e["e"] == "cut":
             fine = isinstance(e.get("lines"), int)
         return e if fine else None
@@ -542,7 +747,7 @@ def signs(base):
     """run -> the time of its helper's last sign, for runs()"""
     def last(run):
         try:
-            return stamp(os.stat(os.path.join(base, "live", ident(run))).st_mtime)
+            return stamp(os.stat(live_file(base, ident(run))).st_mtime)
         except OSError:
             return None
     return last
@@ -554,10 +759,11 @@ def words(s):
     return f"{s} s" if s < 60 else f"{s // 60} min" if s < 3600 else f"{s // 3600} h {s % 3600 // 60} min"
 
 
-def state(r):
+def state(r, base):
     if "end" in r:
         return {"pass": "passed", "fail": "found a problem", "stopped": "stopped"}.get(r.get("result"), "ended without a verdict")
-    return f"no end yet, last sign {r['sign'][:16].replace('T', ' ')}"
+    over = gone(object_of(live_file(base, ident(r["run"]))) or {})
+    return f"{'stopped' if over else 'no end yet'}, last sign {r['sign'][:16].replace('T', ' ')}"
 
 
 def title_of(events, name):
@@ -575,7 +781,11 @@ def show(path, name, base):
         step = f" step {r['step']}" if r.get("step") else ""
         why = f" — {clean(r['why'])}" if r.get("why") else ""
         print(f"  {(r.get('start') or r['sign'])[:16].replace('T', ' ')}  {clean(r['stage'])}{step}, try {r['try']} "
-              f"({clean(r.get('role', '?'))}, {words(r['time'])}): {state(r)}{why}")
+              f"({clean(r.get('role', '?'))}, {words(r['time'])}): {state(r, base)}{why}")
+    for branch, head in {e["branch"]: e.get("head", "") for e in events if e["e"] == "place"}.items():
+        print(f"  built on {clean(branch)}, {ident(head)[:7]}")
+    for e in [e for e in events if e["e"] == "due"][-1:]:
+        print(f"  stages due on {e['t'][:16].replace('T', ' ')}: {', '.join(map(clean, e['stages'])) or 'none'}")
     print(f"record: OK — {len(all_runs)} runs, {bad} unreadable lines")
 
 
@@ -618,7 +828,7 @@ def main(argv):
             continue
         spoilt += bad
         last = runs(events, signs(base))[-1:]
-        print(f"{n[2:-6]}  {title_of(events, n[2:-6])}" + "".join(f"  {clean(r['stage'])}, try {r['try']}: {state(r)}" for r in last))
+        print(f"{n[2:-6]}  {title_of(events, n[2:-6])}" + "".join(f"  {clean(r['stage'])}, try {r['try']}: {state(r, base)}" for r in last))
     print(f"record: OK — {len(names)} tasks, {spoilt} unreadable lines")
     return 0
 
