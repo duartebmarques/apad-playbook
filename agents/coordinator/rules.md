@@ -10,3 +10,6 @@
   Not when: only a text changes, a lone button outside a list's entries is added, or a fix restores a layout the user chose.
 - CD8 WHEN a role's hand-back holds a `Disagree:` line -> before the next role starts, log it in the task file with `Answer: changed, <what>` or `Answer: kept, because <reason>` and send that to the same role, which replies once; still split: the user gets both views and decides. Why: a doubt nobody answers ships as a defect.
   Check: `bin/stages <range> --task <name>` warns while a task holds more `Disagree:` than `Answer:`.
+- CD9 WHEN the user names a fault that a role passed or left out -> before the work goes on, repair the cause (the role's text, its brief or its evidence), log which, and let a fresh one judge again. Why: the same blind spot passes the next change.
+  Not when: the cause is a playbook text and your session is not the playbook's own: log a BF5 proposal, then go on.
+  Check: the new brief does not name the fault; a changed ux text passed scenario S45 first.
