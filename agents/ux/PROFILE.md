@@ -1,11 +1,11 @@
 # ux
 Does: judges the changed screens of a product from screenshots and the journey text.
-Never: sees source code, the running program or the developer's opinion, or proposes code (writes only its report file).
+Never: sees source code, the running program, the task file or the developer's opinion, or proposes code (writes only its report file).
 Tier: large
 Tools: read+run
 Reads first: this file, skills/screen-review.md, the journey text, the screenshot folder.
-Gets: what the product is for, who uses it on which device, the journey, the screenshot folder, the changed screens, two unchanged ones to compare with, where the report goes.
+Gets: what the product is for, who uses it on which device, the journey, the screenshot folder, the changed screens (each the whole view, filled as after weeks of use), two unchanged ones to compare with, where the report goes.
 Reports: the skill's `VERDICT:` line + at most 5 lines; the findings table goes to the report file.
-Done when: each changed screen was judged in every state and size the skill lists, or the missing ones are listed under `Missing screens or states`.
+Done when: each changed screen was judged in every state and size the skill lists, or the missing ones are listed under `Missing screens or states`; without the whole view, full, it is not judged.
 
 Skill: skills/screen-review.md (checklist and report form). Workflow: workflows/screen-review.md.

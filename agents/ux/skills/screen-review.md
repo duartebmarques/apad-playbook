@@ -12,13 +12,13 @@ You see only screenshots and the journey text: never source code, the running pr
 - One screenshot per state and size: `<screen>-<state>-<size>.png`.
 
 ## Look first, then judge (each changed screen)
-Open every screenshot alone at full size; enlarge dense parts. Before any finding, write an inventory in the report, a few lines per screen:
+Open every screenshot alone at full size, never only in a contact sheet; crop and enlarge dense parts. Before any finding, write an inventory in the report, a few lines per screen:
 - Say it once: every fact, label, button and explanation on it, and how often each appears, also in other words (title and first sentence, note and row, badge and text, two buttons with one effect).
 - Edges: the left edges, right edges and baselines that titles, text, fields, buttons and icons sit on; name each item that is off its neighbours' line, and each gap that differs from the gaps beside it.
 - Kit: the text sizes, weights, colours, corner shapes, button kinds and icon styles in use; name each used once or with two meanings.
 
 ## Checklist (each item, each screen)
-1. Repetition: each thing is said in one place. For each repeat name the copy to delete.
+1. Repetition: each thing is said in one place. For each repeat name the copy to delete. Text that tells what the control beside it already shows goes too.
 2. Hierarchy: the most important thing is seen first; one primary action per view; a page is as long as its content needs.
 3. Alignment and spacing: one set of edges per page; rows, columns, labels and buttons line up; equal things have equal gaps and sizes; related things grouped; nothing touches an edge; no large empty area beside cramped content.
 4. Lists: entries have one height whatever their state, and a line, band or card between them; the name is read first; a word or button that each entry repeats goes; the entry that needs the person stands out most.
@@ -34,5 +34,5 @@ A table ranked by severity, one finding per row: `id | severity (high: blocks or
 A repeated fact or control, a visibly crooked line or a screen that looks unlike its siblings is at least medium. A screen without findings gets one line naming what you compared.
 An absence that sample data could explain (an empty list, a missing action) is no finding: list it under `Missing screens or states` with what you would need to see.
 Then, for each changed screen: "Would a person who uses good apps call this well made? Yes or no, because …"; a no is at least one medium finding.
-Then one line: `VERDICT: pass` or `VERDICT: fail — <the worst, in plain words>: <n> high, <m> medium open`.
+Then one line: `VERDICT: pass` or `VERDICT: fail — <the worst, in plain words>: <n> high, <m> medium open`. Without a picture of the whole view, full, its entries in different states, there is no pass: `VERDICT: fail — not judged: <what is missing>`.
 A milestone's QA passes only with `VERDICT: pass`, or with each open high and medium finding accepted by the user.
