@@ -32,6 +32,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   its one permission: a lease-protected push to an own topic branch passes; a bare force, `+`, --mirror, a tag, another's branch, another repository or address, an unresolved branch or folder still asks; a broad,
   unrecorded or unreadable entry loosens nothing and is told; the integration branch (main, master, the remote's default,
   one the project names) is refused for every form of force and deletion, with the permission too; a rule without its permission: the question says so;
+  --unattended <time>: until then each question is a refusal that says so, in every worktree, nothing asked passes, wrong
+  times and folders change nothing, and its end, --attended or a broken file bring the questions back;
   a remote branch is deleted unasked only when an integration branch of the remote holds its tip, as last fetched;
   a new permission is asked, except in a test's own file that is plainly one: a literal path under the temp folder, there
   already, no link, no checkout with a remote, not through /proc or /dev, and nothing else in the command that could carry
@@ -1714,6 +1716,74 @@ def check_guard_copies(tmp):
     need(asked("cp -r {s} {w}/copy"), "without a known integration branch a copy was not asked")
     git(proj, "update-ref", "refs/remotes/origin/master", "HEAD")
     need(not asked("cp -r {p} {w}/copy"), "master is not used")
+
+
+def check_guard_unattended(tmp):
+    """While the user is away a question is a refusal at once; it lets nothing through and ends by itself."""
+    proj, tree, other, bare = (tmp / n for n in ("proj", "tree", "other", "bare"))
+    for d in (proj, other):
+        need(run(["git", "init", "-q", "-b", "main", d], env=GIT_ENV)[0] == 0, "git init failed")
+        write(d / "agent" / "RULES.md", "# RULES\n")
+        write(d / "agent" / "guards.json", json.dumps({"rows": [guard_row(name=a, pattern=f"^run-{a}$", action=a) for a in ("deny", "ask", "note")]}))
+        commit_all(d)
+    git(proj, "worktree", "add", "-q", "--detach", tree)
+    (bare / "sub").mkdir(parents=True)
+    env = gate_env(tmp)
+
+    def mode(*args, **kw):
+        rc, out, err = py("route-gate", *args, env=dict(env, **kw))
+        return rc, out + err
+
+    def at(seconds, form="%Y-%m-%dT%H:%M"):
+        return time.strftime(form, time.localtime(time.time() + seconds))
+
+    def said(cmd, d):
+        rc, out, err = gate_call(tmp, cmd, cwd=d, env=env)
+        return "deny " + err if rc == 2 else out if rc == 0 else f"exit {rc}"
+    asking = ("git push --force origin topic", "run-ask", "echo '- allowed: x' >> agent/RULES.md", "git push -f origin topic; run-ask")
+    others = (("git commit --no-verify", "deny "), ("run-deny", "deny "), ("run-note", "note "), ("git status", ""))
+
+    def holds(d, refused):
+        for cmd in asking:
+            got = said(cmd, d)
+            need(got.startswith("deny Refused (" if refused else "ask Ask the user ("), f"{cmd!r} in {d.name}, refused {refused}: {got!r}")
+            if refused:
+                need(all(x in got for x in (f"until {end.replace('T', ' ')}", "leave this step", "go on", "report")), f"the reason lacks a part: {got!r}")
+        for cmd, want in others:
+            got = said(cmd, d)
+            need(got.startswith(want) and (want or not got) and "nobody is there" not in got, f"{cmd!r} in {d.name}: {got!r}")
+    end = at(7200)
+    holds(proj, False)
+    rc, out = mode("--unattended", end, proj)
+    need(rc == 0 and f"unattended until {end.replace('T', ' ')}" in out and out.count("\n") == 1, f"--unattended: exit {rc}, {out!r}")
+    holds(proj, True)
+    holds(tree, True)
+    holds(other, False)
+    need(not run(["git", "-C", proj, "status", "--porcelain"], env=GIT_ENV)[1].strip(), "the mode left a file in the project")
+    need("unattended until" in mode("--rows", tree)[1] and "unattended" not in mode("--rows", other)[1], "--rows does not say it")
+    table = load_module("breaches")
+    with environ(XDG_STATE_HOME=env["XDG_STATE_HOME"], LOCALAPPDATA=env["LOCALAPPDATA"]):
+        need(table.counts(str(proj))["CO6"]["deny"] == 4, f"the refusals are not counted as such: {table.counts(str(proj))}")
+    # wrong use changes nothing
+    for args in (["--unattended"], ["--unattended", "tomorrow"], ["--unattended", at(7200, "%Y-%m-%d")], ["--unattended", "2030-13-01T08:00"], ["--unattended", at(-3600), proj],
+                 ["--unattended", end, tmp / "gone"], ["--unattended", end, proj, "x"], ["--unattended", end, "--force"], ["--attended", proj, "x"], ["--attended", tmp / "gone"]):
+        rc, out = mode(*args)
+        need(rc == 2 and out.startswith(("route-gate: ", "usage: ")) and "Traceback" not in out, f"{args}: exit {rc}, {out!r}")
+    holds(proj, True)
+    # ended by hand, from a worktree; by its time; by a file that cannot be read
+    need(mode("--attended", tree)[0] == 0 and mode("--attended", proj)[0] == 0, "--attended failed")
+    holds(proj, False)
+    need(mode("--unattended", end, CLAUDE_PROJECT_DIR=str(tree))[0] == 0, "--unattended without a folder failed")
+    holds(proj, True)
+    file = next((Path(env["XDG_STATE_HOME"]) / "agentic-pipeline-playbook" / "unattended").glob("*.json"))
+    for text in (json.dumps({"until": time.time() - 1}), "{", "[]", '{"until": "soon"}'):
+        write(file, text)
+        holds(proj, False)
+    file.unlink()
+    # a time zone is read, and a folder that is no repository has a mode of its own
+    need(mode("--unattended", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200)), bare)[0] == 0, "a time in UTC was refused")
+    need(said("git push --force origin topic", bare).startswith("deny Refused (CO6 force-push)"), "without a repository the mode does not hold")
+    holds(proj, False)
 
 
 def check_guard_stateless(tmp):
@@ -4636,6 +4706,7 @@ CHECKS = [
     ("guard-scratch", check_guard_scratch),
     ("guard-copies", check_guard_copies),
     ("guard-stateless", check_guard_stateless),
+    ("guard-unattended", check_guard_unattended),
     ("breaches", check_breaches),
     ("record", check_record),
     ("record-hook", check_record_hook),

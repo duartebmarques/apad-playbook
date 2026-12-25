@@ -5,6 +5,8 @@ usage: python3 route-gate          (the pending tool call as JSON on standard in
        python3 route-gate --list   (print the table: route file, what triggers it)
        python3 route-gate --rows [<project folder>]   (the guard rows in force there; exit 2: its agent/guards.json is broken)
        python3 route-gate --install <project folder>   (switch the hook on there; prints one line)
+       python3 route-gate --unattended <YYYY-MM-DDTHH:MM> [<project folder>]   (nobody answers until then, local time)
+       python3 route-gate --attended [<project folder>]   (somebody answers again)
 
 An agent that has the core rules (CORE.md) often acts from the core rules alone and never opens the file its next step routes to.
 This hook is keyed on the step itself (the tool call), not on how the task was worded: the first time a session is
@@ -42,6 +44,12 @@ there and the command holds no `cd`, `pushd`, `popd` or brackets); VC7 a change 
 a key pass, `gate.state`, `gate.main`) and its `remove` -> ask; SG8 and SG10 a `pgrep -f` or `pkill -f` (also
 `-af`, `--full`) whose pattern the calling shell's own command line holds, so that it always finds that shell -> deny
 (passed: a bracket expression `'[f]oo'`, an anchored or whole match, a variable, no `-f`).
+Unattended: a question nobody answers stops the whole session. `--unattended <end>` says that the user is away: until
+then what would be asked is refused at once, with a reason that tells the agent to leave the step, go on and report it.
+It lets nothing through that is asked otherwise. After the end, or `--attended`, questions are questions again. It holds
+for the project (default: $CLAUDE_PROJECT_DIR, else that of the current folder) with all its worktrees, not its clones,
+and is kept outside git: one small file in the folder unattended beside the state folder below. Exit 0 with one line
+saying the end and the project; 2 = a time that is unreadable or past, or a bad folder. `--rows` says it too.
 Permissions written: an editor tool is judged by the text that is new in the file, a shell command that writes such a
 file by the words anywhere in it, a copy (also `git checkout <commit> -- <file>`) by the text of its source too. A
 folder that is copied is judged by such files at its top, in its agent/ and in the agent/ of each folder right below it
@@ -1159,7 +1167,7 @@ def load_record():
     kept = sys.pycache_prefix
     made = ""
     try:
-        sys.pycache_prefix = os.path.join(state_dir(), "compiled")
+        sys.pycache_prefix = os.path.join(data_dir("route-gate"), "compiled")
         made = cache_from_source(os.path.join(os.path.dirname(os.path.abspath(__file__)), "record"))
         return load_tool("record", keep=True)
     except Exception:  # no usable state folder, or a damaged compiled file, which Python would never make anew
@@ -1189,9 +1197,23 @@ def part():
     return _part
 
 
+def unattended(root):
+    """Until when nobody answers in this project, as local time in words, '' when somebody does or it cannot be told."""
+    try:
+        return part().unattended(root)
+    except Exception as e:  # the question stays a question
+        fault_record(e)
+        return ""
+
+
 def guard(call, hits, root):
     """Count the rows hit and act on the strongest: (exit code, JSON for standard output or None)."""
     hits = sorted(hits, key=lambda r: -ACTIONS.index(r["action"]))
+    until = unattended(root) if hits[0]["action"] == "ask" else ""
+    if until:
+        hits = [dict(r, action="deny", why=f"{r['why'].rstrip('.')}, and nobody is there to answer until {until}",
+                     instead="leave this step, do not reach the same effect another way, go on with the rest and name it in your report")
+                if r["action"] == "ask" else r for r in hits]
     row = hits[0]
     agent = str(call.get("agent_type") or "") or ("helper" if call.get("agent_id") else "main")
     try:  # a counter that fails must never let the call through
@@ -1230,6 +1252,9 @@ def show_rows(folder):
     for p in allowed:
         if p not in valid:
             print(f"{p['id']} not relaxed: {p['scope']} is not on the integration branch of origin, as last fetched")
+    until = unattended(root)
+    if until:
+        print(f"unattended until {until}: what would be asked is refused")
     if fault:
         print(f"route-gate: {GUARDS_REL} {fault}", file=sys.stderr)
     return 2 if fault else 0
@@ -1290,12 +1315,13 @@ def routes_for(tool, inp, lines):
     return want
 
 
-def state_dir():
+def data_dir(name):
+    """A folder of this user only in the user's local data folder, made when missing."""
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
     else:
         base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
-    d = os.path.join(base, "agentic-pipeline-playbook", "route-gate")
+    d = os.path.join(base, "agentic-pipeline-playbook", name)
     os.makedirs(d, mode=0o700, exist_ok=True)
     return d
 
@@ -1385,6 +1411,13 @@ def main():
         return 0
     if sys.argv[1:2] == ["--rows"]:
         return show_rows(sys.argv[2] if len(sys.argv) > 2 else ".")
+    if sys.argv[1:2] in (["--unattended"], ["--attended"]):
+        try:
+            return part().set_unattended(sys.argv[1:])
+        except Exception as e:
+            fault_record(e)
+            print(f"route-gate: nothing changed ({type(e).__name__}: {e})", file=sys.stderr)
+            return 2
     call = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))  # UTF-8 on every system
     tool, inp = str(call.get("tool_name", "")), call.get("tool_input") or {}
     hits, root, fault, lines = find_hits(tool, inp, str(call.get("cwd") or ""))
@@ -1412,7 +1445,7 @@ def untold(call, tool, inp, lines, fault):
     """What this session or helper has to be told once before this step, '' for nothing."""
     sid = re.sub(r"[^A-Za-z0-9_-]", "", str(call.get("session_id", "session")))[:60] or "session"
     aid = re.sub(r"[^A-Za-z0-9_-]", "", str(call.get("agent_id") or ""))[:60]
-    d = state_dir()
+    d = data_dir("route-gate")
     state_file = os.path.join(d, f"{sid}.{aid}.json" if aid else f"{sid}.json")  # a helper keeps its own state
     new = not os.path.exists(state_file)
     try:

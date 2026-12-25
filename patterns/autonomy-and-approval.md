@@ -1,6 +1,7 @@
 # autonomy-and-approval (AU)
 - AU1 WHEN you want to ask the user a question -> search the repository, `git log`, config files and agent/ first; ask only for a preference written nowhere. Why: questions stall unattended work.
 - AU2 WHEN told to work until a time or condition -> work through the plan; log open questions in the task file and take the next item instead of waiting. Why: an ended turn idles the session.
+  Ex: the user is away: `python3 <playbook>/bin/route-gate --unattended <YYYY-MM-DDTHH:MM>` turns the guard's questions into refusals until then; leave a refused step, go on, report it; `--attended` when they are back.
 - AU3 WHEN the user grants a lasting permission or states a standing rule -> add it to agent/RULES.md and follow it until revoked. Why: later sessions cannot see this chat.
   Ex: `git push --force-with-lease` to own topic branches also needs the `permissions` entry of agent/guards.json that `bin/route-gate` describes; both count once on the remote's integration branch.
 - AU4 WHEN a tool permission is missing or agents gain a tool -> request it at once, or add the tool to the project's permission allowlist if you may edit it. Why: unanswered prompts block unattended runs.

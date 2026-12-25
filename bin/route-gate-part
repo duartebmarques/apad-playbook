@@ -2,10 +2,14 @@
 
 bin/route-gate runs before every tool call, and Python reads its whole text each time. So what only few calls need
 stands here: the look at a write that may hold a permission, at a git command in a test's repository, at a deletion on the
-remote. route-gate's part() loads it then and sets `gate` to itself. What it does is described in bin/route-gate.
+remote, and the hours in which nobody answers. route-gate's part() loads it then and sets `gate` to itself. What it does
+is described in bin/route-gate.
 """
+import json
 import os
 import re
+import sys
+import time
 
 gate = None  # the names of bin/route-gate that loaded this file
 
@@ -292,3 +296,72 @@ def nothing_lost(ln, lines, control, cwd, root, named):
         if not {base + x for x in holding} & set(holders):
             return False
     return True
+
+
+# ---- hours in which nobody answers
+def checkout(folder):
+    """The nearest folder at or above with .git, '' for none."""
+    d = os.path.realpath(folder)
+    while not os.path.lexists(os.path.join(d, ".git")):
+        d, below = os.path.dirname(d), d
+        if d == below:
+            return ""
+    return d
+
+
+def unattended_file(root):
+    """The file that holds until when nobody answers in this project; one for all worktrees of a clone. It reads git's
+    own files instead of asking git, which may be missing or silent."""
+    import hashlib
+    top = checkout(root or ".")
+    git_dir = os.path.join(top, ".git") if top else os.path.realpath(root or ".")
+    if os.path.isfile(git_dir):  # a worktree or a submodule: "gitdir: <folder>"
+        git_dir = os.path.join(top, gate.text_of(git_dir).partition("gitdir:")[2].strip())
+        git_dir = os.path.join(git_dir, gate.text_of(os.path.join(git_dir, "commondir")).strip())
+    key = os.path.normcase(os.path.realpath(git_dir))
+    return os.path.join(gate.data_dir("unattended"), hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:40] + ".json")
+
+
+def unattended(root):
+    """Until when nobody answers in this project, as local time in words, '' when somebody does; raises when it cannot be told."""
+    path = unattended_file(root)
+    if not os.path.exists(path):
+        return ""
+    with open(path, encoding="utf-8") as f:
+        end = float(json.load(f)["until"])
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(end)) if time.time() < end else ""
+
+
+def set_unattended(args):
+    """The commands --unattended and --attended."""
+    from datetime import datetime
+    on = args[0] == "--unattended"
+    if not on + 1 <= len(args) <= on + 2 or any(a[:1] == "-" for a in args[1:]):
+        print("usage: route-gate --unattended <YYYY-MM-DDTHH:MM> [<project folder>] | --attended [<project folder>]", file=sys.stderr)
+        return 2
+    folder = args[on + 1] if len(args) > on + 1 else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    if not os.path.isdir(folder):
+        print(f"route-gate: no folder {folder}", file=sys.stderr)
+        return 2
+    path, project = unattended_file(folder), checkout(folder) or os.path.realpath(folder)
+    if not on:
+        if os.path.exists(path):
+            os.remove(path)
+        print(f"route-gate: attended, questions are asked in {project}")
+        return 0
+    try:
+        if not re.match(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d", args[1]):
+            raise ValueError
+        end = datetime.fromisoformat(re.sub(r"[zZ]$", "+00:00", args[1])).timestamp()
+    except (ValueError, OverflowError, OSError):
+        print(f"route-gate: {args[1]!r} is no time of the form YYYY-MM-DDTHH:MM; nothing changed", file=sys.stderr)
+        return 2
+    if end <= time.time():
+        print(f"route-gate: {args[1]} is past; nothing changed", file=sys.stderr)
+        return 2
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"until": end, "project": project}, f)
+    os.replace(tmp, path)
+    print(f"route-gate: unattended until {unattended(folder)}, questions are refused in {project}")
+    return 0
