@@ -38,7 +38,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   of one role at once, no call id, a gap, no key or command kept, the size cap, a torn line; through the hook: 20 writers at
   once, a worktree, no call held back by a broken record, under 10 ms a call; tests/record-samples.jsonl made again the same;
   a damaged compiled copy, long hostile texts, folders that cannot be written, a file held open, links and pipes;
-  which task a script's run belongs to: by branch, by commit, on main, two tasks on one branch, none;
+  which task a script's run belongs to: by branch, by commit, on main, two tasks on one branch, none; from bin/run-checks a
+  passed, failed, voided, killed and interrupted run, from bin/stages the stages due, from bin/brief the task and step;
   bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
   OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
   a program left behind (its parent ended, its profile or state folder in the temp folder) is listed, one of the user's,
@@ -2293,6 +2294,148 @@ def check_record_faults(tmp):
     need(not failed, "\n".join(failed))
 
 
+def check_record_scripts(tmp):
+    """What run-checks, stages and brief add to the record; their own output and exit codes stay as they are."""
+    r = Recorder(tmp)
+    write(r.d / "a.py", "x\n")
+    commit_all(r.d)
+    r.task("demo", "Demo thing")
+    write(r.d / ".git" / "info" / "exclude", "agent/\n")
+    tree = tmp / "tree"
+    git(r.d, "worktree", "add", "-q", "-b", "feat/demo", tree)
+    write(tree / "a.py", "y\n")
+    git(tree, "commit", "-q", "-am", "test: change")
+    # the brief as bin/brief prints it: task, step and folder
+    task = r.d / "agent" / "tasks" / "demo.md"
+    write(task, "# Task: Demo thing\nGoal: g\nDone-when: d\nPaths: a.py\nBase: x\n## Step 1: one\n## Step 2: two\nmore\n")
+    rc, brief, err = py("brief", "backend", task, "--step", 2, "--copy", tree)
+    need(rc == 0 and f"\nTask file: {task}, Step 2\nWork in: {tree}\n" in brief, f"the brief: exit {rc}, {brief}{tail(err)}")
+    r.start("a1", prompt=brief)
+    r.hands_back("a1", "VERDICT: pass")
+    need(r.lines()[-1]["step"] == 2 and [e["branch"] for e in r.lines() if e["e"] == "place"] == ["feat/demo"], f"from a brief: {r.lines()}")
+    one = tmp / "one.md"
+    write(one, "# x\n## Step 7: only\nmore\n")
+    need(f"Task file: {one}, Step 7\n" in py("brief", "backend", one)[1], "the one step of a file, not named")
+    env = {"PLAYBOOK_LOCK_DIR": str(tmp / "locks"), "CLAUDE_CODE_SESSION_ID": "s-1", "PLAYBOOK_FAULT_DIR": str(tmp / "faults")}
+    (tmp / "faults").mkdir()
+
+    def job(code):
+        return subprocess.list2cmdline([sys.executable, "-c", code])
+
+    def checks(*args, repo=tree):
+        rc, out, err = py("run-checks", "--repo", repo, *args, env=env)
+        return rc, re.sub(r"\d+ s\)|[0-9a-f]{7}-\d+", "", out), err
+
+    def new(n, name="t-demo"):
+        return [{k: e[k] for k in ("e", "stage", "role", "sid", "result", "why", "stages") if k in e} for e in r.lines(name)[n:]]
+    start = {"e": "start", "stage": "gate", "role": "scripts", "sid": "s-1"}
+    n, good, bad = len(r.lines()), "good=" + job("pass"), "bad=" + job("import sys; sys.exit(3)")
+    passed, failed = checks(good), checks(good, bad)
+    need(passed[0] == 0 and failed[0] == 1 and new(n) == [
+        start, dict(start, e="end", result="pass"), start, dict(start, e="end", result="fail", why="bad (exit 3)")], f"passed, failed: {new(n)}")
+    need(not list((r.home / "live").iterdir()), "an ended run is still in live/")
+    n = len(r.lines())
+    rc, out, err = checks(good, "edit=" + job("open('a.py', 'a').write('z')"))
+    need(rc == 2 and new(n)[1:] == [dict(start, e="end", result="stopped", why="a file changed during the run, so it tested no commit")],
+         f"a result of no commit: {new(n)}")
+    git(tree, "checkout", "-q", "--", "a.py")
+    # killed hard, and asked to stop
+    stay = f"stay={job(f'import os, time; [time.sleep(0.2) for _ in iter(lambda: os.path.isdir({str(tmp)!r}), False)]')}"
+    lock, tool = load_module("lock"), load_module("run-checks")
+    for hard in (True, False) if os.name != "nt" else (True,):
+        n, left = len(r.lines()), {}
+        p = subprocess.Popen([sys.executable, "-B", str(BIN / "run-checks"), "--repo", str(tree), stay.replace("stay=", "stay@k=", 1)],
+                             env={**os.environ, **env}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            note, end = tmp / "locks" / "checks-k.running", time.monotonic() + 90
+            while "pid" not in left:
+                need(time.monotonic() < end and p.poll() is None, "the check to kill never ran")
+                try:
+                    left = json.loads(note.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    pass
+                time.sleep(0.05)
+            p.kill() if hard else p.terminate()
+            p.wait(timeout=90)
+        finally:
+            p.kill()
+            p.wait()
+            if left.get("pid") and lock.runs(left["pid"], left["born"]):
+                tool.end(left["pid"])
+        if hard:
+            need(new(n) == [start], f"killed: {new(n)}")
+            said = py("record", "show", "demo", "--project", tree)[1]
+            need("): stopped, last sign " in said, f"show, killed: {said}")
+            note.unlink()
+            checks(good)
+            need(new(n)[1] == dict(start, e="end", result="stopped") and len(new(n)) == 4, f"killed, then the next: {new(n)}")
+        else:
+            need(new(n) == [start, dict(start, e="end", result="stopped", why="interrupted")], f"interrupted: {new(n)}")
+    # held up by a hold, no check was tried: nothing failed
+    noted = tool.Noted(str(tree), git(tree, "rev-parse", "HEAD").strip(), {"a": "not started: x", "b": ""})
+    need(noted.result("gate", ["a", "b"]) == ("stopped", "not started: a") and noted.result("gate", ["b"]) == ("pass", "")
+         and noted.result("gate", ["b", "c"]) == ("fail", "c (crashed)"), "results")
+    # a sign while it runs
+    signs, real, tool.SIGN = [], tool.tool, 0
+
+    def spied(path):
+        mod = real(path)
+        if path == tool.RECORD:
+            sign = mod.Script.sign
+            mod.Script.sign = lambda run: signs.append(sign(run))
+        return mod
+    tool.tool = spied
+    with environ(**env), contextlib.redirect_stdout(io.StringIO()):
+        rc = tool.main(["--repo", str(tree), "slow=" + job("import time; time.sleep(1.5)")])
+    need(rc == 0 and signs, f"no sign during a run: exit {rc}")
+    # a checkout of no task; the stages due, by the branch the range names
+    n = len(r.lines())
+    checks(good, repo=r.d)
+    need([e["e"] for e in new(0, "none")] == ["start", "end"] and len(r.lines()) == n, f"main: {new(0, 'none')}")
+
+    def stages(rng, where):
+        return py("stages", rng, "--project", where, env=env)
+    due = stages("main..HEAD", tree)
+    stages("main..feat/demo", r.d)
+    stages("main...", tree)
+    got = {"e": "due", "sid": "s-1", "stages": due[1].split("\n")[:-2]}
+    need(due[0] == 0 and got["stages"] and new(n) == [got] * 3, f"due: {due}, {new(n)}")
+    stages("main..HEAD", r.d)
+    need(new(2, "none") == [dict(got, stages=[])], f"due of no task: {new(2, 'none')}")
+    need(stages("nope..HEAD", tree)[0] == 2 and len(r.lines()) == n + 3, "a bad range was noted")
+    need(not records(tmp / "faults"), "a fault while recording")
+    # damaged compiled copies beside the tools are not used
+    import importlib.util
+    import py_compile
+    pb, n = tmp / "pb", len(r.lines())
+    shutil.copytree(BIN, pb / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(PB / "templates", pb / "templates")
+    for name in ("record", "lock", "breaches"):
+        made = Path(importlib.util.cache_from_source(str(pb / "bin" / name)))
+        py_compile.compile(str(pb / "bin" / name), str(made), doraise=True)
+        made.write_bytes(made.read_bytes()[:200])
+    for args in (("run-checks", "--repo", tree, good), ("stages", "main..HEAD", "--project", tree)):
+        x = subprocess.run([sys.executable, str(pb / "bin" / args[0]), *map(str, args[1:])], capture_output=True, env={**os.environ, **env}, timeout=TIMEOUT)
+        need(x.returncode == 0, f"{args[0]} beside damaged copies: {tail((x.stdout + x.stderr).decode('utf-8', 'replace'))}")
+    need([e["e"] for e in new(n)] == ["start", "end", "due"] and not records(tmp / "faults"), f"beside damaged copies: {new(n)}")
+    # the name of a failed check can hold a key: its reason is left out
+    n = len(r.lines())
+    checks("g" + "hp_" + "a1B2" * 9 + "=" + job("import sys; sys.exit(3)"))
+    need(new(n) == [start, dict(start, e="end", result="fail")], f"a key as a name: {new(n)}")
+    # with the record's lock held the checks run all the same
+    n = len(r.lines())
+    with load_module("breaches").Turn(str(r.home / "lock")):
+        need(checks(good) == passed and stages("main..HEAD", tree) == due, "a held lock changed an answer")
+    need(len(r.lines()) == n and records(tmp / "faults"), "a held lock: told nowhere, or written all the same")
+    shutil.rmtree(tmp / "faults")
+    (tmp / "faults").mkdir()
+    # a record that cannot be written changes neither output nor exit code
+    shutil.rmtree(r.home)
+    write(r.home, "a file where the folder goes")
+    need(checks(good) == passed and checks(good, bad)[:1] == failed[:1] and stages("main..HEAD", tree) == due, "a broken record changed an answer")
+    need(records(tmp / "faults"), "the fault of the record is told nowhere")
+
+
 def check_strays(tmp):
     """bin/strays lists an old shell loop of the session and not a young one; verdict line and exit code."""
     bash = find_bash()
@@ -2568,6 +2711,10 @@ def check_run_checks(tmp):
             need(rc == code and (code == 0 or "hosted: FAIL (push: failure" in text and "a check of" not in text and
                                 "\n    tool: FAIL 1\n    FAIL hosted-planted\n    inner: FAIL\n" in text),
                  f"hosted {conclusion}: exit {rc}, {text or last}")
+        ends = [e for e in map(json.loads, (d / ".git" / "pipeline" / "none.jsonl").read_bytes().splitlines()) if e["stage"] == "hosted"]
+        need([(e["e"], e.get("result"), e.get("why")) for e in ends[-6:]] == [
+            ("start", None, None), ("end", "pass", None)] * 2 + [("start", None, None), ("end", "fail", "push: failure")],
+            f"the hosted run in the record: {ends[-6:]}")
     # nothing that could pass for a result of this commit
     move = subprocess.list2cmdline(["git", "-c", "user.name=t", "-c", "user.email=t", "commit", "-q", "--allow-empty", "-m", "x"])
     rc, text, last = checks("m=" + move)
@@ -4163,6 +4310,7 @@ CHECKS = [
     ("record", check_record),
     ("record-hook", check_record_hook),
     ("record-faults", check_record_faults),
+    ("record-scripts", check_record_scripts),
     ("strays", check_strays),
     ("brief", check_brief),
     ("run-checks", check_run_checks),

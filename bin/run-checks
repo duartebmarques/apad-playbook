@@ -24,6 +24,9 @@ Then the verdict:
   run-checks: FAIL — <commit>, <n> of <m>: <names>    exit 1
   run-checks: BUSY — <holder>                         exit 1: the machine is on hold; nothing was started
   run-checks: ERROR — <why>                           exit 2 (bad usage, uncommitted files, the commit or a file changed)
+Each run writes itself into the record of stages (bin/record) under the task its checkout belongs to: the checks as the
+stage gate, the hosted run as the stage hosted, each with its start, a sign every 30 s, its end and result. A record that
+cannot be written changes nothing here.
 Logs: run-checks/<commit>-<pid>/<name>.log in the repository's git folder, kept 7 days. Standard library only; Linux and Windows.
 """
 import argparse
@@ -42,6 +45,7 @@ from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 LOCK = Path(__file__).resolve().parent / "lock"
+RECORD = LOCK.with_name("record")
 CHECK = re.compile(r"([A-Za-z0-9][\w.-]*)(?:@([A-Za-z0-9][\w.-]*))?=(.*\S.*)", re.S)
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\^\[\[[0-9;]+m")   # `gh run view` writes the escape as the two characters ^[
 BAD = re.compile(r"\b(FAIL|FAILED|ERROR|Error)\b")
@@ -51,6 +55,7 @@ HOSTED = re.compile(r"[^\t]*\t[^\t]*\t\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ")   # job
 START = 180   # seconds a pushed commit's hosted run may take to appear
 POLL = float(os.environ.get("PLAYBOOK_RUN_CHECKS_POLL") or 20)   # seconds between two looks at it (tests shorten it)
 HANG = 600   # seconds a check told to end may still be there: only ends a hang, the wait is for its end
+SIGN = 30   # seconds between two signs in the record of stages
 ASKS = 3   # how often a run's annotations are asked for before "cannot be read" is the result
 say_lock, procs, stopping = threading.Lock(), set(), threading.Event()
 
@@ -84,12 +89,12 @@ def lock(*args):
     return rc, (text or err).splitlines()[-1] if text or err else f"exit {rc}"
 
 
-def lock_tool():
-    """bin/lock as a module, for its process marks."""
+def tool(path):
+    """Another tool of this folder as a module."""
     sys.dont_write_bytecode = True
-    loader = SourceFileLoader("lock_tool", str(LOCK))
-    mod = module_from_spec(spec_from_loader("lock_tool", loader))
-    loader.exec_module(mod)
+    loader = SourceFileLoader(f"{path.name}_tool", str(path))
+    mod = module_from_spec(spec_from_loader(loader.name, loader))
+    exec(loader.source_to_code(loader.get_data(loader.path), loader.path), mod.__dict__)   # a compiled copy may be damaged
     return mod
 
 
@@ -109,7 +114,7 @@ class Running:
     left. Only the holder of the group's lock touches it."""
 
     def __init__(self, held):
-        self.tool = lock_tool()
+        self.tool = tool(LOCK)   # for its process marks
         self.file = Path(self.tool.lock_dir()) / f"{held}.running"
 
     def note(self, job, p=None):
@@ -312,8 +317,66 @@ def on_hold(limit):
     return "interrupted"
 
 
-def group(name, jobs, limit, passed):
-    """Its checks one after another, under the group's lock; name '' = no group."""
+def voided(repo, sha):
+    """Why the checks tested no commit, '' when they did."""
+    if git(repo, "rev-parse", "HEAD") != sha:
+        return f"the commit changed during the run (it was {sha[:7]}): run it again"
+    changed = git(repo, "status", "--porcelain", "--untracked-files=no")
+    return f"a file changed during the run, so it tested no commit: {changed.splitlines()[0]}" if changed else ""
+
+
+class Noted:
+    """This run in the record of stages. Used by the main thread alone; a fault of the record is no fault of the run."""
+
+    def __init__(self, repo, sha, results):
+        self.repo, self.sha, self.results, self.open, self.signed = repo, sha, results, {}, time.monotonic()
+
+    def quietly(self, do, *args):
+        try:
+            return do(*args)
+        except Exception as e:
+            fault_record(e)
+
+    def begin(self, stages):
+        """stages: {stage: (its checks, their threads)}"""
+        mod = self.quietly(tool, RECORD)
+        for stage, (names, threads) in stages.items() if mod else ():
+            run = self.quietly(mod.Script, self.repo, stage)
+            if run:
+                self.open[stage] = run, names, threads
+
+    def look(self):
+        """End the stages whose checks have ended; a sign for the others."""
+        for stage, (run, names, threads) in list(self.open.items()):
+            if not any(t.is_alive() for t in threads):
+                del self.open[stage]
+                self.quietly(lambda: run.end(*self.result(stage, names)))
+        if time.monotonic() - self.signed >= SIGN:
+            self.signed = time.monotonic()
+            for run, _, _ in self.open.values():
+                self.quietly(run.sign)
+
+    def result(self, stage, names):
+        why = {n: self.results.get(n, "crashed") for n in names}
+        bad = [n for n in names if why[n]]
+        if bad and all(why[n].startswith("not started") for n in bad):
+            return "stopped", f"not started: {', '.join(bad)}"
+        if stage == "hosted":   # it belongs to the pushed commit, whatever happened to the files here
+            return ("fail", why[bad[0]]) if bad else ("pass", "")
+        void = voided(self.repo, self.sha)
+        if void:
+            return "stopped", void.partition(":")[0]
+        # the reason up to its first colon: behind it may stand a path
+        return ("fail", ", ".join(f"{n} ({why[n].partition(':')[0]})" for n in bad)) if bad else ("pass", "")
+
+    def interrupted(self):
+        for run, _, _ in self.open.values():
+            self.quietly(run.end, "stopped", "interrupted")
+        self.open = {}
+
+
+def group(name, jobs, limit, results):
+    """Its checks one after another, under the group's lock; name '' = no group. results: '' for a passed check, else why."""
     held, owner = f"checks-{name}" if name else "", f"run-checks-{os.getpid()}"
     if held:
         told = False
@@ -327,7 +390,8 @@ def group(name, jobs, limit, passed):
                 told = True
         if rc:
             for job, _, log in jobs:
-                say(f"{job}: FAIL (not started: {why}) — {log}")
+                results[job] = f"not started: {why}"
+                say(f"{job}: FAIL ({results[job]}) — {log}")
             return
     try:
         running = Running(held) if held else None
@@ -337,7 +401,8 @@ def group(name, jobs, limit, passed):
         for job, run, log in jobs:
             why = on_hold(limit)
             if why:
-                say(f"{job}: FAIL (not started: {why}) — {log}")
+                results[job] = f"not started: {why}"
+                say(f"{job}: FAIL ({results[job]}) — {log}")
                 continue
             t0 = time.monotonic()
             try:
@@ -349,11 +414,10 @@ def group(name, jobs, limit, passed):
                     running.clear()
             except OSError as e:   # the check's own result stands
                 say(f"group {name}: the note of {job} could not be deleted ({type(e).__name__})")
-            took = f"{time.monotonic() - t0:.0f} s"
+            took, results[job] = f"{time.monotonic() - t0:.0f} s", why
             if why:
                 say("\n".join([f"{job}: FAIL ({why}, {took}) — {log}", *(shown(log) if log.exists() else [])]))
             else:
-                passed.append(job)
                 say(f"{job}: OK ({took})")
     finally:
         if held:
@@ -414,18 +478,27 @@ def main(argv):
             pass
     shutil.rmtree(logs, ignore_errors=True)   # an earlier run's that had this process id
     logs.mkdir(parents=True)
-    passed = []   # what is not in it at the end failed, also when its thread died
-    threads = [threading.Thread(target=group, args=(key[1] if key[0] == "group" else "", jobs, a.limit, passed))
+    results = {}   # what is not in it at the end failed, also when its thread died
+    threads = [threading.Thread(target=group, args=(key[1] if key[0] == "group" else "", jobs, a.limit, results))
                for key, jobs in groups.items()]
+    stages = {}
+    for t, jobs in zip(threads, groups.values()):
+        for job, _, _ in jobs:
+            mine = stages.setdefault("hosted" if a.hosted and job == "hosted" else "gate", ([], []))
+            mine[0].append(job)
+            mine[1].append(t)
+    noted = Noted(repo, sha, results)
     for s in ("SIGTERM", "SIGHUP"):
         if hasattr(signal, s) and signal.getsignal(getattr(signal, s)) != signal.SIG_IGN:   # nohup stays in force
             signal.signal(getattr(signal, s), signal.default_int_handler)
     try:
+        noted.begin(stages)
         for t in threads:
             t.start()
-        for t in threads:
-            while t.is_alive():
-                t.join(0.5)
+        while alive := [t for t in threads if t.is_alive()]:
+            alive[0].join(0.5)
+            noted.look()
+        noted.look()
     except KeyboardInterrupt:
         with say_lock:
             stopping.set()
@@ -435,13 +508,12 @@ def main(argv):
         for t in threads:
             if t.ident:
                 t.join(30)
+        noted.interrupted()
         raise
-    if git(repo, "rev-parse", "HEAD") != sha:
-        raise Error(f"the commit changed during the run (it was {sha[:7]}): run it again")
-    changed = git(repo, "status", "--porcelain", "--untracked-files=no")
-    if changed:
-        raise Error(f"a file changed during the run, so it tested no commit: {changed.splitlines()[0]}")
-    failed = [n for n in names if n not in passed]
+    void = voided(repo, sha)
+    if void:
+        raise Error(void)
+    failed = [n for n in names if results.get(n, "crashed")]
     if failed:
         print(f"run-checks: FAIL — {sha[:7]}, {len(failed)} of {len(names)}: {', '.join(failed)}")
         return 1

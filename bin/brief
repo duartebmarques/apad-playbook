@@ -15,8 +15,9 @@ usage: python3 brief <role> <task file> [--step N] [--range A..B] [--copy DIR]
              A range without a commit yet (an author about to start) gives the base commit alone.
              Read in --copy when that is a git checkout, else in the project the task file belongs to.
 --copy DIR   the folder the helper works in (a clone, a worktree or a frozen copy); default: the project.
-Printed: the brief, to hand over as it is, then one verdict line. It repeats no standing rule: those load by themselves,
-and the profile names the rest. What the profile asks for and nothing gives is a line `MISSING <label>: ...` naming the
+Printed: the brief, to hand over as it is, then one verdict line. Its line `Task file: <path>[, Step N]` ties the helper
+to the task and step in the record of stages (bin/record): leave it as it is. The brief repeats no standing rule: those
+load by themselves, and the profile names the rest. What the profile asks for and nothing gives is a line `MISSING <label>: ...` naming the
 line to add to the task file. The report path is the task file's `Report:`, else a new file in the folder review/ beside
 its tasks/ folder (two briefs of one role, task and step made before the first report name the same file).
   brief: OK — <role>, <n> fields                     exit 0
@@ -137,7 +138,8 @@ def firsts(items):
 
 
 def read_task(items, step, builds):
-    """-> ([{label: text} of the step, of the task], the text of the step to build or None, what to say when it is None)"""
+    """-> ([{label: text} of the step, of the task], the step to build or None: (its number or None, its text), what to say
+    when it is None)"""
     steps = [e for e in items if e["step"] is not None]
     have = firsts(e for e in items if e["step"] is None and not any(inside(e, s) for s in steps))
     if not builds:
@@ -154,11 +156,11 @@ def read_task(items, step, builds):
         if not steps and len(lines) > 1:
             return [have], None, "the task file holds several `Step:` lines: write each as a heading `Step N: title`"
         if not steps:
-            return [have], have.get("step"), None
+            return [have], (None, have["step"]) if "step" in have else None, None
     own = firsts(e for e in items if inside(e, chosen[0]))
     if "done when" not in own and "done when" in have:
         own["done when"] = "(of the whole task; the step names none) " + have["done when"]
-    return [own, have], chosen[0]["text"], None
+    return [own, have], (chosen[0]["step"], chosen[0]["text"]), None
 
 
 def asks(profile):
@@ -277,7 +279,8 @@ def main(argv):
         raise Error(f"usage: --step is for a role that builds a design step, not {role}")
     have, the_step, which = read_task(entries(task.read_text(encoding="utf-8-sig", errors="replace")), step, builds)
     found = read_range(rng, copy if copy and (copy / ".git").exists() else project) if rng else {}
-    found.update(report=report_path(task, project, role, step), step=the_step)
+    number, said = the_step or (None, None)
+    found.update(report=report_path(task, project, role, step), step=said)
     lines, missing, seen = [], [], set()
 
     def add(text, optional=False):
@@ -307,7 +310,7 @@ def main(argv):
         add("the range")
     add("where the report goes")
     print(f"You are the {role}. Read {profile} first and work by it.")
-    print(f"Task file: {task}")
+    print(f"Task file: {task}" + (f", Step {number}" if number is not None else ""))
     print(f"Work in: {copy or project}")
     print("\n".join(lines))
     if missing:
