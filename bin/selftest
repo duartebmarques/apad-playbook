@@ -36,6 +36,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   line within 300 characters, 8 writers at once, the size cap, and a refusal that stands when the counter breaks;
   bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
   OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
+  a program left behind (its parent ended, its profile or state folder in the temp folder) is listed, one of the user's,
+  of a live parent or of another live session is not;
   bin/brief: each profile's `Gets` fields known to it, filled in from labels, sections and a git range, each missing one
   named, one of several steps with its own done-when, the report beside the tasks and never an existing file, wrong usage refused;
   bin/run-checks: checks side by side and a group one by one, also across two runs; exit code, time limit (with what the
@@ -1478,7 +1480,7 @@ def check_strays(tmp):
     loop = f'n=0; until [ "$n" = never ]; do sleep 1; done # {marker}'
     quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # no handle of ours kept open
     old = subprocess.Popen([bash, "-c", loop + " old"], **quiet)
-    young = None
+    young, left = None, []
     try:
         time.sleep(4)
         young = subprocess.Popen([bash, "-c", loop + " young"], **quiet)
@@ -1519,7 +1521,53 @@ def check_strays(tmp):
         need(rc == 1 and rows == ["20"], f"a slow query aged the young loop: want only 20, got {rows}, {tail(out)}")
         need('until [ "$n" = never ]' in out and "\\" not in out,
              f"the condition is not shown as the shell received it: {tail(out)}")
+        # a program whose parent ended and whose profile or state folder lies in the temp folder: from stand-in tables
+        now = time.time()
+        T = "/tmp/run-1/profile"
+        reaper, session = [5, 1, "systemd", now - 9000, ["systemd", "--user"]], [10, 5, "harness", now - 9000, ["harness"]]
+        W = [[10, 4, "harness.exe", now - 9000, "harness"], [11, 98, "bash.exe", now - 9000, "bash"]]
+        win = r"D:\a b\AppData\Local\Temp"
+        for what, listed, system, procs in (
+                ("a browser left behind", 1, "linux", [[30, 5, "chrome", now - 900, ["chrome", "--user-data-dir=" + T, "about:blank"]],
+                                                       [31, 30, "chrome", now - 900, ["chrome", "--type=renderer", "--user-data-dir=" + T]]]),
+                ("its arguments in one text", 1, "linux", [[30, 5, "chrome", now - 900, "/opt/chrome --headless --user-data-dir=" + T + " x"]]),
+                ("a shell that waits for one", 1, "linux", [[30, 5, "sh", now - 900, ["sh", "-c", f"chrome --user-data-dir='{T}' x; echo"]],
+                                                            [31, 30, "chrome", now - 900, ["chrome", "--user-data-dir=" + T, "x"]]]),
+                ("a server left behind", 1, "linux", [[30, 1, "node", now - 900, ["node", "server.js", "--state", T]]]),
+                ("a session that ended", 1, "linux", [[30, 5, "node", now - 900, ["node", "--state", T], 77]]),
+                ("this session", 1, "linux", [[30, 5, "node", now - 900, ["node", "--state", T], 10]]),
+                ("a reused process id", 1, "linux", [[30, 5, "node", now - 900, ["node", "--state", T], 40], [40, 5, "x", now - 50, ["x"]]]),
+                ("another live session", 0, "linux", [[30, 5, "node", now - 900, ["node", "--state", T], 40], [40, 5, "harness", now - 9000, ["harness"]]]),
+                ("a live parent", 0, "linux", [[40, 5, "harness", now - 9000, ["harness"]], [30, 40, "chrome", now - 900, ["chrome", "--user-data-dir=" + T]]]),
+                ("a young one", 0, "linux", [[30, 5, "chrome", now - 5, ["chrome", "--user-data-dir=" + T]]]),
+                ("the user's browser", 0, "linux", [[30, 5, "chrome", now - 900, ["chrome", "--user-data-dir=/data/a/tmp/profile"]],
+                                                    [32, 5, "chrome", now - 900, ["chrome", "/tmp/page.html"]],
+                                                    [33, 5, "chrome", now - 900, ["chrome", "--user-data-dir=/tmpfiles/x"]],
+                                                    [34, 5, "chrome", now - 900, ["chrome", "--user-data-dir=/tmp/../data/a"]]]),
+                ("an option as text", 0, "linux", [[30, 5, "editor", now - 900, ["editor", "why --state /tmp/x is there"]]]),
+                ("Windows, left behind", 1, "nt", W + [[30, 99, "chrome.exe", now - 900, f'"C:\\x y\\chrome.exe" "--user-data-dir={win.lower()}\\p 1"']]),
+                ("Windows, a live parent", 0, "nt", W + [[30, 10, "chrome.exe", now - 900, f'chrome.exe "--user-data-dir={win}\\p"']]),
+                ("Windows, the user's", 0, "nt", W + [[30, 99, "chrome.exe", now - 900, r'chrome.exe "--user-data-dir=D:\a b\p"']])):
+            write(tmp / "table.json", json.dumps({"system": system, "temp": [win if system == "nt" else "/tmp"],
+                                                  "procs": procs + ([] if system == "nt" else [reaper, session])}))
+            rc, out, _ = py("strays", "--root", 10, env={"PLAYBOOK_STRAYS_TABLE": str(tmp / "table.json")})
+            rows = out.strip().splitlines()[:-1]
+            need(rc == listed and len(rows) == listed and all(x.startswith("30  15m") and "  orphan --" in x for x in rows),
+                 f"{what}: want {listed} listed, got exit {rc}, {tail(out)}")
+        # the same with real processes; what a live program says it belongs to is read on Linux only
+        start = ("import subprocess, sys; q = subprocess.DEVNULL; print(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)', "
+                 "*sys.argv[1:]], stdin=q, stdout=q, stderr=q).pid)")
+        for option, owner in ((f"--user-data-dir={tmp / 'profile'}", ""), ("--state", ""), (f"--user-data-dir={tmp / 'other'}", old.pid)):
+            rc, out, err = run([sys.executable, "-c", start, option, str(tmp / "state")], env={"CLAUDE_PID": str(owner)})
+            need(rc == 0, f"the stand-in did not start: {tail(err)}")
+            left.append(int(out))
+        rc, out, err = py("strays", "--root", os.getpid(), "--min-age", 0, timeout=150)
+        seen = {int(x.split()[0]) for x in out.splitlines() if "  orphan --" in x}
+        need(rc == 1 and seen & set(left) == set(left if os.name == "nt" else left[:2]), f"left {left}, exit {rc}, {tail(out + err, 900)}")
     finally:
+        for pid in left:
+            with contextlib.suppress(OSError):
+                os.kill(pid, 15)
         for p in (old, young):
             if p:
                 try:  # a cleanup step that fails must not hide the check's own verdict or skip the other stand-in

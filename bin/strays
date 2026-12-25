@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""strays — list the shell loops and background commands a session left running, before anyone says none run.
+"""strays — list the loops, background commands and test programs a session left running, before anyone says none run.
 
 usage: python3 strays [--min-age MINUTES] [--root PID]
 
@@ -21,21 +21,29 @@ callers; the root's other children (such as tool servers) do not. Scope `session
 Where descent cannot be told it falls back to the current user: a loop whose parent ended (adopted by the system,
 or on Windows a parent no longer running) is listed as `orphan` in any scope, and when the root is the system's
 first process or no root is found, every shell loop of the user older than the limit is listed (scope `user`).
+Also listed in any scope, as `orphan <option> <folder>  <command>`: a program whose parent ended and whose
+`--user-data-dir` or `--state` option names a folder inside the system's temp folder, such as a test's browser or
+server (its own child processes are not listed). The user's programs keep theirs elsewhere. On Linux it is left out
+when its environment names, in CLAUDE_PID, another session's harness that still runs; elsewhere, or without that
+variable, whose it is cannot be told: the folder shows it, so look before you stop it.
 Linux reads /proc. Windows asks the built-in PowerShell for Win32_Process (process id, parent, start time, command
 line): it sees the user's own processes with their command lines, not other users' (no command line without
 rights), and a loop inside one Git Bash process shows as that bash.exe; a PowerShell loop is listed by its command
 line. When it sees no shell process with a command line at all (not even its caller's), it prints BLIND, never OK.
 Other systems: ERROR. PLAYBOOK_STRAYS_TABLE=<json file> replaces the process table ({"system": "nt"|"linux",
-"procs": [[pid, ppid, name, start epoch seconds, command line], ...], "delay": seconds the read takes}): for the
-self-test only. Ages count to the moment the table read starts, not to its end: the Windows query takes seconds,
-and a process that started just before it must not age by the query's own time. Standard library only.
+"procs": [[pid, ppid, name, start epoch seconds, command line or list of arguments, CLAUDE_PID if any], ...],
+"temp": [temp folder, ...], "delay": seconds the read takes}): for the self-test only. Ages count to the moment the
+table read starts, not to its end: the Windows query takes seconds, and a process that started just before it must not
+age by the query's own time. Standard library only.
 """
 import datetime
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 SHELLS = {"bash", "sh", "dash", "zsh", "ksh", "ash", "mksh", "fish", "busybox", "pwsh", "powershell", "cmd"}
@@ -43,6 +51,8 @@ WRAPPERS = SHELLS | {"timeout", "env", "nohup", "nice", "stdbuf", "setsid", "tim
                      "python", "py"}
 SYSTEM_ROOTS = {"systemd", "init", "launchd", "explorer", "services", "wininit", "sshd", "login"}
 LOOP_RE = re.compile(r"(?<![\w-])(while|until)\s+(.*?)(?:;|\n)\s*do(?![\w-])", re.S)
+FOLDER_OPTIONS = ("--user-data-dir", "--state")
+FOLDER_RE = re.compile(rf"(?:^|\s)({'|'.join(FOLDER_OPTIONS)})[=\s]\s*[\"']?([^\s\"';|&]+)")
 
 
 class Usage(Exception):
@@ -55,7 +65,7 @@ def base(name):
 
 
 def linux_table():
-    """pid -> (ppid, name, start epoch seconds, command line), the current user's processes only."""
+    """pid -> (ppid, name, start epoch seconds, list of arguments), the current user's processes only."""
     tick = os.sysconf("SC_CLK_TCK")
     with open("/proc/uptime") as f:
         boot = time.time() - float(f.read().split()[0])
@@ -75,8 +85,18 @@ def linux_table():
             continue  # ended meanwhile
         name = stat[stat.index("(") + 1:stat.rindex(")")]
         rest = stat[stat.rindex(")") + 2:].split()
-        procs[int(d)] = (int(rest[1]), name, boot + int(rest[19]) / tick, " ".join(argv) or f"[{name}]")
+        procs[int(d)] = (int(rest[1]), name, boot + int(rest[19]) / tick, argv or [f"[{name}]"])
     return procs
+
+
+def linux_owner(pid):
+    """The harness process this process says it was started under, None when it names none or cannot be read."""
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            m = re.search(rb"(?:^|\0)CLAUDE_PID=(\d+)(?:\0|$)", f.read())
+    except OSError:
+        return None
+    return int(m.group(1)) if m else None
 
 
 def windows_table():
@@ -91,20 +111,24 @@ def windows_table():
         raise OSError(f"PowerShell exit {r.returncode}: {r.stderr.decode('utf-8', 'replace').strip()[:200]}")
     rows = json.loads(r.stdout.decode("utf-8-sig") or "[]")
     rows = [rows] if isinstance(rows, dict) else rows
-    return {int(x["p"]): (int(x["q"]), str(x["n"]), float(x["s"]), str(x["c"])) for x in rows}
+    return {int(x["p"]): (int(x["q"]), str(x["n"]), float(x["s"]), windows_args(str(x["c"]))) for x in rows}
 
 
 def table():
+    """(system, the processes, the temp folders, a function: process id -> the harness it was started under or None)"""
     fake = os.environ.get("PLAYBOOK_STRAYS_TABLE")
     if fake:
         with open(fake, encoding="utf-8") as f:
             t = json.load(f)
         time.sleep(float(t.get("delay", 0)))  # stands in for a slow process query
-        return t["system"], {int(p): (int(q), str(n), float(st), str(c)) for p, q, n, st, c in t["procs"]}
+        split = windows_args if t["system"] == "nt" else lambda c: [c]
+        procs = {int(p): (int(q), str(n), float(st), c if isinstance(c, list) else split(c)) for p, q, n, st, c, *_ in t["procs"]}
+        return t["system"], procs, t.get("temp", []), {r[0]: r[5] for r in t["procs"] if len(r) > 5}.get
+    temp = [tempfile.gettempdir(), os.path.realpath(tempfile.gettempdir())]  # on Windows the first may be a short name
     if sys.platform.startswith("linux"):
-        return "linux", linux_table()
+        return "linux", linux_table(), temp + ["/tmp", "/var/tmp"], linux_owner
     if os.name == "nt":
-        return "nt", windows_table()
+        return "nt", windows_table(), temp, lambda pid: None
     raise OSError(f"no process table reader for {sys.platform} (Linux and Windows only)")
 
 
@@ -120,7 +144,7 @@ def find_root(procs, me):
 
 
 def windows_args(cmdline):
-    """A Windows command line as its program receives it, by the system's argument rules, joined by spaces.
+    """The arguments of a Windows command line as its program receives them, by the system's argument rules.
 
     Outside the program name: 2n backslashes before a quote give n backslashes and the quote opens or closes a
     quoted part; 2n+1 give n backslashes and a literal quote; `""` inside a quoted part is a literal quote;
@@ -177,7 +201,20 @@ def windows_args(cmdline):
         i += 1
     if have:
         args.append("".join(cur))
-    return " ".join(args)
+    return args
+
+
+def temp_folder(argv, temp, system):
+    """`<option> <folder>` when an argument names a profile or state folder inside a temp folder, else ''."""
+    def plain(path):
+        path = posixpath.normpath(path.replace("\\", "/")) if system == "nt" else posixpath.normpath(path)
+        return path.lower() if system == "nt" else path
+    if len(argv) == 1 or base(argv[0]) in SHELLS:  # a browser may rewrite its command line as one text; `sh -c <text>`
+        named = FOLDER_RE.findall(" ".join(argv))
+    else:
+        named = [(a, b) for a, b in zip(argv, argv[1:]) if a in FOLDER_OPTIONS]
+        named += [(o, a[len(o) + 1:]) for a in argv for o in FOLDER_OPTIONS if a.startswith(o + "=")]
+    return next((f"{o} {path}" for o, path in named if any(plain(path).startswith(plain(t) + "/") for t in temp if t)), "")
 
 
 def waits_on(cmdline):
@@ -190,7 +227,8 @@ def waits_on(cmdline):
     return text if len(text) <= 120 else text[:117] + "..."
 
 
-def strays(procs, root, min_age_s, me, now, system):
+def strays(procs, root, min_age_s, me, now, system, in_temp, owner):
+    """(scope, [(pid, age, tag)]). `in_temp`: process id -> the temp folder it names; `owner`: see table()."""
     chain, pid = set(), me
     while pid in procs and pid not in chain:
         chain.add(pid)
@@ -210,11 +248,16 @@ def strays(procs, root, min_age_s, me, now, system):
     else:
         scope = "user"
         found = {p: "" for p, v in procs.items() if base(v[1]) in SHELLS and LOOP_RE.search(v[3])}
-    for p, (q, name, _, cmd) in procs.items():  # loops whose parent ended: whose session cannot be told
+    for p, (q, name, start, cmd) in procs.items():  # its parent ended: whose session a loop is cannot be told
         parent = procs.get(q)
         gone = q not in procs if system == "nt" else (q == 1 or (parent and base(parent[1]) in SYSTEM_ROOTS))
         if p not in chain and base(name) in SHELLS and LOOP_RE.search(cmd) and gone:
             found.setdefault(p, "orphan ")
+        elif p not in chain and gone and p in in_temp:
+            by = owner(p)
+            # a harness id given to a later process is no longer that harness
+            if by in (None, root) or by in chain or by not in procs or procs[by][2] > start:
+                found.setdefault(p, f"orphan {in_temp[p]}  ")
     rows = [(p, now - procs[p][2], tag) for p, tag in found.items() if now - procs[p][2] >= min_age_s]
     return scope, sorted(rows, key=lambda r: -r[1])
 
@@ -244,13 +287,13 @@ def main(argv):
         except (TypeError, ValueError):
             raise Usage(f"{a} needs a {'non-negative number of minutes' if a == '--min-age' else 'process id'}")
     now = time.time()  # the snapshot's moment: before the read, which takes seconds on Windows
-    system, procs = table()
-    if system == "nt":  # show and match the text as the program received it, not as its starter quoted it
-        procs = {p: (q, n, st, windows_args(c)) for p, (q, n, st, c) in procs.items()}
+    system, procs, temp, owner = table()
+    in_temp = {p: t for p, t in ((p, temp_folder(v[3], temp, system)) for p, v in procs.items()) if t}
+    procs = {p: (q, n, st, " ".join(argv)) for p, (q, n, st, argv) in procs.items()}
     me = os.getpid()
     if root is None:
         root = find_root(procs, me)
-    scope, rows = strays(procs, root, min_age * 60, me, now, system)
+    scope, rows = strays(procs, root, min_age * 60, me, now, system, in_temp, owner)
     if system == "nt" and not any(base(v[1]) in SHELLS and v[3].strip() for v in procs.values()):
         print(f"strays: BLIND — no shell with its command line was visible, so loops could not be seen ({scope})")
         return 2
