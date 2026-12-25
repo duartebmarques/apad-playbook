@@ -26,7 +26,7 @@ Each problem is one line: `<file>:<line> <CODE> <what is wrong and how to fix it
 --selftest              prove every check: each must flag its bad sample and pass its good one.
 Role files (agents/<role>/): PROFILE.md opens with the fixed header (`# <role>`, then Does, Never, Tier, Tools,
 Reads first, Gets, Reports, Done when; Tier small|medium|large, Tools read|read+run|edit+run) and is capped at
-1,500 B; rules.md (`# <role> rules (XX)`), each skills/*.md and workflows/*.md at 4,096 B; all outside the
+1,500 B; rules.md (`# <role> rules (XX)`), each skills/*.md and workflows/*.md at 4,608 B; all outside the
 agent-read sum. Rule ids are unique across patterns/ and agents/; no vendor or model name anywhere under agents/.
 Files checked: what git lists under the root (tracked plus untracked files that are not ignored), or every
 file when the root is not a git repository. Standard library only; Linux and Windows.
@@ -69,7 +69,7 @@ SESSION_CAP = 9300        # those together: each byte here costs in every sessio
 PATTERN_CAP = 4096        # each patterns/*.md: read only when its route matches
 BRIEF_CAP = 4096          # agents/README.md and agents/PIPELINE.md: read by the session that starts roles
 PROFILE_CAP = 1500        # each agents/<role>/PROFILE.md: read by its role only, outside the agent-read sum
-ROLE_FILE_CAP = 4096      # each agents/<role>/rules.md, skills/*.md, workflows/*.md: read by its role only
+ROLE_FILE_CAP = 4608      # each agents/<role>/rules.md, skills/*.md, workflows/*.md: read by its role only
 ROLE_TOP = ("README.md", "PIPELINE.md")   # the only files directly under agents/
 ROLE_HEADER = ("Does", "Never", "Tier", "Tools", "Reads first", "Gets", "Reports", "Done when")
 ROLE_SETS = {"Tier": ("small", "medium", "large"), "Tools": ("read", "read+run", "edit+run")}
@@ -281,7 +281,7 @@ def _samples():
         ("BUDGET index over its cap", "BUDGET", "agents/PIPELINE.md", "# stages\n" + "Judge the screen.\n" * 260, True),
         ("BUDGET good: an index under its cap", None, "agents/PIPELINE.md", "# stages\nJudge the screen.\n", True),
         ("BUDGET profile over its cap", "BUDGET", prof, "Judge the screen.\n" * 90, False),
-        ("BUDGET workflow over its cap", "BUDGET", "agents/qa/workflows/pass.md", "1. Judge the screen.\n" * 210,
+        ("BUDGET workflow over its cap", "BUDGET", "agents/qa/workflows/pass.md", "1. Judge the screen.\n" * 230,
          True),
         ("BUDGET good: a workflow over the profile cap, under its own", None, "agents/qa/workflows/pass.md",
          "1. Judge the screen.\n" * 150, True),
