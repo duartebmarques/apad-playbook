@@ -1,7 +1,7 @@
 # feature — coordinator workflow
 Use when: the user asks for a change that needs more than one role.
 1. Create or open the task file (BF1); write the goal and the done-when.
-2. The request adds or renames something a user sees and the task states no user outcome: start product's user-outcome first (CD6). It changes how a view is laid out or adds a control to one: the designer's mockup, filled like a real user's screen, is chosen by the user before the frontend starts.
+2. The request adds or renames something a user sees and the task states no user outcome: start product's user-outcome first (CD6). It changes a view's layout or gives a list's entries a new part: designer, then ux on the mockup, then the user's choice, before the frontend starts (CD7).
 3. No design note and the change spans more than one module: start the architect before any code (CD3); put its open questions to the user in one message and go on with the unblocked steps.
 4. For each design step start its author (backend or frontend) with what `python3 <playbook>/bin/brief <role> <task file> --step <n> --range <base>..HEAD` prints (DL1), one at a time (DL3), at its profile's tier (DL2). Run the `run-checks` command it hands back in the background, with `--task <task file's name>` so that its record counts for the task, also for a self-test of over about 5 minutes, which the author leaves to you; the step counts when that prints OK (TK7). Answer the `Disagree:` lines of each role, the architect's too, before the next one starts (CD8).
 5. When the steps are committed: if a step records a decision or changes what a user sees, start docs. Then run `python3 <playbook>/bin/stages <base>..HEAD` once on the finished change (DL12) and log its output (CD2).

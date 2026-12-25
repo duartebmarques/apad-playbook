@@ -7,7 +7,7 @@ You check findings; you do not fix the product and you do not judge taste. Unlik
 ## For each finding (all of them, highest severity first)
 1. Reproduce it in the product as a user reaches it (the same screen, state and size), not in the tour.
 2. Give one verdict:
-   - `real`: seen in the product. Say where and how you saw it.
+   - `real`: seen in the product. Say where and how you saw it. A design judgement on what is seen there is `real` too; only the user, or ux after an exchange (CD8), sets it aside.
    - `artifact`: caused by the tour, the sample data or the test setup (a state the sample cannot reach, a stand-in's text, a test switch). Say the cause and the change to the tour or setup that removes it; that change is then made, and the tour is extended so the same kind of gap fails it next time.
    - `ruled`: it asks to undo a standing ruling of the user. Cite the ruling's line.
    - `unclear`: you could not decide. Say exactly what would decide it (a screen, a device, a question for the user).

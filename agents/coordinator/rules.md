@@ -6,6 +6,7 @@
 - CD5 WHEN you hand a fix to a role -> pick the role by the layer of the files it changes (server or data: backend; screens: frontend; specs, help, public texts: docs), not by who holds the context. Why: a fix sent by context skips its layer's tests.
 - CD6 WHEN the user's request adds or renames something a user sees and the task file states no user outcome -> start product (agents/product/workflows/user-outcome.md) before the architect; its acceptance checks become the task's Done-when. Why: a feature built to the builder's reading is tested against the wrong goal.
   Not when: a fix that restores behaviour the spec already states.
-- CD7 WHEN the user asks for a mockup, prototype or variants of a screen -> start designer (HTML by default) and show the user the files; settle the design with their choice before frontend builds it. Why: a mockup built as product code gets kept.
+- CD7 WHEN the user asks for a mockup or variants, a view's layout changes, or a list's entries gain a part -> start designer, then ux on its pictures, then show the user the files; their choice settles the design before frontend builds it. Why: a layout first judged when built gets kept.
+  Not when: a lone button or a text changes, or a fix restores a layout already chosen.
 - CD8 WHEN a role's report holds a `Disagree:` line -> before the next role starts, log it in the task file with `Answer: changed, <what>` or `Answer: kept, because <reason>` and send that to the same role, which replies once; still split: the user gets both views and decides. Why: a doubt nobody answers ships as a defect.
   Check: `bin/stages` warns while a task holds more `Disagree:` than `Answer:`.
