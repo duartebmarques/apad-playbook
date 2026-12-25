@@ -37,6 +37,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   bin/record, from recorded hook inputs: a start, a hand-back that passed or failed, a continued and a stopped helper, two
   of one role at once, no call id, a gap, no key or command kept, the size cap, a torn line; through the hook: 20 writers at
   once, a worktree, no call held back by a broken record, under 10 ms a call; tests/record-samples.jsonl made again the same;
+  a damaged compiled copy, long hostile texts, folders that cannot be written, a file held open, links and pipes;
   bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
   OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
   a program left behind (its parent ended, its profile or state folder in the temp folder) is listed, one of the user's,
@@ -1682,10 +1683,10 @@ def check_record(tmp):
     # two first calls of one helper sent together: the one that waits for its turn sees what the other wrote
     turn = r.mod.turn
 
-    def beaten(base):
+    def beaten(base, *wait):
         r.mod.turn = turn
         r.works("e1", "product", at=now + 800)
-        return turn(base)
+        return turn(base, *wait)
     r.mod.turn = beaten
     r.works("e1", "product", at=now + 800)
     need(r.story("none").count("start product") == 1, "two calls at once began two runs")
@@ -1816,6 +1817,9 @@ def check_record_hook(tmp):
         for p in calls:
             if p.poll() is None:
                 p.kill()
+    for i in range(30):   # a first call that found the lock held gives way soon: the helper's next call is noted instead
+        if i % 3 and not (r.home / "agents" / (f"p{i}" if i % 3 == 1 else "one")).exists():
+            gate(dict(r.call("call", f"p{i}" if i % 3 == 1 else "one", "many"), agent_type="qa" if i % 3 == 1 else "docs"))
     got = len(r.lines()) - n, r.story("none").count("start qa"), r.story("none").count("start docs")
     need(got == (10, 10, 1), f"many at once: {got} lines, not (10, 10, 1)")
     # nothing that is wrong with the record holds a call back
@@ -1848,6 +1852,209 @@ def check_record_hook(tmp):
     need(sorted(taken)[100] < 0.01, f"the record adds {sorted(taken)[100] * 1000:.1f} ms to a call at the median")
     print(f"record: {sorted(taken)[100] * 1000:.2f} ms added at the median of 200 calls")
     need(not list(BIN.glob("__pycache__/record*")), "a compiled file was left in bin/")
+
+
+def raises(*args):
+    raise PermissionError(13, "planted")
+
+
+def record_compiled(tmp):
+    """A damaged compiled copy of bin/record costs neither a route nor a line, and is made anew; a failing record costs no route."""
+    r, env = Recorder(tmp), gate_env(tmp)
+    r.task("demo", "Demo thing")
+
+    def gate(call, tool=BIN / "route-gate"):
+        x = subprocess.run([sys.executable, "-B", str(tool)], capture_output=True, timeout=TIMEOUT, env=env, input=json.dumps(call).encode("utf-8"))
+        return x.returncode, x.stderr.decode("utf-8", "replace")
+    gate(r.call("call", "z1"))
+    made = [p for p in tmp.rglob("record*.pyc")]
+    need(len(made) == 1, f"compiled copies: {made}")
+    whole = made[0].stat().st_size
+    made[0].write_bytes(made[0].read_bytes()[:200])
+    rc, err = gate(r.call("start"))
+    need(rc == 2 and "delegation-and-advisers.md" in err, f"the route is lost: exit {rc}, {tail(err)}")
+    need(gate(r.call("start"))[0] == 0 and r.story() == ["title", "start build 1"], f"nothing recorded: {r.story()}")
+    need(made[0].exists() and made[0].stat().st_size == whole, "the damaged copy was not made anew")
+    pb = tmp / "pb"
+    write(pb / "bin" / "route-gate", (BIN / "route-gate").read_text(encoding="utf-8"))
+    write(pb / "bin" / "record", "def hook(*a):\n    pass\ndef taskless(*a):\n    raise RuntimeError('planted')\n")
+    write(pb / "patterns" / "delegation-and-advisers.md", "x\n")
+    rc, err = gate(r.call("start", sid="fresh"), pb / "bin" / "route-gate")
+    need(rc == 2 and "delegation-and-advisers.md" in err, f"the route is lost with a failing record: exit {rc}, {tail(err)}")
+
+
+def record_long_texts(tmp):
+    """Hostile long texts: with a search that grows with the square of the text this takes hours, else well under a second."""
+    code = """if True:
+        import sys
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        r = module_from_spec(spec_from_loader("record", SourceFileLoader("record", sys.argv[1])))
+        r.__loader__.exec_module(r)
+        n = 400000
+        for unit in ("-", "\\n", " ", "a", ":", "*", "/", "agent/tasks/", "agent/tasks/a.md,", ".md ", "Task file:", "\\nTask file: ",
+                     "\\nTask file:::::::::", "VERDICT:", "\\nVERDICT: pass", "\\nStep ", "bearer ", "a:", "://a:", "-u ", "aA"):
+            for text in (unit * (n // len(unit)), "Task file: " + unit * (n // len(unit)), "Task file: a.md " + unit * (n // len(unit)),
+                         "VERDICT: fail " + unit * (n // len(unit)) + "x"):
+                r.role_of({"prompt": text})
+                r.task_named(text[:r.LOOK], "", "")
+                r.step_in(text[:r.LOOK])
+                r.verdict(text)
+                r.clean(text)
+        """
+    write(tmp / "long.py", code.replace("r.LOOK", "getattr(r, 'LOOK', n)"))
+    try:
+        x = subprocess.run([sys.executable, "-B", str(tmp / "long.py"), str(BIN / "record")], capture_output=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        need(False, "the search of a long text does not end")
+    need(x.returncode == 0, f"long texts: {tail(x.stderr.decode('utf-8', 'replace'))}")
+    r = Recorder(tmp)
+    r.task("demo", "Demo thing")
+    r.start("a1", prompt="Task file: agent/tasks/demo.md, Step 1.\n" + "-" * 400000, at=4102473600)
+    r.hands_back("a1", "-" * 400000 + "\nVERDICT: pass — fine", at=4102473660)
+    need(r.story()[1:] == ["start build 1", "end build 1 pass fine"], f"beside a long text: {r.story()}")
+
+
+def record_join(tmp):
+    """Without the harness's note a helper that is no role takes no role's open start."""
+    r, now = Recorder(tmp), 4102473600
+    r.task("demo", "Demo thing")
+    brief = "You are the reviewer.\nTask file: agent/tasks/demo.md\n"
+    r.start("a1", "general-purpose", brief, now, note=False)
+    r.works("x1", "general-purpose", now + 1)
+    r.hands_back("x1", "VERDICT: pass — not mine", "general-purpose", now + 2)
+    need(r.story() == ["title", "start reviewer"] and not r.lines("none"), f"taken by another helper: {r.story()}")
+
+
+def record_once(tmp):
+    """agents/ or live/ that cannot be written, or not for a moment, writes no line twice."""
+    r, now = Recorder(tmp), 4102473600
+    r.task("demo", "Demo thing")
+
+    def tries(act):
+        try:
+            act()
+        except OSError:
+            pass
+    for blocked in ("agents", "live"):
+        shutil.rmtree(r.home, ignore_errors=True)
+        r.home.mkdir()
+        write(r.home / blocked, "a file where the folder goes")
+        for i in range(3):
+            tries(lambda: r.works("x1", "qa", now + i))
+        need(not r.lines("none"), f"{blocked}/ blocked, 3 calls: {r.story('none')}")
+        need(blocked == "agents" and not list(r.home.glob("live/*")) or blocked == "live" and not list(r.home.glob("agents/*")), "a file was left")
+        (r.home / blocked).unlink()
+        r.works("x1", "qa", now + 5)
+        need(r.story("none") == ["start qa"], f"{blocked}/ free again: {r.story('none')}")
+    (r.home / "none.jsonl").unlink()
+    (r.home / "none.jsonl").mkdir()   # no line can be added: nothing else says that a run began
+    tries(lambda: r.works("x2", "qa", now + 6))
+    need(not list(r.home.glob("*/x2")) and len(list(r.home.glob("live/*"))) == 1, f"left of a start without its line: {list(r.home.glob('*/*'))}")
+    (r.home / "none.jsonl").rmdir()
+    # Windows: another call reads agents/<id> while the end is noted
+    r.start("a1", at=now + 10)
+    r.works("a1", at=now + 11)
+    real = os.replace
+    try:
+        os.replace = raises
+        tries(lambda: r.hands_back("a1", "VERDICT: pass — one", at=now + 20))
+        need(r.story()[1:] == ["start build 1"] and not list(r.home.rglob("*.tmp")), f"an end that could not be noted: {r.story()}")
+        os.replace = real
+        r.hands_back("a1", "VERDICT: pass — one", at=now + 30)
+        r.hands_back("a1", "VERDICT: pass — one", at=now + 40)
+        need(r.story()[1:] == ["start build 1", "end build 1 pass one"], f"ended twice: {r.story()}")
+        r.start("a2", at=now + 50)
+        r.works("a2", at=now + 51)
+        held = [1, 1]
+        os.replace = lambda *a: raises() if held and held.pop() else real(*a)
+        r.hands_back("a2", "VERDICT: pass — two", at=now + 60)
+    finally:
+        os.replace = real
+    need(r.story()[3:] == ["start build 1", "end build 1 pass two"], f"a file held for a moment: {r.story()}")
+    # an ended run whose file in live/ stayed is not ended again after 14 days
+    ended = r.lines()[-1]["run"]
+    write(r.home / "live" / ended, json.dumps({"run": ended, "task": "demo", "stage": "build", "role": "backend", "agent": "a2"}))
+    os.utime(r.home / "live" / ended, (now + 60, now + 60))
+    r.start("a3", at=now + 20 * 86400)
+    need(sum(e["e"] == "end" and e["run"] == ended for e in r.lines()) == 1 and not (r.home / "live" / ended).exists(), "ended again after 14 days")
+
+
+def record_waits(tmp):
+    """With the lock held a helper's ordinary call gives way soon, a hand-back waits; counted on a clock that only sleeping moves."""
+    r, now, clock = Recorder(tmp), 4102473600, [0.0]
+    r.works("a1", "qa", now)
+    kept = time.sleep, time.monotonic
+    waits = []
+    with load_module("breaches").Turn(str(r.home / "lock")):
+        try:
+            time.sleep, time.monotonic = lambda s: clock.__setitem__(0, clock[0] + s), lambda: clock[0]
+            for act in (lambda: r.works("x1", "qa", now + 1), lambda: r.hands_back("a1", "VERDICT: pass", "qa", now + 2)):
+                clock[0] = 0.0
+                try:
+                    act()
+                except OSError:
+                    waits.append(clock[0])
+        finally:
+            time.sleep, time.monotonic = kept
+    need(len(waits) == 2 and waits[0] < 0.5 and waits[1] > 2, f"waited {waits} s for a held lock")
+
+
+def record_keys(tmp):
+    """Keys and passwords in forms bin/gate does not look for; ordinary reasons stay."""
+    r = Recorder(tmp)
+    word = "correcthorse"
+    kept = [k for k in ("Authorization: Bear" + "er " + "a1b2" * 5, "h" + "f_" + "aBcD" * 8 + "xy", "DB_PA" + "SS=foo", "curl -u bo" + "b:" + word + " https://x.org",
+                        "curl --user=bo" + "b:" + word, "the password i" + "s " + word, "id " + "0a1" "b2c3d" * 4) if r.mod.clean(k)]
+    need(not kept, f"kept: {[k[:12] for k in kept]}")
+    for text in ("2 commits, " + "c89" "77dd", "an empty list writes a broken file", "the password is never shown", "all checks pass: 38 of 38",
+                 "the bearer of the name is missing", "sort -u leaves one line"):
+        need(r.mod.clean(text) == text, f"left out: {text}")
+
+
+def record_plain_files(tmp):
+    """A link is not followed and a pipe does not hang the hook or the reader."""
+    if os.name == "nt":
+        return   # links need a right there, and a folder holds no pipes
+    for name in ("t-demo.jsonl", "none.jsonl", "lock", "task"):
+        for kind in ("link", "pipe"):
+            r = Recorder(tmp, f"{kind}-{name[:4]}")
+            r.task("demo", "Demo thing")
+            r.home.mkdir()
+            aim, place = tmp / f"aim-{kind}-{name}", r.home / name
+            write(aim, "# Task: elsewhere\n")
+            if name == "task":
+                place = r.d / "agent" / "tasks" / "demo.md"
+                place.unlink()
+            place.symlink_to(aim) if kind == "link" else os.mkfifo(place)
+            code = ("import json, sys\nfrom importlib.machinery import SourceFileLoader\n"
+                    "from importlib.util import module_from_spec, spec_from_loader\n"
+                    "r = module_from_spec(spec_from_loader('record', SourceFileLoader('record', sys.argv[1])))\n"
+                    "r.__loader__.exec_module(r)\n"
+                    "for c in json.loads(sys.argv[3]):\n    try:\n        r.hook(c, sys.argv[2], True)\n    except OSError:\n        pass\n")
+            calls = json.dumps([r.call("start"), r.call("start", prompt="no task")])
+            for args in (["-c", code, str(BIN / "record"), str(r.d), calls], [str(BIN / "record"), "--project", str(r.d)]):
+                try:
+                    x = subprocess.run([sys.executable, "-B", *args], capture_output=True, timeout=90)
+                except subprocess.TimeoutExpired:
+                    need(False, f"a {kind} at {name} hangs")
+                need(x.returncode == 0, f"a {kind} at {name}: {tail((x.stdout + x.stderr).decode('utf-8', 'replace'))}")
+            need(aim.read_text(encoding="utf-8") == "# Task: elsewhere\n", f"written through the link {name}")
+            if name == "task":   # else r.story() would itself open the link or the pipe
+                need(r.story() == ["start build 1"], f"a title read from a {kind}: {r.story()}")
+            need(name != "t-demo.jsonl" or b"demo  its record cannot be read" in x.stdout, f"the list: {x.stdout}")
+
+
+def check_record_faults(tmp):
+    """What goes wrong around the record: each part runs, and all that failed are named."""
+    failed = []
+    for part in (record_compiled, record_long_texts, record_join, record_once, record_waits, record_keys, record_plain_files):
+        (tmp / part.__name__).mkdir()
+        try:
+            part(tmp / part.__name__)
+        except Exception as e:
+            failed.append(f"{part.__name__}: {type(e).__name__}: {e}")
+    need(not failed, "\n".join(failed))
 
 
 def check_strays(tmp):
@@ -3719,6 +3926,7 @@ CHECKS = [
     ("breaches", check_breaches),
     ("record", check_record),
     ("record-hook", check_record_hook),
+    ("record-faults", check_record_faults),
     ("strays", check_strays),
     ("brief", check_brief),
     ("run-checks", check_run_checks),

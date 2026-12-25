@@ -25,17 +25,21 @@ start, end and gap also hold `run` (12 hex digits), `stage` (build for backend a
 and computes from the order which try a run is. A run open for 14 days without a sign ends as stopped at its last sign.
 Who a helper is: its first call is joined to the start whose call id the harness noted beside the session's transcript
 (agent-<id>.meta.json, the key toolUseId alone; the transcript is never opened); without that note, to the one open
-start of its type in its session; if there are none or several, the run goes to none.jsonl, never to a guess. A helper
-that works again after its end begins a new run; its calls in the 5 seconds after an end were sent before it.
+start of its type in its session, if that type is a role; if there are none or several, the run goes to none.jsonl,
+never to a guess. A helper that works again after its end begins a new run; its calls in the 5 seconds after an end were
+sent before it.
 A start is written when the call that starts a helper passes the hook. If something else refuses that call afterwards,
 its run stays open with no `agent` in live/<run>.
 Kept of what agents write: the reason of the last `VERDICT:` line, one line of at most 200 characters, and the title;
 either is left out when it looks as if it held a key or password. Never a prompt, a command or an answer.
+A task or verdict is looked for in the first 32,000 characters of a prompt and the last 32,000 of a report. Links and what
+is no regular file are neither read nor written.
 Standard library only; Linux, macOS and Windows.
 """
 import json
 import os
 import re
+import stat
 import sys
 import time
 
@@ -45,6 +49,8 @@ MAX_TEXT = 200
 GAP = 15 * 60
 GRACE = 5
 KEEP = 14 * 86400
+LOOK = 32000   # characters of a prompt or report that are searched
+SHORT_WAIT = 0.2   # seconds for the lock where the helper's next call can do the same
 RUN_KEYS = ("run", "task", "step", "stage", "role", "sid")
 KINDS = ("start", "end", "gap", "place", "due", "title", "cut")
 STARTS = ("Agent", "Task")
@@ -52,6 +58,8 @@ STARTS = ("Agent", "Task")
 KEY = (r"sk-ant-|PRIVATE KEY|(?<![A-Za-z0-9])[sr]k[-_][\w-]{16}|(AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{20}|xox[a-z]-"
        r"|glpat-|gh[pousr]_\w{16}|github_pat_|://[^\s/@]*:[^\s/]*@"
        r"|(?i:token|passw(or)?d|pwd|secret([_-]?key)?|api[_-]?key|private[_-]?key)[\"'`]?\]?\s*(:=|=>|=|:)\s*\S"
+       r"|(?i:bearer|basic)\s+[\w.~+/=-]{16}|(hf|npm)_\w{16}|(?i:[_-]pass)\s*[=:]\s*\S|[0-9a-fA-F]{32}"
+       r"|(?<!\S)(-u|--user)[\s=]*[^\s:]+:\S|(?i:passw(or)?d|pwd|passphrase)\s+(is|was)\s+(?!(not|never)\b)\S"
        r"|(?=[\w-]*[a-z])(?=[\w-]*[A-Z])(?=[\w-]*\d)[\w-]{32}")
 
 
@@ -67,20 +75,33 @@ def folder(path):
         if os.path.isfile(os.path.join(g, "HEAD")):
             return os.path.join(g, "pipeline")
         if os.path.isfile(g):  # a worktree or a submodule
-            m = re.match(r"gitdir: (.+)", text_of(g))
+            m = re.match(r"gitdir: (.+)", text_of(g, links=True))
             own = os.path.normpath(os.path.join(d, m.group(1).strip())) if m else ""
             if not os.path.isfile(os.path.join(own, "HEAD")):
                 return ""
-            common = text_of(os.path.join(own, "commondir")).strip()
+            common = text_of(os.path.join(own, "commondir"), links=True).strip()
             return os.path.join(os.path.normpath(os.path.join(own, common)), "pipeline")
         up = os.path.dirname(d)
         d = up if up != d else ""
     return ""
 
 
-def text_of(path, most=64 * 1024):
+def opened(path, mode, links=False):
+    """open() for regular files alone: a link (unless `links`) could lead out of the folder, a pipe would hang the call."""
+    def opener(name, flags):
+        if not links and os.path.islink(name):  # Windows has no O_NOFOLLOW
+            raise OSError(f"{name} is a link")
+        fd = os.open(name, flags | getattr(os, "O_NONBLOCK", 0) | (0 if links else getattr(os, "O_NOFOLLOW", 0)), 0o666)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise OSError(f"{name} is no regular file")
+        return fd
+    return open(path, mode, opener=opener)
+
+
+def text_of(path, most=64 * 1024, links=False):
     try:
-        with open(path, "rb") as f:
+        with opened(path, "rb", links) as f:
             return f.read(most).decode("utf-8-sig", "replace")
     except OSError:
         return ""
@@ -95,18 +116,41 @@ def object_of(path):
     return got if isinstance(got, dict) else None
 
 
+def patient(act, *args):
+    """Windows refuses to replace or remove a file that another call has open: try again for a moment."""
+    for left in reversed(range(20)):
+        try:
+            return act(*args)
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.01)
+
+
 def put(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(data, f)
-    os.replace(tmp, path)
+    try:
+        with opened(tmp, "wb") as f:
+            f.write(json.dumps(data).encode("ascii"))
+        patient(os.replace, tmp, path)
+    except OSError:
+        drop(tmp)
+        raise
+
+
+def drop(path):
+    """Remove a file; one that cannot be removed stays."""
+    try:
+        patient(os.remove, path)
+    except OSError:
+        pass
 
 
 def clean(text):
     """One line of at most 200 characters, '' when it could hold a key."""
     text = re.sub(r"[\s\x00-\x1f\x7f-\x9f\ud800-\udfff]+", " ", str(text)).strip()
-    if re.search(KEY, text):
+    if re.search(KEY, text[:MAX_TEXT + 300]):  # beyond the cut too: half a key is no less one
         return ""
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT - 1].rstrip() + "…"
 
@@ -142,10 +186,15 @@ def load(tool):
     return mod
 
 
-def turn(base):
-    """The lock every writer of the folder takes: a `with` block."""
+def turn(base, wait=None):
+    """The lock every writer of the folder takes: a `with` block. `wait`: seconds, when not those of bin/breaches."""
     os.makedirs(base, mode=0o700, exist_ok=True)
-    return load("breaches").Turn(os.path.join(base, "lock"))
+    tool, path = load("breaches"), os.path.join(base, "lock")
+    if os.path.lexists(path):
+        opened(path, "rb").close()  # refuses a link or a pipe
+    if wait is not None:
+        tool.LOCK_WAIT = wait
+    return tool.Turn(path)
 
 
 # ---- writing; add() and what calls it run inside turn()
@@ -154,20 +203,22 @@ def add(base, name, now, e, **more):
     path = os.path.join(base, f"t-{name}.jsonl" if name else "none.jsonl")
     line = json.dumps({"v": 1, "t": stamp(now), "e": e, **{k: v for k, v in more.items() if v not in (None, "")}},
                       ensure_ascii=False).encode("utf-8")
-    with open(path, "a+b") as f:
+    try:
+        if os.path.getsize(path) + len(line) > MAX_BYTES:  # before the line: one that is written has not failed
+            shorten(path, now)
+    except FileNotFoundError:
+        pass
+    with opened(path, "a+b") as f:
         size = f.seek(0, 2)
         if size:
             f.seek(size - 1)
             if f.read(1) != b"\n":  # a line cut off by a full disk or a crash spoils only itself
                 line = b"\n" + line
         f.write(line + b"\n")
-        size = f.tell()
-    if size > MAX_BYTES:
-        shorten(path, now)
 
 
 def shorten(path, now):
-    with open(path, "rb") as f:
+    with opened(path, "rb") as f:
         rows = f.read().splitlines()
     at, left = len(rows), MAX_BYTES // 2
     while at and left > len(rows[at - 1]):
@@ -181,30 +232,50 @@ def shorten(path, now):
         gone += row.get("lines", 1) if row and row["e"] == "cut" else 1
     said = json.dumps({"v": 1, "t": stamp(now), "e": "cut", "lines": gone - len(keep)}).encode("ascii")
     tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
+    with opened(tmp, "wb") as f:
         f.write(b"\n".join([said, *keep.values(), *rows[at:]]) + b"\n")
-    os.replace(tmp, path)
+    patient(os.replace, tmp, path)
 
 
 def base_of(who):
     return {k: who.get(k) for k in RUN_KEYS}
 
 
-def begin(base, who, now, **live):
-    """A run starts: its line, and its file in live/."""
-    drop_old(base, now)
-    add(base, who.get("task"), now, "start", **base_of(who))
-    path = os.path.join(base, "live", who["run"])
-    put(path, {**{k: v for k, v in base_of(who).items() if v}, **live})
-    os.utime(path, (now, now))
-
-
-def finish(base, who, now, result, why=""):
-    add(base, who.get("task"), now, "end", **base_of(who), result=result, why=why)
+def noted(base, aid, who, write):
+    """agents/ says `who`, then write() adds the line: a note that fails leaves no line to be written again by each later
+    call. When write() fails, agents/ says what it said before."""
+    if not aid:
+        return write()
+    mine = os.path.join(base, "agents", aid)
+    before = object_of(mine)
+    put(mine, who)
     try:
-        os.remove(os.path.join(base, "live", who["run"]))
-    except FileNotFoundError:
-        pass
+        write()
+    except Exception:
+        drop(mine) if before is None else put(mine, before)
+        raise
+
+
+def begin(base, who, now, aid="", **live):
+    """A run starts: its file in live/, and its line. `aid`: the helper, when it is known."""
+    drop_old(base, now)
+    path = os.path.join(base, "live", who["run"])
+
+    def write():
+        put(path, {**{k: v for k, v in base_of(who).items() if v}, **live, **({"agent": aid} if aid else {})})
+        try:
+            os.utime(path, (now, now))
+            add(base, who.get("task"), now, "start", **base_of(who))
+        except Exception:
+            drop(path)
+            raise
+    noted(base, aid, who, write)
+
+
+def finish(base, who, now, result, why="", aid=""):
+    noted(base, aid, dict(base_of(who), ended=now, result=result, why=why),
+          lambda: add(base, who.get("task"), now, "end", **base_of(who), result=result, why=why))
+    drop(os.path.join(base, "live", who["run"]))
 
 
 def sign(base, who, aid, now):
@@ -230,9 +301,12 @@ def drop_old(base, now):
                 continue
             who = object_of(path) or {}
             if kind == "live" and who.get("run"):
-                finish(base, who, last, "stopped")
-                if who.get("agent"):
-                    put(os.path.join(base, "agents", ident(who["agent"])), dict(base_of(who), ended=last, result="stopped"))
+                aid = ident(who.get("agent"))
+                known = object_of(os.path.join(base, "agents", aid)) or {}
+                if known.get("run") == who["run"] and known.get("ended"):  # it has its end, only this file stayed
+                    drop(path)
+                else:
+                    finish(base, who, last, "stopped", aid=aid)
             elif not os.path.exists(os.path.join(base, "live", str(who.get("run")))):
                 os.remove(path)
 
@@ -244,16 +318,23 @@ def role_in(name):
     return name if known and os.path.isfile(os.path.join(PLAYBOOK, "agents", name, "PROFILE.md")) else ""
 
 
+# The patterns below begin at the start of a line or word and bound what may repeat inside another repetition: the time to
+# search grows with the text, not with its square.
+def prompt_of(inp):
+    return str(inp.get("prompt") or "")[:LOOK]
+
+
 def role_of(inp):
     """The role a call starts a helper for: its type, else the first line of a brief."""
-    m = re.search(r"^\W*You are the ([A-Za-z-]+)\b", str(inp.get("prompt") or ""), re.M)
+    m = re.search(r"^[^\w\n]*You are the ([A-Za-z-]+)\b", prompt_of(inp), re.M)
     return role_in(inp.get("subagent_type")) or (role_in(m.group(1)) if m else "")
 
 
 def task_named(prompt, root, cwd):
     """(name, path of the file) of the one task a prompt is about; ('', the path) for a file of another repository."""
-    m = re.search(r"^\W*Task file\W*?:[*_\s`\"'<]*([^`\"'<>\n]+?\.md)\b", prompt, re.M | re.I)
-    found = [m.group(1)] if m else list(dict.fromkeys(re.findall(r"[^\s`\"'<>()]*\bagent[\\/]tasks[\\/][^\s`\"'<>()\\/]+?\.md\b", prompt)))
+    m = re.search(r"^[^\w\n]*Task file\W{0,9}?:[*_\s`\"'<]{0,20}([^`\"'<>\n]{1,1000}?\.md)\b", prompt, re.M | re.I)
+    found = [m.group(1)] if m else list(dict.fromkeys(re.findall(
+        r"(?<![^\s`\"'<>()])[^\s`\"'<>()]*\bagent[\\/]tasks[\\/][^\s`\"'<>()\\/]+?\.md\b", prompt)))
     names = {re.split(r"[\\/]", f)[-1][:-3] for f in found}
     if len(names) != 1:
         return "", ""
@@ -271,24 +352,26 @@ def task_named(prompt, root, cwd):
 
 
 def step_in(prompt):
-    m = re.search(r"^\W*Task file\b.*?\.md\b.*?\bstep (\d{1,4})\b", prompt, re.M | re.I) or \
-        re.search(r"^\W*(?:Design )?Step:? (\d{1,4})(?=\s*(?:[:.,—-]|$))", prompt, re.M | re.I) or \
+    m = re.search(r"^[^\w\n]*Task file\b.{0,1000}?\.md\b.{0,200}?\bstep (\d{1,4})\b", prompt, re.M | re.I) or \
+        re.search(r"^[^\w\n]*(?:Design )?Step:? (\d{1,4})(?=\s*(?:[:.,—-]|$))", prompt, re.M | re.I) or \
         re.search(r"^Report:.*-step(\d{1,4})-", prompt, re.M)
     return int(m.group(1)) if m else None
 
 
 def verdict(message):
     """(pass, fail or '', the reason) of the last verdict line of a report."""
-    found = re.findall(r"^\W*VERDICT\W*?:\W*(pass|fail)\b(?!\s*\|)[ \t]*(.*)$", message, re.M | re.I)
+    if len(message) > LOOK:
+        message = message[-LOOK:].partition("\n")[2]  # from the first whole line on
+    found = re.findall(r"^[^\w\n]*VERDICT[^\w:]*:\W*(pass|fail)\b(?!\s*\|)[ \t]*(.*)$", message, re.M | re.I)
     if not found:
         return "", ""
-    return found[-1][0].lower(), clean(re.sub(r"^[\s*_`:.,;–—-]+|[\s*_`]+$", "", found[-1][1]))
+    return found[-1][0].lower(), clean(found[-1][1].lstrip(" \t\r\xa0*_`:.,;–—-").rstrip(" \t\r\xa0*_`"))
 
 
 def taskless(tool, inp, root):
     """What to say once when a role's helper is about to start without a task, '' for nothing."""
     if tool not in STARTS or not role_of(inp) or not folder(root) or not os.path.isdir(os.path.join(root, "agent", "tasks")) \
-            or any(task_named(str(inp.get("prompt") or ""), root, "")):
+            or any(task_named(prompt_of(inp), root, "")):
         return ""
     return (f"This {role_of(inp)}'s prompt names no task file, so its work would show on no task's path. "
             f"python3 {os.path.join(PLAYBOOK, 'bin', 'brief')} {role_of(inp)} <task file> prints a prompt that does. Told "
@@ -305,7 +388,7 @@ def hook(call, root, went, now=None):
     if aid:
         helper(base, call, aid, inp.get("message") or "" if went and tool == "SubagentHandback" else None, now)
     if went and tool in STARTS and role_of(inp):
-        prompt = str(inp.get("prompt") or "")
+        prompt = prompt_of(inp)
         task, path = task_named(prompt, root, str(call.get("cwd") or ""))
         role = role_of(inp)
         who = {"run": run_of(call.get("tool_use_id")), "task": task, "step": step_in(prompt) if task else None,
@@ -323,8 +406,7 @@ def hook(call, root, went, now=None):
             if who is None and aid:
                 who = join(base, call, aid, "", now)
             if who and not who.get("ended"):
-                finish(base, who, now, "stopped")
-                put(os.path.join(base, "agents", aid), dict(who, ended=now, result="stopped"))
+                finish(base, who, now, "stopped", aid=aid)
 
 
 def stage_of(role):
@@ -354,7 +436,7 @@ def helper(base, call, aid, handed, now):
     if who is None and not role_in(kind) and not os.path.isdir(base):
         return
     result, why = verdict(str(handed)) if handed is not None else ("", "")
-    with turn(base):
+    with turn(base, SHORT_WAIT if handed is None else None):
         who = object_of(mine)  # another call of this helper may have been first
         if who is None:
             who = join(base, call, aid, kind, now)
@@ -365,39 +447,39 @@ def helper(base, call, aid, handed, now):
             if not again and (handed is not None or now - who["ended"] < GRACE):
                 return
             who = dict(base_of(who), run=run_of(None), sid=ident(call.get("session_id")))
-            begin(base, who, now, agent=aid)
-            put(mine, who)
+            begin(base, who, now, aid)
         sign(base, who, aid, now)
         if handed is not None:
-            finish(base, who, now, result, why)
-            put(mine, dict(who, ended=now, result=result, why=why))
+            finish(base, who, now, result, why, aid)
 
 
 def join(base, call, aid, kind, now):
     """The run of a helper seen for the first time, noted in agents/; {} for one that is no part of the pipeline."""
     sid, live = ident(call.get("session_id")), os.path.join(base, "live")
-    noted = object_of(os.path.join(re.sub(r"\.jsonl$", "", str(call.get("transcript_path") or "")), "subagents",
-                                   f"agent-{aid}.meta.json")) or {}
+    meta = object_of(os.path.join(re.sub(r"\.jsonl$", "", str(call.get("transcript_path") or "")), "subagents",
+                                  f"agent-{aid}.meta.json")) or {}
     who = None
-    if noted.get("toolUseId"):
-        who = object_of(os.path.join(live, run_of(noted["toolUseId"])))
-    elif kind and os.path.isdir(live):
+    if meta.get("toolUseId"):
+        who = object_of(os.path.join(live, run_of(meta["toolUseId"])))
+    elif role_in(kind) and os.path.isdir(live):  # another type may be a helper for anything
         free = [w for w in map(object_of, sorted(e.path for e in os.scandir(live)))
                 if w and not w.get("agent") and w.get("sid") == sid and w.get("type") == kind]
         who = free[0] if len(free) == 1 else None
+    mine = os.path.join(base, "agents", aid)
     if who:
         path = os.path.join(live, who["run"])
         last = os.stat(path).st_mtime
+        put(mine, base_of(who))
         put(path, dict(who, agent=aid))
         os.utime(path, (last, last))
-        who = base_of(who)
-    elif role_in(kind):
+        return base_of(who)
+    if role_in(kind):
         who = {"run": run_of(None), "stage": stage_of(kind), "role": kind, "sid": sid}
-        begin(base, who, now, agent=aid)
-    elif not kind:  # a stop of something unknown: a command in the background, say
-        return {}
-    put(os.path.join(base, "agents", aid), who or {})
-    return who or {}
+        begin(base, who, now, aid)
+        return who
+    if kind:  # else a stop of something unknown: a command in the background, say
+        put(mine, {})
+    return {}
 
 
 # ---- reading
@@ -421,7 +503,7 @@ def event(raw):
 def read(path):
     """(the events of a record file, the number of lines that are damaged)"""
     try:
-        with open(path, "rb") as f:
+        with opened(path, "rb") as f:
             rows = [r for r in f.read(2 * MAX_BYTES).split(b"\n") if r.strip()]
     except FileNotFoundError:
         return [], 0
@@ -529,7 +611,11 @@ def main(argv):
     names = sorted(n for n in (os.listdir(base) if os.path.isdir(base) else []) if re.match(r"t-.+\.jsonl$", n))
     spoilt = 0
     for n in names:
-        events, bad = read(os.path.join(base, n))
+        try:
+            events, bad = read(os.path.join(base, n))
+        except OSError as e:  # the other tasks are still shown
+            print(f"{n[2:-6]}  its record cannot be read: {e}")
+            continue
         spoilt += bad
         last = runs(events, signs(base))[-1:]
         print(f"{n[2:-6]}  {title_of(events, n[2:-6])}" + "".join(f"  {clean(r['stage'])}, try {r['try']}: {state(r)}" for r in last))

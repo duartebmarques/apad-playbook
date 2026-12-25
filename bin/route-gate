@@ -1153,11 +1153,19 @@ def load_tool(name, keep=False):
 
 def load_record():
     """bin/record, compiled once and kept beside this hook's state: compiling it takes longer than noting a call."""
+    from importlib.util import cache_from_source
     kept = sys.pycache_prefix
+    made = ""
     try:
         sys.pycache_prefix = os.path.join(state_dir(), "compiled")
+        made = cache_from_source(os.path.join(os.path.dirname(os.path.abspath(__file__)), "record"))
         return load_tool("record", keep=True)
-    except OSError:  # no usable state folder
+    except Exception:  # no usable state folder, or a damaged compiled file, which Python would never make anew
+        sys.pycache_prefix = kept
+        try:
+            os.remove(made)
+        except OSError:
+            pass
         return load_tool("record")
     finally:
         sys.pycache_prefix = kept  # else each later import looks for its compiled file there
@@ -1403,8 +1411,12 @@ def untold(call, tool, inp, lines, fault):
     todo = [s for s in routes_for(tool, inp, lines) if s not in st["read"] and s not in st["told"] and os.path.exists(path_of(s))]
     coord = coordinator_due(call, tool, inp) and COORD not in st["told"]
     broken = bool(fault) and GUARDS_REL not in st["told"]
-    lone = "" if TASKLESS in st["told"] or tool not in ("Agent", "Task") else \
-        load_record().taskless(tool, inp, project_root(str(call.get("cwd") or "")))
+    lone = ""
+    if TASKLESS not in st["told"] and tool in ("Agent", "Task"):
+        try:
+            lone = load_record().taskless(tool, inp, project_root(str(call.get("cwd") or "")))
+        except Exception as e:  # the routes are told all the same
+            fault_record(e)
     st["told"] += todo + ([TASKLESS] if lone else []) + ([COORD] if coord else []) + ([GUARDS_REL] if broken else [])
     tmp = f"{state_file}.{os.getpid()}.tmp"
     with open(tmp, "w") as f:
