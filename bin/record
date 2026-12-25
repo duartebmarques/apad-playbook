@@ -16,8 +16,9 @@ Place: the folder pipeline/ in the repository's common git folder: one for all w
   t-<task>.jsonl, none.jsonl   the record, one JSON object a line, oldest first; none.jsonl: runs without a known task
   live/<run>                   a run that has not ended; the file's time is the helper's last sign, `agent` in it is
                                there once the helper has made its first call; `pid` and `born` name the process of a
-                               script's run (`born`: its mark, by bin/lock); `work` and `head`: where a builder works and
-                               the commit it began at
+                               script's run (`born`: its mark, by bin/lock), `space` the process namespace its number
+                               counts in, where the system has them; `work` and `head`: where a builder works and the
+                               commit it began at
   agents/<agent id>            which run a helper works on ({}: one that is no part of the pipeline)
 A line holds `v` (1), `t` (UTC, YYYY-MM-DDThh:mm:ssZ) and `e`, what happened:
   start  a stage began                                  end  it ended: `result` pass, fail or stopped (none: the
@@ -28,7 +29,8 @@ start, end and gap also hold `run` (12 hex digits), `stage`, `role`, `sid` (the 
 `task` and `step` (a number). `stage` is build for the roles backend and frontend, else the role; for the role scripts it
 is gate (the automatic checks) or hosted (the hosted run, on every system the product is for). A reader skips a line it
 cannot read and counts it, and computes from the order which try a run is. A run open for 14 days without a sign ends as
-stopped at its last sign, and so does a script's run whose process is gone, when the next run begins.
+stopped at its last sign, and so does a script's run whose process is gone, when the next run begins; from
+another process namespace (a container) that cannot be told, and the run stays open.
 Who a helper is: its first call is joined to the start whose call id the harness noted beside the session's transcript
 (agent-<id>.meta.json, the key toolUseId alone; the transcript is never opened); without that note, to the one open
 start of its type in its session, if that type is a role; if there are none or several, the run goes to none.jsonl,
@@ -43,7 +45,8 @@ Which task a script's run belongs to: the one whose place names the branch check
 commit checked out without one. A place is written when a helper that builds (backend, frontend, docs) starts and when it
 hands back, for the folder its prompt names in a line `Work in:`, else the one it runs in. When several tasks were built
 on the branch, and always on the integration branch (main, master, the remote's default; there a place is written at the
-hand-back alone, when the helper committed and no other task was being built), the commit has to be the place's too.
+end alone, when the helper's report names the commit checked out and it is not the one it began at: others commit there
+too), the commit has to be the place's too.
 None or several left: the run goes to none.jsonl.
 Kept of a script's run: the names of the checks that failed, each with its exit code or the like, left
 out like a reason that seems to hold a key; never a command.
@@ -357,10 +360,18 @@ def has_end(base, who):
     return any(e["e"] == "end" and e["run"] == who["run"] for e in events)
 
 
+def space():
+    """The process namespace this process is in: the same number means another process in another one. '' where there are none."""
+    try:
+        return os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return ""
+
+
 def gone(who):
     """Is the process of this open run of a script known to have ended? False for a helper's run and when in doubt."""
     pid = who.get("pid")
-    return type(pid) is int and 0 < pid < 2 ** 31 and not load("lock").runs(pid, who.get("born"))
+    return type(pid) is int and 0 < pid < 2 ** 31 and who.get("space", "") == space() and not load("lock").runs(pid, who.get("born"))
 
 
 # ---- which task a checkout belongs to
@@ -423,16 +434,12 @@ def where(base, who, cwd):
     return branch, head, bool(branch) and shared(path, branch)
 
 
-def built(base, who, at, now):
-    """A builder hands back: where its work is now, as where() said."""
+def built(base, who, at, now, said):
+    """A builder has ended with the report `said`: where its work is now, as where() found it."""
     branch, head, common = at
-    if common:
-        if (object_of(live_file(base, who["run"])) or {}).get("head") in (None, head):
-            return
-        for e in os.scandir(os.path.join(base, "live")):
-            other = object_of(e.path) or {}
-            if other.get("role") in BUILDERS and other.get("task") != who["task"] and now - os.stat(e.path).st_mtime <= GAP:
-                return
+    if common and ((object_of(live_file(base, who["run"])) or {}).get("head") in (None, head) or
+                   not any(head.startswith(x) for x in re.findall(r"\b[0-9a-f]{7,40}\b", said[-LOOK:]))):
+        return
     place(base, who["task"], branch, head, now)
 
 
@@ -467,7 +474,7 @@ def session():
 
 
 def process():
-    return {"pid": os.getpid(), "born": load("lock").born(os.getpid())}
+    return {"pid": os.getpid(), "born": load("lock").born(os.getpid()), "space": space()}
 
 
 class Script:
@@ -659,7 +666,7 @@ def helper(base, call, aid, handed, now):
         sign(base, who, now, agent=aid)
         if handed is not None:
             if at:
-                built(base, who, at, now)
+                built(base, who, at, now, str(handed))
             finish(base, who, now, result, why, aid)
 
 
@@ -676,7 +683,8 @@ def left(base, call, aid, now):
     who = open_run()
     if not who:
         return
-    result, why = verdict(str(call.get("last_assistant_message") or ""))
+    said = str(call.get("last_assistant_message") or "")
+    result, why = verdict(said)
     at = where(base, who, str(call.get("cwd") or ""))
     with turn(base):
         who = open_run()
@@ -684,7 +692,7 @@ def left(base, call, aid, now):
             who = base_of(who)
             sign(base, who, now, agent=aid)
             if at:
-                built(base, who, at, now)
+                built(base, who, at, now, said)
             finish(base, who, now, result, why, aid)
 
 

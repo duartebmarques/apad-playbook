@@ -2265,22 +2265,23 @@ def check_record_places(tmp):
     head = commit(a)
     r.hands_back("c1", "VERDICT: pass", at=now + 71)
     need(tied(a) == "two", "two tasks on a branch, the commit of one")
-    # on the integration branch: the commit handed back, unless nothing was committed or another task was being built
+    # on the integration branch: the commit the report names, unless the helper began at it; anybody may have made another
     r.stops("b1", now + 72)
     n = len(places("one"))
     builds("d1", "one", r.d, at=now + 5000)
-    r.hands_back("d1", "VERDICT: pass", at=now + 5010)
+    r.hands_back("d1", f"Began at {git(r.d, 'rev-parse', 'HEAD')}\nVERDICT: pass", at=now + 5010)
     need(len(places("one")) == n and tied(r.d) == "", "nothing was committed on main")
     builds("d2", "one", r.d, at=now + 5100)
-    builds("d3", "two", b, at=now + 5100)
-    commit(r.d)
-    r.hands_back("d2", "VERDICT: pass", at=now + 5110)
-    need(len(places("one")) == n, "another task was being built")
-    r.hands_back("d3", "VERDICT: pass", at=now + 5111)
-    builds("d4", "one", r.d, at=now + 5200)
-    commit(r.d)
-    r.hands_back("d4", "VERDICT: pass", at=now + 5210)
-    need(tied(r.d) == "one", "the commit handed back on main")
+    mine, top = commit(r.d), commit(r.d)
+    r.hands_back("d2", f"VERDICT: pass — {mine[:9]}, not {top[:6]}", at=now + 5110)
+    need(len(places("one")) == n and tied(r.d) == "", "somebody else's commit on main was tied to the helper's task")
+    builds("d3", "two", b, at=now + 5150)
+    r.hands_back("d3", "VERDICT: pass", at=now + 5151)
+    for i, end in enumerate((r.hands_back, r.ends)):
+        builds(f"d{i + 4}", "one", r.d, at=now + 5200 + i * 100)
+        top = commit(r.d)
+        end(f"d{i + 4}", f"Commit `{top[:7]}`.\nVERDICT: pass", at=now + 5210 + i * 100)
+        need(tied(r.d) == "one", f"the commit reported on main, {end.__name__}")
     commit(r.d)
     need(tied(r.d) == "", "a later commit on main")
     # a script's run: its signs, a long silence, its end; one whose process is gone ends at its last sign when the next begins
@@ -2296,6 +2297,10 @@ def check_record_places(tmp):
     dead.wait()
     write(live, json.dumps(dict(json.loads(live.read_text(encoding="utf-8")), pid=dead.pid)))
     os.utime(live, (now + 8130, now + 8130))
+    known = json.loads(live.read_text(encoding="utf-8"))
+    for other in ("pid:[1]", ""):   # its number counts in another namespace: nothing can be told
+        if other != me["space"]:
+            need(r.mod.gone(known) and not r.mod.gone(dict(known, space=other)), f"a process of the namespace {other!r} was taken for ended")
     rc, out, _ = py("record", "show", "two", "--project", r.d)
     need(rc == 0 and "gate, try 2 (scripts, 30 s): stopped, last sign" in out and f"\n  built on feat/a, {head[:7]}\n" in out, f"show, killed: {out}")
     y = r.mod.Script(str(b), "gate", now + 8200)
@@ -2585,8 +2590,9 @@ def record_once(tmp):
     dead = subprocess.Popen([sys.executable, "-c", ""])
     dead.wait()
     write(left, json.dumps(dict(json.loads(left.read_text(encoding="utf-8")), pid=dead.pid)))
-    for i, text in enumerate(('{"run": 5, "pid": %d}' % dead.pid, '{"run": "x", "pid": %d}' % 10 ** 30, "[]",
-                              '{"run": "x", "stage": "gate", "task": "blocked", "pid": %d}' % dead.pid)):
+    here = f'"space": {json.dumps(r.mod.space())}, "pid": {dead.pid}'
+    for i, text in enumerate(('{"run": 5, %s}' % here, '{"run": "x", "pid": %d}' % 10 ** 30, "[]",
+                              '{"run": "x", "stage": "gate", "task": "blocked", %s}' % here)):
         write(r.home / "live" / f"bad{i}", text)
     (r.home / "t-blocked.jsonl").mkdir()
     y = r.mod.Script(str(r.d), "gate", now + 90)
@@ -2810,6 +2816,9 @@ def check_record_scripts(tmp):
                 except (OSError, ValueError):
                     pass
                 time.sleep(0.05)
+            while len(r.lines()) == n:   # the check runs before its start is noted
+                need(time.monotonic() < end and p.poll() is None, "the start was never noted")
+                time.sleep(0.05)
             p.kill() if hard else p.terminate()
             p.wait(timeout=90)
         finally:
@@ -2843,6 +2852,34 @@ def check_record_scripts(tmp):
     with environ(**env), contextlib.redirect_stdout(io.StringIO()):
         rc = tool.main(["--repo", str(tree), "slow=" + job("import time; time.sleep(1.5)")])
     need(rc == 0 and signs, f"no sign during a run: exit {rc}")
+    # the record can wait for its lock: the checks run before it begins, and the verdict is out before it ends
+    ran, seen, said = tmp / "ran", [], io.StringIO()
+
+    def watched(path):
+        mod = real(path)
+        if path == tool.RECORD:
+            class Watched(mod.Script):
+                def __init__(self, *a):
+                    end = time.monotonic() + 30   # only a check that waits for the record gets here
+                    while not ran.exists() and time.monotonic() < end:
+                        time.sleep(0.05)
+                    seen.append(ran.exists())
+                    super().__init__(*a)
+
+                def end(self, *a):
+                    seen.append("run-checks: OK" in said.getvalue())
+                    super().end(*a)
+            mod.Script = Watched
+        return mod
+    tool.tool = watched
+    with environ(**env), contextlib.redirect_stdout(said):
+        rc = tool.main(["--repo", str(tree), "mark=" + job(f"open({str(ran)!r}, 'w')")])
+    need(rc == 0 and seen == [True, True], f"what the record waited for: exit {rc}, {seen}")
+    told, said = load_module("stages"), io.StringIO()
+    told.record_due = lambda *a: seen.append("stages: OK" in said.getvalue())
+    with contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()):
+        told.main(["main..HEAD", "--project", str(tree)])
+    need(seen == [True] * 3, "the stages due were noted before they were told")
     # a checkout of no task; the stages due, by the branch the range names
     n = len(r.lines())
     checks(good, repo=r.d)

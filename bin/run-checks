@@ -337,20 +337,30 @@ class Noted:
         except Exception as e:
             fault_record(e)
 
-    def begin(self, stages):
-        """stages: {stage: (its checks, their threads)}"""
+    def begin(self, stages, began):
+        """stages: {stage: (its checks, their threads)}; `began`: when the first check was started"""
         mod = self.quietly(tool, RECORD)
         for stage, (names, threads) in stages.items() if mod else ():
-            run = self.quietly(mod.Script, self.repo, stage)
+            run = self.quietly(mod.Script, self.repo, stage, began)
             if run:
                 self.open[stage] = run, names, threads
 
-    def look(self):
-        """End the stages whose checks have ended; a sign for the others."""
+    def ended(self):
+        """[(run, result, reason, time)] of the stages whose checks have ended, for write(); they are open no longer."""
+        done = []
         for stage, (run, names, threads) in list(self.open.items()):
             if not any(t.is_alive() for t in threads):
                 del self.open[stage]
-                self.quietly(lambda: run.end(*self.result(stage, names)))
+                done += self.quietly(lambda: [(run, *self.result(stage, names), time.time())]) or []
+        return done
+
+    def write(self, done):
+        for run, *how in done:
+            self.quietly(run.end, *how)
+
+    def look(self):
+        """End the stages whose checks have ended; a sign for the others."""
+        self.write(self.ended())
         if time.monotonic() - self.signed >= SIGN:
             self.signed = time.monotonic()
             for run, _, _ in self.open.values():
@@ -492,13 +502,15 @@ def main(argv):
         if hasattr(signal, s) and signal.getsignal(getattr(signal, s)) != signal.SIG_IGN:   # nohup stays in force
             signal.signal(getattr(signal, s), signal.default_int_handler)
     try:
-        noted.begin(stages)
+        # the record can wait for its lock or for git: no check starts later for it, and the verdict comes before its end
+        began = time.time()
         for t in threads:
             t.start()
+        noted.begin(stages, began)
         while alive := [t for t in threads if t.is_alive()]:
             alive[0].join(0.5)
-            noted.look()
-        noted.look()
+            if any(t.is_alive() for t in threads):
+                noted.look()
     except KeyboardInterrupt:
         with say_lock:
             stopping.set()
@@ -510,15 +522,20 @@ def main(argv):
                 t.join(30)
         noted.interrupted()
         raise
-    void = voided(repo, sha)
-    if void:
-        raise Error(void)
+    void, done = voided(repo, sha), noted.ended()
     failed = [n for n in names if results.get(n, "crashed")]
-    if failed:
+    if void:
+        print(f"run-checks: ERROR — {void}")
+    elif failed:
         print(f"run-checks: FAIL — {sha[:7]}, {len(failed)} of {len(names)}: {', '.join(failed)}")
-        return 1
-    print(f"run-checks: OK — {sha[:7]}, {len(names)} check{'' if len(names) == 1 else 's'}")
-    return 0
+    else:
+        print(f"run-checks: OK — {sha[:7]}, {len(names)} check{'' if len(names) == 1 else 's'}")
+    sys.stdout.flush()
+    try:
+        noted.write(done)
+    except KeyboardInterrupt:   # the verdict stands
+        pass
+    return 2 if void else 1 if failed else 0
 
 
 def fault_record(e):
