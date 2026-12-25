@@ -64,6 +64,7 @@ and each target is a branch that is neither an integration branch nor a tag and 
 the history or the reflog of the local branch of that name, or of the one being pushed. An explicit
 `--force-with-lease=<branch>:<commit>` passes only when the commit is that same tip; without one, a command that also
 fetches asks. A push that names no branch is judged by `@{push}` and push.default. Whatever cannot be read or resolved asks.
+Where that line of agent/RULES.md stands but no permission covers the repository of a leased push, the question says so.
 Its limit: this shows that the clone had those commits on that branch, not who made them. Another's branch that was
 checked out or merged here counts as own, worktrees of one clone share their branches, and agents and the user share one
 identity, so no author is looked at. A clone of its own, or an expired reflog, asks. A fetch by another process, or by a
@@ -191,6 +192,7 @@ ROWS = [
      "pattern": _PUSH + r"(--force\S*|-[46dnquv]*f\w*|--mirror|\+\S+)(\s|$)",
      "except": r"\s(--dry-run|-[46dfquv]*n\w*)(\s|$)",
      "lifted_by": "lease-own-topic",  # a question too: yes passes the line; here the scope of a project permission
+     "seen_by": "missing-permission",  # its text, if any, replaces "seen"
      "seen": "this push overwrites what the remote holds", "why": _REWRITE_WHY,
      "instead": "push to a new branch, or let the user approve this push"},
     {"id": "CO6", "name": "remote deletion", "action": "ask",
@@ -282,6 +284,9 @@ def repository(url):
     return re.sub(r"\.git$", "", f"{m.group(1)}/{m.group(2)}".lower()) if m and ".." not in m.group(2) else ""
 
 
+LEASE_RULE = re.compile(r"^- allowed:.*--force-with-lease", re.M)  # the line of agent/RULES.md a permission rests on
+
+
 def permission_fault(entry, rules):
     """What is wrong with a permission, or None: it loosens a rule, so it must be exactly the known form.
     `rules`: the text of the agent/RULES.md beside it."""
@@ -295,7 +300,7 @@ def permission_fault(entry, rules):
         return "needs 'remotes' as 1 to 8 repositories written <host>/<owner>/<repository>"
     if entry["recorded"] != "agent/RULES.md":
         return "needs 'recorded' as agent/RULES.md"
-    if re.search(r"^- allowed:.*--force-with-lease", rules, re.M):
+    if LEASE_RULE.search(rules):
         return None
     return "has no line `- allowed: ...` naming `--force-with-lease` in agent/RULES.md"
 
@@ -1007,6 +1012,31 @@ def own_topic_lease(ln, lines, control, cwd, root, named):
     return True
 
 
+def missing_permission(ln, lines, control, cwd, root, own):
+    """Why a leased push is asked although agent/RULES.md allows it: the permission this hook reads is missing. '' when
+    the rule or the lease is, or when the permission is there. `own`: the permissions of the working tree."""
+    rest = [w for w in ln.words[2:] if not LEASE_OPTIONS.match(w)]
+    if not root or not any(w.startswith("--force-with-lease") for w in ln.words) or any(w[:1] in ("-", "+") for w in rest) or \
+            not LEASE_RULE.search(text_of(os.path.join(root, "agent", "RULES.md"))):
+        return ""
+    d = folder_of(ln, lines, control, cwd)
+    remote = rest[0] if rest else current_target(d)[0] if d else ""
+    if "/" in remote:
+        to = {repository(remote)}
+    else:
+        urls = git_out(d, "remote", "get-url", "--push", "--all", remote) if d and remote else None
+        to = {repository(u.strip()) for u in urls.split("\n")} if urls else set()  # empty: it cannot be told
+
+    def cover(permissions):
+        listed = {r.lower() for p in permissions for r in p["remotes"]}
+        return listed and to <= listed
+    if cover(committed_guards(root)[1]):
+        return ""
+    lacks = "the permission in agent/guards.json is not on the integration branch of origin, as last fetched" if cover(own) else \
+        "agent/guards.json has no permission for this repository"
+    return f"agent/RULES.md allows it with a lease, but {lacks}, so it is asked each time"
+
+
 def scratch_repository(ln, lines, cwd):
     """True when a git command other than a push surely runs under the system's temp folder, in a test's repository: its own
     `-C` says so, or the call's folder is there and nothing in the command changes folder."""
@@ -1025,7 +1055,7 @@ def scratch_repository(ln, lines, cwd):
 def guard_hits(rows, lines, path, judge=lambda question, ln: False):
     """The rows the command's lines (or the path an editor tool writes) hit, in table order. `judge` answers what the
     text alone does not: the question of `lifted_by`, whose yes passes a line, and the one of `only`; a text as its answer to
-    `only` is yes, and replaces what the row says it saw. A row that fails loses no other."""
+    `only` is yes, and replaces what the row says it saw, as a text for `seen_by` does. A row that fails loses no other."""
     hits = []
     for row in rows:
         pat = row.get("pattern")
@@ -1040,7 +1070,7 @@ def guard_hits(rows, lines, path, judge=lambda question, ln: False):
                 found = next((yes for ln in lines if re.search(pat, ln.text)
                               and not (row.get("except") and re.search(row["except"], ln.text))
                               and not (row.get("lifted_by") and judge(row["lifted_by"], ln))
-                              for yes in [not row.get("only") or judge(row["only"], ln)] if yes), False)
+                              for yes in [row.get("seen_by") and judge(row["seen_by"], ln) or not row.get("only") or judge(row["only"], ln)] if yes), False)
         except Exception as e:
             fault_record(e)
             continue
@@ -1057,7 +1087,7 @@ def find_hits(tool, inp, cwd):
     if not lines and not path:
         return [], "", None, lines
     root = project_root(cwd)
-    own, _, named, fault = project_guards(root)
+    own, permitted, named, fault = project_guards(root)
     global git_until
     git_until = time.monotonic() + GIT_SECONDS
     base = os.path.abspath(root).replace("\\", "/").rstrip("/") + "/" if root else ""
@@ -1071,6 +1101,9 @@ def find_hits(tool, inp, cwd):
                 return scratch_repository(ln, lines, cwd)
             if question == "integration-branch":
                 return forces_integration(ln, lines, control, cwd, root, named)
+            if question == "missing-permission":
+                why = missing_permission(ln, lines, control, cwd, root, permitted)
+                return f"this push overwrites what the remote holds. {why}" if why else ""
             return own_topic_lease(ln, lines, control, cwd, root, named)
         except Exception as e:  # unsure: a refusal stands, and so do the rows that ask
             if not isinstance(e, NoAnswer):

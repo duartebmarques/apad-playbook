@@ -31,7 +31,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   17 broken files each told once, with the generic and the valid rows still in force; --rows;
   its one permission: a lease-protected push to an own topic branch passes; a bare force, `+`, --mirror, a tag, another's branch, another repository or address, an unresolved branch or folder still asks; a broad,
   unrecorded or unreadable entry loosens nothing and is told; the integration branch (main, master, the remote's default,
-  one the project names) is refused for every form of force and deletion, with the permission too;
+  one the project names) is refused for every form of force and deletion, with the permission too; a rule without its permission: the question says so;
   bin/breaches: a line per action without the command, clones together, `add` and its refusals, the counts, the session
   line within 300 characters, 8 writers at once, the size cap, and a refusal that stands when the counter breaks;
   bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
@@ -1067,6 +1067,29 @@ def check_guard_permission(tmp):
     def asks(cmd, cwd=proj):
         return verdict(cmd, cwd) == "ask"
     need(asks(f"{lease} origin topic"), "a lease push passed without a permission")
+
+    def reason(cmd, cwd=proj):
+        """What the question says it saw."""
+        rc, said, err = gate_call(tmp, cmd, cwd=cwd, env=env)
+        m = re.match(r"ask Ask the user \(CO6 force-push\): (this push overwrites what the remote holds.*?)\. It can destroy", said)
+        need(rc == 0 and m and not err, f"{cmd!r}: exit {rc}, {said!r} {tail(err)}")
+        return m.group(1)[len("this push overwrites what the remote holds"):]
+    # a rule that allows it, without the permission this hook reads: the question says why it is asked all the same
+    none, unshared = "has no permission for this repository", "is not on the integration branch of origin, as last fetched"
+    elsewhere = dict(grant, remotes=["example.test/else/x"])
+    for local, shared, rules, want in ((None, None, rule, none), (elsewhere, elsewhere, rule, none), (grant, None, rule, unshared),
+                                       (grant, elsewhere, rule, unshared), (None, None, "- allowed: pushing\n", ""), (None, grant, rule, "")):
+        put(shared)
+        put(local, rules, share=False)
+        for cmd in (f"{lease} origin theirs", f"cd {proj.as_posix()} && {lease} origin theirs"):
+            said = reason(cmd)
+            need(want in said and bool(want) == ("agent/RULES.md allows" in said), f"{cmd!r} with {local}, {shared}, {rules!r}: {said!r}, want {want!r}")
+        for cmd in ("git push -f origin theirs", f"{lease} --force origin theirs", f"{lease} origin +theirs"):
+            need(not reason(cmd), f"the rule allows no push without a lease: {cmd!r}: {reason(cmd)!r}")
+    put(None)
+    need(none in reason(f"cd $d && {lease}"), "a push from an unknown folder is not told that no permission exists")
+    put(grant)
+    need(not reason(f"cd $d && {lease}"), "a push from an unknown folder is told what nobody can know")
     # what the working tree says grants nothing, also when committed on the current branch
     put(None, "")
     put(grant, share=False)
