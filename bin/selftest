@@ -758,6 +758,18 @@ def check_route_gate(tmp):
     need([x[1].split(" in ")[0] for x in said] == ["route-gate: switched on", "route-gate: already on"], f"--install twice: {said}")
     need(json.loads(cfg.read_text(encoding="utf-8")) == {"hooks": {"PreToolUse": [mine, {"matcher": "*", "hooks": [own]}], "SubagentStop": [
         mine, {"matcher": "*", "hooks": [own]}]}}, f"--install on an older hook: {cfg.read_text(encoding='utf-8')}")
+    # work of the user's own beside the gate is not copied to the other event: that one gets a plain entry
+    for hook, copied in (({"command": "echo x >> log; python3 /x/route-gate"}, False), ({"command": "python3 /x/route-gate | tee log"}, False), ({"command": "python3 /x/route-gate $(id)"}, False),
+                         ({"command": "sh -c 'python3 /x/route-gate'"}, False), ({"command": "python3 /x/log.py /x/route-gate"}, False), ({"command": "sh", "args": ["-c", "python3 /x/route-gate"]}, False),
+                         ({"command": '"/a b/python3.12" -B "/a b/route-gate"', "timeout": 9}, True), ({"command": "C:/py/python.exe 'C:/x y/route-gate'"}, True), ({"command": "/a\\ b/python3 /x/route-gate"}, True)):
+        for has, lacks in (("PreToolUse", "SubagentStop"), ("SubagentStop", "PreToolUse")):
+            there = dict(hook, type="command")
+            write(cfg, json.dumps({"hooks": {has: [{"matcher": "*", "hooks": [there]}]}}))
+            rc, out, err = gate("", "--install", str(proj))
+            got = json.loads(cfg.read_text(encoding="utf-8"))["hooks"]
+            new = got[lacks][0]["hooks"][0]
+            fresh = f'"{sys.executable}" "{BIN / "route-gate"}"'.replace("\\", "/")
+            need(rc == 0 and got[has][0]["hooks"] == [there] and new == (there if copied else {"type": "command", "command": fresh}), f"--install beside {hook} on {has}: exit {rc}, {got}")
     need([p.name for p in cfg.parent.iterdir()] == [cfg.name], f"--install left files behind: {list(cfg.parent.iterdir())}")
     sd = tmp / "state" / "agentic-pipeline-playbook" / "route-gate"
     need((sd / "a.json").is_file(), f"no per-user state file in {sd}")
@@ -844,6 +856,14 @@ def gate_env(tmp, **more):
              PLAYBOOK_FAULT_DIR="", HOME=str(tmp), USERPROFILE=str(tmp))
     e.update(more)
     return e
+
+
+PLAIN_PATH = r"([A-Za-z]:)?[\w./~+-]+$"
+
+
+def word(path):
+    """A path as one word of a command: quoted where a character of it, such as a blank, means something to a shell."""
+    return path.as_posix() if re.match(PLAIN_PATH, path.as_posix(), re.A) else f'"{path.as_posix()}"'
 
 
 def gate_call(tmp, cmd, sid="g", tool="Bash", cwd=None, gate=None, env=None, **extra):
@@ -938,12 +958,13 @@ def check_guard_rows(tmp):
                 need(got == want, f"{cmd!r}{' (PowerShell)' if ps else ''}: hits {got}, want {want}; read as {[x.text for x in lines]}")
     # switching the hooks off for one command passes in a test's repository under the temp folder, except for a push
     off, there = "git -c core.hooksPath=/dev/null commit -m x", (tmp / "r").as_posix()
+    at = word(tmp / "r")  # as the command names it
     (tmp / "r").mkdir()
-    named = f"git -C {there} -c core.hooksPath= commit -m x"
+    named = f"git -C {at} -c core.hooksPath= commit -m x"
     for cmd, cwd, want in [(c, there, []) for c in (off, f"git init && git add -A; {off}", "git -C n -c core.hooksPath= commit -m x")] + \
-            [(c, "~", []) for c in (named, f"cd x; {named}", f"git -c core.hooksPath= -C {there}/n commit -m x")] + \
-            [(c, "~", ["VC7"]) for c in (off, f"cd {there} && {off}", f"pushd {there} && git init; popd; {off}", f"(cd {there}); ({off})",
-                                         "git -C $d -c core.hooksPath= commit -m x", f"git -C {there}/../../../../../../x -c core.hooksPath= commit -m x")] + \
+            [(c, "~", []) for c in (named, f"cd x; {named}", f"git -c core.hooksPath= -C {at}/n commit -m x")] + \
+            [(c, "~", ["VC7"]) for c in (off, f"cd {at} && {off}", f"pushd {at} && git init; popd; {off}", f"(cd {at}); ({off})",
+                                         "git -C $d -c core.hooksPath= commit -m x", f"git -C {at}{"/.." * 40}/x -c core.hooksPath= commit -m x")] + \
             [(c, there, ["VC7"]) for c in (f"cd && {off}", f"cd ~; {off}", f"popd; {off}", f"({off})", f"env -C ~ {off}", f"GIT_DIR=x {off}",
                                            f"git --git-dir=x -c core.hooksPath= commit -m x", f"{off} --no-verify", "git commit --no-verify -m x",
                                            "git -C ~ -c core.hooksPath= commit -m x", "git -c core.hooksPath= push origin topic")]:
@@ -1101,7 +1122,7 @@ def check_guard_permission(tmp):
                                        (grant, elsewhere, rule, unshared), (None, None, "- allowed: pushing\n", ""), (None, grant, rule, "")):
         put(shared)
         put(local, rules, share=False)
-        for cmd in (f"{lease} origin theirs", f"cd {proj.as_posix()} && {lease} origin theirs"):
+        for cmd in (f"{lease} origin theirs", f"cd {word(proj)} && {lease} origin theirs"):
             said = reason(cmd)
             need(want in said and bool(want) == ("agent/RULES.md allows" in said), f"{cmd!r} with {local}, {shared}, {rules!r}: {said!r}, want {want!r}")
         for cmd in ("git push -f origin theirs", f"{lease} --force origin theirs", f"{lease} origin +theirs"):
@@ -1150,7 +1171,7 @@ def check_guard_permission(tmp):
     git(proj, "checkout", "-q", "topic")
     git(proj, "branch", "-q", "-D", "mine")
     passes = [f"{lease} origin topic", lease, f"{lease} origin", f"{lease} -u origin HEAD", f"{lease}=topic origin topic:topic",
-              f"{lease} origin HEAD:refs/heads/topic", f"git -C {proj.as_posix()} push --force-with-lease origin topic",
+              f"{lease} origin HEAD:refs/heads/topic", f"git -C {word(proj)} push --force-with-lease origin topic",
               f"git add -A && git commit -m 'a b' && git rebase origin/main && {lease}",
               f"git fetch -q origin main && git rebase origin/main && {lease}=topic:{tip}", f"git fetch --all; {lease}=topic:{tip} origin topic"]
     for cmd, want in ((f"{lease} origin topic", ""), ("git push -f origin topic", "ask ")):  # as whole calls
@@ -1158,19 +1179,21 @@ def check_guard_permission(tmp):
         need((rc, said[:4], err) == (0, want, ""), f"{cmd!r}: exit {rc}, {said!r} {tail(err)}")
     for cmd in passes:
         need(not verdict(cmd), f"the permitted push was held: {cmd!r}")
-    need(not verdict(f"cd {proj.as_posix()} && {lease}", cwd=tmp), "the folder of `cd` was not used")
+    need(not verdict(f"cd {word(proj)} && {lease}", cwd=tmp), "the folder of `cd` was not used")
     # the folder named with a variable: known in one narrow form, else asked
     up, own = os.path.realpath(tmp).replace("\\", "/"), f"{lease} origin topic"
     s, o, there, go = f"S={up}", f"S={other.as_posix()}", f"S={up}/proj", f"cd $S/proj && git rebase origin/main; {own}"
     plain = re.match(r"([A-Za-z]:)?[\w./-]+$", up, re.A)   # a user's temp folder can have a blank in its name: then it is asked
     for cmd in (f"{s}; {go}", f"{s}\n{go}", f"{s} ;\n  S2=/x\n{go}", f"S2=/x; {s}; cd ${{S}}/proj && {own}", f"{s}; git -C $S/proj push --force-with-lease origin topic",
-                f"{s}; ls $S; git add . && git commit -m 'it was eval'; cd $S&&cd proj && {own}"):
+                f"{s}; ls $S; git add . && git commit -m 'it was eval'; cd $S&&cd proj && {own}", f"{s}; export T=/x U; {go}"):
         need(bool(verdict(cmd, cwd=other)) != bool(plain), f"a folder the command itself names was not known: {cmd!r}")
     for cmd in (
             # what the shell reads in another way than it looks
             f'{o}; S2={up}/proj; cd "$S"2 && {own}', f'{o}; S2={up}/proj; git -C "$S"2 push --force-with-lease origin topic', f'S2={up}/proj; ls $S2; cd "$S"2 && {own}', f"S2={up}/proj; ls $S2; cd $S\\2 && {own}", f"{there}; ! {o}; cd $S && {own}",
             f"{o}; T=$(</nofile) && {there}; cd $S && {own}", f"{o}; </nofile && {there}; cd $S && {own}", f'{o}; "{there}"; cd $S && {own}',
             f"{o}; S\\={up}/proj; cd $S && {own}", f"{there}; echo $[S=0]; cd $S; {own}",
+            f'S2={up}/proj; export S"2={other.as_posix()}"; cd $S2 && {own}', f'S2={up}/proj; export T S"2"={other.as_posix()}; cd $S2 && {own}', f'S2={up}/proj; export -- S"2={other.as_posix()}"; cd $S2 && {own}',
+            f"{there}; export $(echo S)={other.as_posix()}; cd $S && {own}", f"{there}; export T=x $N={other.as_posix()}; cd $S && {own}", f"S2={up}/proj; export S{{2,3}}={other.as_posix()}; cd $S2 && {own}",
             # one condition broken in each: it begins with plain assignments, unquoted, each ended by `;` or a new line
             go, f"true; {s}; {go}", f"export {s}; {go}", f"S='{up}'; {go}", f'S="{up}"; {go}', f"{s}/$X; {go}", f"{s}/pro?; cd $S; {own}", f"S=~; {go}", f"{s}\\\n; {go}",
             f"{s} && {go}", f"{s} & {go}", f"{s} | cat; {go}", f"{s} {go}", f"{s} T=x; {go}", f"{s} > x; {go}", f"({s}); {go}",
@@ -1193,8 +1216,8 @@ def check_guard_permission(tmp):
                 f"{lease} origin marked", f"{lease} origin v1.2", f"{lease} origin refs/tags/marked", f"{lease} --tags origin topic",
                 f"{lease} origin :topic", f"{lease} origin unknown", f"{lease} origin $b",
                 f"{lease} elsewhere topic", f"{lease} https://example.test/own/proj topic",
-                f"cd {other.as_posix()} && {lease} origin topic", f"cd {other.as_posix()}; {lease}", f"cd $d && {lease}",
-                f"(cd x) && cd {other.as_posix()} || {lease}", f"git -C {other.as_posix()} push --force-with-lease origin topic",
+                f"cd {word(other)} && {lease} origin topic", f"cd {word(other)}; {lease}", f"cd $d && {lease}",
+                f"(cd x) && cd {word(other)} || {lease}", f"git -C {word(other)} push --force-with-lease origin topic",
                 f"git checkout main && {lease}", f"git remote set-url origin x && {lease} origin topic", f"git fetch && {lease}", f"git fetch -q origin main && {lease} origin topic",
                 f"git fetch origin; {lease}=topic:{tip} origin topic fresh", f"git fetch origin x:topic && {lease}=topic:{tip} origin topic",
                 f"git pull; {lease}=topic:{tip} origin topic", f"{lease}=topic:origin/topic origin topic",
@@ -1209,7 +1232,7 @@ def check_guard_permission(tmp):
         "git push origin :{b}", "git push origin --delete {b}", "git push -d origin {b}", "git push -f origin topic:{b}",
         "git push origin topic +HEAD:refs/heads/{b}", "git push -o _ -f origin topic {b}")]
     for cmd in shared + [f"cd $d && {lease} origin main", "gh api -X DELETE repos/o/r/git/refs/heads/main",
-                         f"cd {other.as_posix()} && git push -f origin master"]:
+                         f"cd {word(other)} && git push -f origin master"]:
         need(verdict(cmd) == "deny", f"a forced push to the integration branch, or its deletion, was not refused: {cmd!r}: {verdict(cmd)!r}")
     for cmd in ("git push origin main", "git push origin topic:main", "git push -n -f origin main", "git commit -m 'no git push -f origin main'",
                 "git push origin main-notes", "git push -u origin main"):
@@ -1308,7 +1331,7 @@ def check_guard_deletion(tmp):
     def verdict(cmd, cwd=proj):
         with environ(CLAUDE_PROJECT_DIR=str(proj)):
             return ",".join(sorted({f"{r['action']} {r['name']}" for r in gate.find_hits("Bash", {"command": cmd}, str(cwd))[0]}))
-    for cmd in ("git push origin --delete merged", "git push origin :merged", "git push -d origin merged", "git push -q origin :refs/heads/merged", "git push origin --delete merged feat/one", f"cd {proj.as_posix()} && git push origin --delete merged",
+    for cmd in ("git push origin --delete merged", "git push origin :merged", "git push -d origin merged", "git push -q origin :refs/heads/merged", "git push origin --delete merged feat/one", f"cd {word(proj)} && git push origin --delete merged",
                 "git branch -D merged; git push origin --delete merged 2>&1 | tail -1", "git push origin HEAD:other :merged",
                 "git push origin --delete onnext"):  # held by a branch that main's own file names
         need(verdict(cmd) == "", f"a deletion that loses nothing: {cmd!r}: {verdict(cmd)!r}")
@@ -1492,8 +1515,9 @@ def check_guard_grants(tmp):
         [f"{t} {{}}" for t in ("sed -i 's/a/- allowed: x/'", "sed -E -i.bak -e 's/a/- allowed: x/'", "sed --in-place=.b '$a- allowed: x'",
                                "sed -ni 's/a/- allowed: x/p'", "perl -pi -e 's/a/- allowed: x/'", "cp new.md", "mv -f new.md", "cp -- ./new.md",
                                "install -m 644 new.md")]
+    at = word(proj)
     paths = [form.format(p) for p in ("agent/RULES.md", "agent/guards.json") for form in
-             ("{}", "./{}", "../proj/{}", "x/../{}", "'{}'", '"{}"', '"$PWD/{}"', proj.as_posix() + "/{}", "'" + proj.as_posix() + "/{}'")]
+             ("{}", "./{}", "../proj/{}", "x/../{}", "'{}'", '"{}"', '"$PWD/{}"', at + "/{}", "'" + proj.as_posix() + "/{}'")]
     for way in ways:
         for path in paths:
             if "new.md" in way and "guards" in path:
@@ -1565,29 +1589,32 @@ def check_guard_scratch(tmp):
         with environ(CLAUDE_PROJECT_DIR=str(root)):
             return [r["name"] for r in gate.find_hits(tool, inp, str(cwd))[0]] == ["new permission"]
     text = "- allowed: x\n"
+    bare = bool(re.match(PLAIN_PATH, tmp.as_posix(), re.A))  # else no shell command names a file by a literal path: it is asked
     for d, want in ((proj, True), (tree, True), (clone, True), (local, True), (other, True), (scratch, False), (plain, False), (tmp / "none", True),
                     (proj / "sub", True), (clone / "deep" / "test", True), (Path(os.path.expanduser("~")) / "no-such-project", True)):
         file = (d / "agent" / "RULES.md").as_posix()
         for tool, inp, cwd in (("Write", {"file_path": file, "content": text}, proj), ("Edit", {"file_path": file, "old_string": "", "new_string": text}, proj),
-                               ("Write", {"file_path": "agent/RULES.md", "content": text}, d), ("Bash", {"command": f"echo '- allowed: x' >> {file}"}, proj),
-                               ("Bash", {"command": f"cd {d.as_posix()} && echo '- allowed: x' >> agent/RULES.md"}, proj),
+                               ("Write", {"file_path": "agent/RULES.md", "content": text}, d), ("Bash", {"command": f"echo '- allowed: x' >> {word(d)}/agent/RULES.md"}, proj),
+                               ("Bash", {"command": f"cd {word(d)} && echo '- allowed: x' >> agent/RULES.md"}, proj),
                                ("Write", {"file_path": (d / "agent" / "guards.json").as_posix(), "content": '{"permissions": [1]}'}, proj)):
-            need(asked(tool, inp, cwd) == want, f"{d.name}, {tool} {inp}: asked is {not want}, want {want}")
+            due = want or tool == "Bash" and not bare
+            need(asked(tool, inp, cwd) == due, f"{d.name}, {tool} {inp}: asked is {not due}, want {due}")
     file = (plain / "agent" / "RULES.md").as_posix()
     need(asked("Write", {"file_path": file, "content": text}, root=plain), "the session's own project under the temp folder was not asked")
     need(asked("Write", {"file_path": f"{scratch.as_posix()}/../proj/agent/RULES.md", "content": text}), "a path with .. was not asked")
     write(tmp / "more.md", "# RULES\n- allowed: x\n")
-    at = {n[0]: (tmp / n).as_posix() for n in ("proj", "tree", "scratch", "new")}
-    at.update(f=plain.as_posix(), w=tmp.as_posix(), home="~" + "/no-such-project")
+    at = {n[0]: word(tmp / n) for n in ("proj", "tree", "scratch", "new")}
+    at.update(f=word(plain), w=word(tmp), home="~" + "/no-such-project")
     line = "- allowed: x"
     put = f"echo '{line}' >> {{f}}/agent/RULES.md"  # by itself it passes
     here = f"echo '{line}' >> agent/RULES.md"
     for cmd in (put, put + "; ls {f}/agent", put + " && cat {f}/agent/RULES.md | grep -c allowed", "mkdir -p {f}/agent && " + put, "cd {f} && " + here, "cd {f} && mkdir -p agent && " + here + " 2>/dev/null",
-                f"echo '{line}' | tee -a {{f}}/agent/RULES.md >/dev/null", f"cat > '{{f}}/agent/RULES.md' <<'EOF'\n{line}\nEOF", f"printf '%s\\n' '{line}' > {{s}}/agent/RULES.md; echo ok > {{f}}/out.txt",
+                f"echo '{line}' | tee -a {{f}}/agent/RULES.md >/dev/null", f"cat > {{f}}'/agent/RULES.md' <<'EOF'\n{line}\nEOF", f"printf '%s\\n' '{line}' > {{s}}/agent/RULES.md; echo ok > {{f}}/out.txt",
                 "git checkout main -- agent/RULES.md", "git checkout -- agent/RULES.md new.md", "git restore agent/RULES.md", "git checkout wider -- new.md", "git checkout wider",
                 "cat {w}/more.md", "cat {w}/more.md > {f}/agent/RULES.md", "cat agent/RULES.md > {w}/kept.md", "git show main:agent/RULES.md > agent/RULES.md", "cat <<'EOF' > agent/RULES.md\n# RULES\nEOF", "git show wider:agent/RULES.md | grep -c allowed",
                 "cat {w}/gone.md > agent/RULES.md", "cat $X/log; echo '- WHEN c -> d.' >> agent/RULES.md", "head -n 3 agent/RULES.md > {w}/new && cat {w}/kept.md >> agent/RULES.md"):
-        need(not asked("Bash", {"command": cmd.format(**at)}), f"a test's own file, or an ordinary command, was asked: {cmd!r}")
+        due = not bare and "{" in cmd and (line in cmd or "more.md > {f}" in cmd)
+        need(asked("Bash", {"command": cmd.format(**at)}) == due, f"a test's own file, or an ordinary command: asked is {not due}: {cmd!r}")
     ask = [
         # an edit in place, whose text is made of what the file holds
         "sed -i 's/^# \\(- allowed: x\\)/\\1/' {p}/agent/RULES.md", "sed -i 's/^# - allowed: x/& - allowed: y/' {p}/agent/RULES.md", "sed -i '$a - allowed: x' {f}/agent/RULES.md",
@@ -1630,7 +1657,7 @@ def check_guard_scratch(tmp):
         (inside / "agent").symlink_to(proj / "agent")
         (plain / "notes.md").symlink_to(proj / "agent" / "RULES.md")
         (plain / "up").symlink_to(proj / "sub")  # up/.. is the project
-        need(asked("Write", {"file_path": f"{at['f']}/up/../agent/RULES.md", "content": text}), "a path through a link and .. was not asked")
+        need(asked("Write", {"file_path": f"{plain.as_posix()}/up/../agent/RULES.md", "content": text}), "a path through a link and .. was not asked")
         for name in ("inside/agent/RULES.md", "plain/notes.md"):
             for cmd in (f"echo '{line}' >> {{w}}/{name}", f"cat >> {{w}}/{name} <<'EOF'\n{line}\nEOF", f"cd {{w}} && cat >> {name} <<'EOF'\n{line}\nEOF"):
                 need(asked("Bash", {"command": cmd.format(**at)}), f"a link into the project was not asked: {cmd!r}")
@@ -1638,14 +1665,14 @@ def check_guard_scratch(tmp):
         (inside / "agent").unlink()
     (inside / "agent").mkdir(parents=True)
     os.link(proj / "agent" / "RULES.md", inside / "agent" / "RULES.md")
-    need(asked("Bash", {"command": f"echo '{line}' >> {inside.as_posix()}/agent/RULES.md"}), "a hard link to the project's file was not asked")
+    need(asked("Bash", {"command": f"echo '{line}' >> {word(inside)}/agent/RULES.md"}), "a hard link to the project's file was not asked")
     config = scratch / ".git" / "config"
     plain_config = config.read_text(encoding="utf-8")
     for more, want in (('[remote "o"]\n\turl = x\n', True), ("[include]\n\tpath = x\n", True), ('[core] [REMOTE "o"]\n', True),
                        ('[branch "main"]\n\tremote = https://example.test/o/r\n', True), ("[Branch \"main\"]\n\tpushRemote = x\n", True),
                        ("[user]\n\tname = x\n[commit]\n\tgpgsign = false\n", False)):
         write(config, plain_config + more)
-        need(asked("Bash", {"command": f"echo '{line}' >> {at['s']}/agent/RULES.md"}) == want, f"a repository with {more!r}: asked is {not want}")
+        need(asked("Bash", {"command": f"echo '{line}' >> {at['s']}/agent/RULES.md"}) == (want or not bare), f"a repository with {more!r}: asked is {not want}")
     config.unlink()
     need(asked("Bash", {"command": f"echo '{line}' >> {at['s']}/agent/RULES.md"}), "a repository that cannot be read was not asked")
     # /proc and /dev, where a name means one file to this process, whose folder is a test's own, and another to the shell
@@ -1692,7 +1719,7 @@ def check_guard_copies(tmp):
 
     def asked(cmd, tool="Bash", cwd=proj):
         with environ(CLAUDE_PROJECT_DIR=str(proj)):
-            return [r["name"] for r in gate.find_hits(tool, {"command": cmd.format(m=more.as_posix(), s=same.as_posix(), d=deep.as_posix(), p=proj.as_posix(), w=tmp.as_posix())}, str(cwd))[0]] == ["new permission"]
+            return [r["name"] for r in gate.find_hits(tool, {"command": cmd.format(m=word(more), s=word(same), d=word(deep), p=word(proj), w=word(tmp))}, str(cwd))[0]] == ["new permission"]
     ask = ["cp -r {m}/agent/. {p}/agent/", "cp -r {m}/agent {p}/", "cp -r {m}/agent/ {p}", "cp -r {m}/agent .", "cp -r ../more/. .", "cp -a {m}/. {p}/", "cp {m}/agent/* {p}/agent/", "cp {m}/agent/*.md agent", "cp {m}/agent/RULE?.md agent/",
            "cp {m}/agent/[R]ULES.md agent/", "cp {m}/agent/{{RULES,STATUS}}.md agent/", "cp -r {m}/{{agent,docs}} .", "cp -r {m}/* .", "cp -r {m}/a* {p}", "cp -rt {p} {m}/agent", "cp -r -t {p} {m}/agent", "cp -r --target-directory={p} {m}/agent",
            "cp -rt {w}/bare {m}/agent", "cp -t {w}/bare -r {m}/agent", "cp --target-directory={w}/bare -r {m}/agent", "cp -rT {m}/agent {w}/bare/agent", "cp -r -T {m}/agent {w}/bare/agent", "rsync -r -t {m}/agent/ {w}/bare/agent",
@@ -3980,6 +4007,13 @@ def check_update_edges(tmp):
     plan, items = up_plan(d)
     h = items[".claude/settings.local.json#route-gate"]
     need(h["action"] == "keep" and h["for_you"] and plan["state"] == "needs-you", f"edge: a broken settings file: {h}")
+    # so is one that --install refuses: named in the plan, not first by a failed update
+    for bad, name, why in ((dict(hook["hooks"], SubagentStop={}), "SubagentStop", "helper end"), (dict(hook["hooks"], SubagentStop=None), "SubagentStop", "helper end"), ({"PreToolUse": {}}, "PreToolUse", "stays off"), ([], "hooks", "stays off")):
+        write(d / ".claude" / "settings.local.json", json.dumps({"hooks": bad}))
+        plan, items = up_plan(d)
+        h = items[".claude/settings.local.json#route-gate"]
+        need(h["action"] == "keep" and h["for_you"] and f'"{name}"' in h["reason"] and why in h["reason"] and plan["state"] == "needs-you", f"edge: hooks {bad}: {h}, {plan['state']}")
+        need(up_check(d)[0] == "needs-you", f"edge: hooks {bad}: the check says {up_check(d)}")
     # links: one inside the folder, one leading out: each a kept item, the rest planned; nothing written through them
     try:
         (d / "agent" / "other.md").write_bytes((d / "agent" / "LEARNINGS.md").read_bytes())
