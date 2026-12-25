@@ -28,8 +28,10 @@ exception, an action and three texts. Actions: `deny` refuses the call; `ask` ha
 Generic rows (ROWS below): CO6 a force-push to the integration branch, also with a lease, or its deletion, or a push
 that can cover it (`--mirror`; `--all`, `:` or a `*` refspec with a force, a deletion or `--prune`) -> deny; CO6 any
 other force-push, deletion of a remote branch or tag, rewriting of history, and a push inside brackets nested too deep
-to read -> ask; AU3 an edit that adds a permission (an `- allowed:` line of agent/RULES.md, an entry of "permissions" in
-agent/guards.json, of any repository) by an editor tool or a shell command -> ask, any other edit of these files passes;
+to read -> ask;
+AU3 an edit that adds a permission (an `- allowed:` line of agent/RULES.md, an entry of "permissions" in
+agent/guards.json, of any repository) by an editor tool or a shell command -> ask, any other edit of these files passes
+(see "Permissions written" below);
 VC7 skipping the git hooks on commit, push, pull, merge, rebase or am, and a `git config` that unsets core.hooksPath or
 sets it to nothing or /dev/null -> deny (passed: reading it, setting it to a folder, and `git -c core.hooksPath=` for
 anything but a push in a repository under the system's temp folder, where `-C <path>` names it or the call's folder is
@@ -37,6 +39,24 @@ there and the command holds no `cd`, `pushd`, `popd` or brackets); VC7 a change 
 a key pass, `gate.state`, `gate.main`) and its `remove` -> ask; SG8 and SG10 a `pgrep -f` or `pkill -f` (also
 `-af`, `--full`) whose pattern the calling shell's own command line holds, so that it always finds that shell -> deny
 (passed: a bracket expression `'[f]oo'`, an anchored or whole match, a variable, no `-f`).
+Permissions written: an editor tool is judged by the text that is new in the file, a shell command that writes such a
+file by the words anywhere in it, a copy (also `git checkout <commit> -- <file>`) by the text of its source too. A
+folder that is copied is judged by such files at its top, in its agent/ and in the agent/ of each folder right below it
+(more than 20000 of those ask), a glob by what it means (more than 3000 matches ask). `cp` and its likes bring
+nothing new when the replaced file has the permission already; under the temp folder, where no such file is there yet, also
+when the session's own project has it, as committed on origin's main, else master: a copy of the whole project to there
+passes. An agent folder or such a file that is copied from below a variable (`$X/agent`) to a named place outside the temp
+folder asks. rsync to another host is not looked at. A path under /proc or /dev, but
+/dev/null, may mean another file to this hook than to the command: written with such words, or copied to such a file, it
+asks.
+What a command would do is not followed. One case passes, a test's own file, and only when all is plain to see: its
+project folder is there already, is really (links followed) under the system's temp folder, is not the session's, and no
+.git around it is a worktree, names another object store or has a config with a section other than core, user and commit
+(so no remote and no include); the file has one name on the disk and is not named through /proc or /dev. In
+a shell command, moreover, every file written is of that kind or /dev/null and named by one literal absolute path, or by a literal one
+below the literal absolute `cd` that opens the command, joined by `&&`; the programs are only cd, echo, printf, cat, tee,
+mkdir, ls, grep and true, with no substitution, brackets or conditions. So a folder made by the same command asks: a
+test writes such a file by its own program.
 Project rows: agent/guards.json of the project, UTF-8 JSON, at most 64 KB:
   {"rows": [{"id": "P1", "name": "Test network", "pattern": "^TEST_NET=host$", "action": "deny",
              "seen": "TEST_NET=host is set", "why": "tests then open ports on this machine",
@@ -81,15 +101,18 @@ PowerShell for that tool. In a line: an absolute program path is its bare name w
 end the line (`> path`). Left out: heredoc bodies, here-strings and comments. So writing about a command is no hit.
 Not seen: a command inside a script file, standard input, `eval`, an alias, a remote shell or another program's argument
 (only `sh -c '<text>'`, `cmd /c`, `wsl` and Invoke-Expression with a literal text are opened; `Start-Process` is not), a
-variable's value, git settings given by the environment (GIT_CONFIG_COUNT). For AU3: text a script or a program other
-than a redirection, `tee`, `sed -i`, `perl -i`, `cp`, `mv` and their PowerShell likes writes. It stops slips, not
-evasion.
+variable's value (so nothing of `cp -r $X <project>`), git settings given by the environment (GIT_CONFIG_COUNT). For AU3: text written by a script or
+by a program other than a redirection, `tee`, `sed -i`, `perl -i`, `dd`, `cp`, `mv`, `ln`, `rsync`, `install`, their
+PowerShell likes, and `patch`, `git apply`, `ex`, `ed` and `vi` where the command itself holds the words; a folder that
+another program copies or the same command fills first, a patch file, an archive unpacked without naming the file, a
+merge, a file deeper in a copied folder. It stops slips, not evasion.
 Each hit adds one line to the breach counter (bin/breaches: time, rule id, agent type, action; never the command).
 
 Input (the harness's hook protocol): `tool_name`, `tool_input` (`command` for a shell call, `file_path` for an
 edit, `notebook_path` for a notebook edit), `session_id`, `cwd`, and `agent_id` / `agent_type` when the call comes from a helper or a session started as a role. The project folder is $CLAUDE_PROJECT_DIR, else
 the nearest folder at or above `cwd` with .git or agent/guards.json. Exit 0 = go on, `ask` and `note` as the protocol's
-JSON on standard output; exit 2 = held back, the reason on standard error. A failure of the hook itself allows the call. State: one small file per session and per helper in it (session.agent.json) in a folder of this user only: route-gate in the folder
+JSON on standard output; exit 2 = held back, the reason on standard error. A failure of the hook itself allows the call. What few calls
+need stands in bin/route-gate-part, loaded only then; while it cannot be loaded, what it would have judged is asked. State: one small file per session and per helper in it (session.agent.json) in a folder of this user only: route-gate in the folder
 agentic-pipeline-playbook of the user's local data folder (%LOCALAPPDATA% on Windows, else $XDG_STATE_HOME, else
 .local/state in the home folder); files older than 14 days are removed; bin/record's compiled form
 is kept there too, in compiled/.
@@ -388,8 +411,9 @@ def granted(path, *texts):
 
 
 PERMISSION_FILE = r"(?i)/agent/(RULES\.md|guards\.json)$"
-WRITERS = ("tee", "tee-object", "set-content", "add-content", "out-file")  # every argument that is no option may be a file
-COPIERS = ("cp", "mv", "install", "copy", "move", "copy-item", "move-item")
+
+
+COPIERS = ("cp", "mv", "ln", "rsync", "install", "copy", "move", "copy-item", "move-item")
 
 
 def absolute(folder, path):
@@ -397,44 +421,10 @@ def absolute(folder, path):
     return os.path.normpath(os.path.join(folder, os.path.expanduser(path.replace("\\", "/")))).replace("\\", "/")
 
 
-def written(lines, control, cwd):
-    """[(file, the file copied there or "")] for every file the command writes by a redirection, WRITERS, `sed -i`,
-    `perl -i` or COPIERS, both absolute(). Where the folder a line runs in cannot be told, each folder named counts."""
-    out = []
-    for ln in lines:
-        name, args = (ln.words[:1] or [""])[0].lower(), [w for w in ln.words[1:] if w[:1] != "-"]
-        files = [(t, "") for t in ln.targets]
-        if name in WRITERS or name in ("sed", "perl") and any(re.match(r"-[A-Za-z]*i|--in-place", w) for w in ln.words):
-            files += [(a, "") for a in args]
-        elif name in COPIERS and args:
-            into = next((b or w.partition("=")[2] for w, b in zip(ln.words, ln.words[1:] + [""])
-                         if re.match(r"(?i)(-t|-dest\w*|--target-directory)$", w) or w.startswith("--target-directory=")), args[-1])
-            files += [x for a in args if a != into for x in ((into, a), (into + "/" + re.split(r"[\\/]", a)[-1], a))]
-        if files:
-            d = folder_of(ln, lines, control, cwd)
-            folders = [d] if d else [cwd] + [absolute(cwd, x.words[-1]) for x in lines if x.words and re.match(CHANGE_FOLDER, x.text, re.I)]
-            out += [(absolute(f, a), b and absolute(f, b)) for a, b in files for f in folders]
-    return out
-
-
-def adds_permission(path, inp, cmd, lines, control, cwd):
-    """True when the call puts a permission that is not there yet into an agent/RULES.md or agent/guards.json."""
-    def more(path, new):
-        before, after = granted(path, text_of(path), new)
-        return bool(after - before)
-    if not path:
-        said = re.search(r"""[-*] allowed:|permissions[\\`]?["']""", cmd)
-        return any(re.search(PERMISSION_FILE, f) and (said or source and more(f, text_of(source))) for f, source in written(lines, control, cwd))
-    path = absolute(cwd, path)
-    if not re.search(PERMISSION_FILE, path):
-        return False
-    new = next((inp[k] for k in ("content", "file_text") if isinstance(inp.get(k), str)), None)
-    if new is None:
-        new = text_of(path)
-        for e in inp["edits"] if isinstance(inp.get("edits"), list) else [inp]:
-            a, b = (str(e.get(k) or "") if isinstance(e, dict) else "" for k in ("old_string", "new_string"))
-            new = new.replace(a, b, -1 if e.get("replace_all") else 1) if a and a in new else new + "\n" + b
-    return more(path, new)
+def names_permission_file(lines):
+    """True when a command names agent/RULES.md or agent/guards.json at all: a quick look before the parts are loaded.
+    A folder or a glob that is copied may hold one without naming it: COPIERS are looked at apart from this."""
+    return any(re.search(r"(?i)(RULES\.md|guards\.json)", w) for ln in lines for w in (ln.text, *ln.words, *ln.targets))
 
 
 def project_root(cwd):
@@ -1044,7 +1034,6 @@ def missing_permission(ln, lines, control, cwd, root, own):
 def scratch_repository(ln, lines, cwd):
     """True when a git command other than a push surely runs under the system's temp folder, in a test's repository: its own
     `-C` says so, or the call's folder is there and nothing in the command changes folder."""
-    import tempfile
     options = list(zip(ln.before[::2], ln.before[1::2] + [""]))
     named = [v for o, v in options if o == "-C"]
     moved = ln.deep or ln.wrapped or any(re.match(CHANGE_FOLDER, x.text, re.I) for x in lines)
@@ -1052,8 +1041,7 @@ def scratch_repository(ln, lines, cwd):
             moved and not any(v[:1] == "/" or os.path.isabs(v) for v in named) or \
             any(re.match(r"GIT_(DIR|WORK_TREE|COMMON_DIR)=", x.text) for x in lines):
         return False
-    d, *temp = [os.path.normcase(os.path.realpath(x)) for x in (os.path.join(cwd, *named), tempfile.gettempdir(), "/tmp")]
-    return any(d.startswith(t + os.sep) for t in temp)
+    return part().in_temp(os.path.join(cwd, *named))
 
 
 def guard_hits(rows, lines, path, judge=lambda question, ln: False):
@@ -1100,7 +1088,7 @@ def find_hits(tool, inp, cwd):
     def judge(question, ln):
         try:
             if question == "adds-permission":
-                return adds_permission(path, inp, cmd, lines, control, cwd)
+                return bool(path or names_permission_file(lines) or any(ln.words and ln.words[0].lower() in COPIERS for ln in lines) or re.search(r" allowed:|permissions", cmd)) and part().adds_permission(path, inp, cmd, lines, control, cwd, root)
             if question == "scratch-repository":
                 return scratch_repository(ln, lines, cwd)
             if question == "integration-branch":
@@ -1109,18 +1097,23 @@ def find_hits(tool, inp, cwd):
                 why = missing_permission(ln, lines, control, cwd, root, permitted)
                 return f"this push overwrites what the remote holds. {why}" if why else ""
             return own_topic_lease(ln, lines, control, cwd, root, named)
-        except Exception as e:  # unsure: a refusal stands, and so do the rows that ask
+        except Exception as e:  # unsure: a refusal stands, and so do the rows that ask, also without bin/route-gate-part
             if not isinstance(e, NoAnswer):
                 fault_record(e)
+            if question == "adds-permission":
+                return True
             return question == "integration-branch" and "git did not answer, so this push may overwrite the integration branch"
     hits = guard_hits(ROWS + own, lines, rel, judge)
     # what is refused already needs no look at the committed rows
     try:
-        if not any(r["action"] == "deny" for r in hits) and (any(re.match(GIT_CHANGES, ln.text) for ln in lines) or any(
-                re.search(PERMISSION_FILE, f) for f in ([absolute(cwd, path)] if path else [f for f, _ in written(lines, control, cwd)]))):
+        def writes_permission_file():
+            files = [absolute(cwd, path)] if path else [f for f, _ in part().written(lines, control, cwd)] if names_permission_file(lines) else []
+            return any(re.search(PERMISSION_FILE, f) for f in files)
+        if not any(r["action"] == "deny" for r in hits) and (any(re.match(GIT_CHANGES, ln.text) for ln in lines) or writes_permission_file()):
             hits += guard_hits(committed_rows(root, own), lines, rel, judge)
     except Exception as e:  # the hits already found stand
-        fault_record(e)
+        if not isinstance(e, NoAnswer):
+            fault_record(e)
     return hits, root, fault, lines
 
 
@@ -1170,6 +1163,21 @@ def load_record():
     finally:
         sys.pycache_prefix = kept  # else each later import looks for its compiled file there
         sys.dont_write_bytecode = True
+
+
+_part = None
+
+
+def part():
+    """bin/route-gate-part, loaded once; it uses the names of this file."""
+    global _part
+    if not _part:
+        class Here:
+            def __getattr__(self, name):
+                return globals()[name]
+        _part = load_tool("route-gate-part")
+        _part.gate = Here()
+    return _part
 
 
 def guard(call, hits, root):

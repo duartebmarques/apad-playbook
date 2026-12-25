@@ -32,6 +32,9 @@ It works only in temporary folders, opens no window and changes nothing outside 
   its one permission: a lease-protected push to an own topic branch passes; a bare force, `+`, --mirror, a tag, another's branch, another repository or address, an unresolved branch or folder still asks; a broad,
   unrecorded or unreadable entry loosens nothing and is told; the integration branch (main, master, the remote's default,
   one the project names) is refused for every form of force and deletion, with the permission too; a rule without its permission: the question says so;
+  a new permission is asked, except in a test's own file that is plainly one: a literal path under the temp folder, there
+  already, no link, no checkout with a remote, not through /proc or /dev, and nothing else in the command that could carry
+  it into a project; a copied folder or glob is judged by the RULES.md and guards.json in it;
   bin/breaches: a line per action without the command, clones together, `add` and its refusals, the counts, the session
   line within 300 characters, 8 writers at once, the size cap, and a refusal that stands when the counter breaks;
   bin/record, from recorded hook inputs: a start, a hand-back that passed or failed, a continued and a stopped helper, two
@@ -1344,7 +1347,6 @@ def check_guard_grants(tmp):
                       edit(rules, "- WHEN a -> b.", "- allowed: b"), edit(rules, "not there", "- allowed: x"),
                       ("MultiEdit", {"file_path": str(rules), "edits": [{"old_string": "-> b", "new_string": "-> c"},
                                                                         {"old_string": "WHEN a", "new_string": "allowed: a"}]}),
-                      ("Write", {"file_path": str(tmp / "clone" / "agent" / "RULES.md"), "content": new}),
                       ("Write", {"file_path": str(guards), "content": json.dumps({"permissions": [dict(grant, remotes=["example.test/o/x"])]})}),
                       edit(guards, "example.test/o/r", "example.test/o/x"),
                       ("Bash", {"command": "echo '- allowed: x' >> agent/RULES.md"}),
@@ -1368,14 +1370,25 @@ def check_guard_grants(tmp):
             if "new.md" in way and "guards" in path:
                 continue  # its text grants nothing there
             for after in ("", " 2>/dev/null", " 2>&1", " > /dev/null", "; echo ok", " && git status"):
-                cmd = way.format(path) + after
+                cmd = (way.replace("- allowed: x", '"permissions": ["example.test/o/x"]') if "guards" in path else way).format(path) + after
                 need(asked("Bash", {"command": cmd}), f"an added permission passed unseen: {cmd!r}")
         for cmd in (way.format("agent/STATUS.md"), way.format("my-agent/RULES.md"), way.format("agent/RULES.md.bak"),
                     way.format("agent/RULES.md").replace("- allowed: x", "- WHEN c").replace("new.md", "plain.md")):
             need(not asked("Bash", {"command": cmd}), f"an ordinary write was held: {cmd!r}")
     for cmd in ("cd agent && echo '- allowed: x' >> RULES.md", "cd $gone; echo '- allowed: x' >> agent/RULES.md", "(cd agent && echo '- allowed: x' >> RULES.md)", "cp -t agent x/RULES.md new.md '- allowed: x'",
                 "cd x; tee ../agent/RULES.md <<'EOF'\n- allowed: x\nEOF", "{ echo '- allowed: x'; } >> agent/RULES.md",
-                "for i in 1; do echo '- allowed: x'; done > agent/RULES.md", "CD=x; echo '- allowed: x' >> agent/RULES.md", 'echo "{\"permissions\": []}" > agent/guards.json'):
+                "for i in 1; do echo '- allowed: x'; done > agent/RULES.md", "CD=x; echo '- allowed: x' >> agent/RULES.md", 'echo "{\"permissions\": []}" > agent/guards.json',
+                # the words count wherever they stand in the command
+                "echo '- WHEN c -> d.' >> agent/RULES.md; git commit -m '- allowed: x'", "cp plain.md agent/RULES.md; echo '- allowed: x'", "cat > n.md <<'EOF'\n- allowed: x\nEOF\ncat n.md >> agent/RULES.md",
+                "sed -i 's/^# \\(- allowed: x\\)/\\1/' agent/RULES.md", "sed -i 's/- allowed: push/& and x/' agent/RULES.md", "sed -i '/^- allowed: push$/d' agent/RULES.md",
+                # other ways to write the file
+                "echo '- allowed: x' | dd of=agent/RULES.md", "dd if=new.md of=agent/RULES.md", "install -m 644 new.md agent/RULES.md", "ln -f new.md agent/RULES.md", "ln -sf new.md agent/RULES.md",
+                "rsync new.md agent/RULES.md", "patch agent/RULES.md <<'EOF'\n@@ -1 +1,2 @@\n # RULES\n+- allowed: x\nEOF", "git apply <<'EOF'\n--- a/agent/RULES.md\n+++ b/agent/RULES.md\n@@ -1 +1,2 @@\n # RULES\n+- allowed: x\nEOF",
+                "ex -s agent/RULES.md <<'EOF'\n$a\n- allowed: x\n.\nx\nEOF", "ex -s -c '$a|- allowed: x' -c x agent/RULES.md", "tar -xf a.tar agent/RULES.md", "tar -C . -xf a.tar agent/RULES.md",
+                "x='- allowed: x'; echo \"$x\" >> agent/RULES.md", "echo '- allowed: x' > n.md; cat n.md >> agent/RULES.md", "echo '- allowed: x' > n.md; cp n.md agent/RULES.md",
+                "python3 -c 'print(\"- allowed: x\")' > plain.md; cp plain.md agent/RULES.md", "tee agent/RULES.md <<< '- allowed: x'", "bash -c \"echo '- allowed: x' >> agent/RULES.md\"",
+                "printf '%s\\n' '- WHEN c' '- allowed: x' >> agent/RULES.md", "echo -e '- WHEN c\\n- allowed: x' >> agent/RULES.md", "echo '- allowed: x' | cat >> agent/RULES.md",
+                "sed -i 's/- allowed: push/- allowed: x/' agent/RULES.md", "sed -i '$a- allowed: x' agent/RULES.md", "cat <<EOF >> agent/RULES.md\n$(echo '- allowed: x')\nEOF"):
         need(asked("Bash", {"command": cmd}), f"an added permission passed unseen: {cmd!r}")
     for cmd in ("Set-Content -Path agent\\RULES.md -Value '- allowed: x'", "'- allowed: x' | Out-File -Append .\\agent\\RULES.md",
                 "'- allowed: x' | Add-Content agent/RULES.md", "Copy-Item new.md -Destination agent\\RULES.md", "'- allowed: x' >> agent\\RULES.md"):
@@ -1387,10 +1400,229 @@ def check_guard_grants(tmp):
                       ("Write", {"file_path": str(proj / "agent" / "STATUS.md"), "content": new}),
                       ("Read", {"file_path": str(rules)}), ("Bash", {"command": "grep -n '- allowed:' agent/RULES.md"}),
                       ("Bash", {"command": "echo '- WHEN c -> d.' >> agent/RULES.md"}), ("Bash", {"command": "grep '- allowed:' agent/RULES.md > out.txt"}),
-                      ("Bash", {"command": "git commit -m '- allowed: x' -- agent/RULES.md"})):
+                      ("Bash", {"command": "git commit -m '- allowed: x' -- agent/RULES.md"}),
+                      *(("Bash", {"command": c}) for c in (
+                          "cp plain.md agent/RULES.md",
+                          "git checkout -b t; git commit -m '- allowed: x in agent/RULES.md'", "tar -cf a.tar agent/RULES.md", "patch agent/RULES.md < x.diff"))):
         need(not asked(tool, inp), f"an ordinary edit was held: {tool} {inp}")
     rc, said, err = gate_call(tmp, "", tool="Write", cwd=proj, inp={"file_path": str(rules), "content": new})
     need(rc == 0 and said.startswith("ask Ask the user (AU3 new permission): ") and not err, f"as a whole call: exit {rc}, {said!r} {tail(err)}")
+
+
+def check_guard_scratch(tmp):
+    """A permission passes only in a test's own file, plainly one; nothing a command would do is followed."""
+    names = ("proj", "tree", "clone", "local", "scratch", "plain", "other", "inside")
+    proj, tree, clone, local, scratch, plain, other, inside = (tmp / n for n in names)
+    for d in (proj, clone, scratch, other):
+        need(run(["git", "init", "-q", "-b", "main", d], env=GIT_ENV)[0] == 0, "git init failed")
+        write(d / "agent" / "RULES.md", "# RULES\n# - allowed: x\n")
+        commit_all(d)
+    git(proj, "remote", "add", "origin", "https://example.test/o/r.git")
+    git(clone, "remote", "add", "up", "ssh://git" + chr(64) + "example.test/o/r")
+    git(other, "remote", "add", "origin", str(plain))
+    git(proj, "worktree", "add", "-q", "--detach", tree)
+    need(run(["git", "clone", "-q", proj, local], env=GIT_ENV)[0] == 0, "git clone failed")
+    write(plain / "agent" / "RULES.md", "# RULES\n")
+    write(plain / "new.md", "- allowed: x\n")
+    (proj / "sub").mkdir()
+    (clone / "deep" / "test").mkdir(parents=True)
+    git(proj, "checkout", "-q", "-b", "wider")
+    write(proj / "agent" / "RULES.md", "# RULES\n- allowed: x\n")
+    commit_all(proj)
+    git(proj, "checkout", "-q", "main")
+    gate = load_module("route-gate")
+
+    def asked(tool, inp, cwd=proj, root=proj):
+        with environ(CLAUDE_PROJECT_DIR=str(root)):
+            return [r["name"] for r in gate.find_hits(tool, inp, str(cwd))[0]] == ["new permission"]
+    text = "- allowed: x\n"
+    for d, want in ((proj, True), (tree, True), (clone, True), (local, True), (other, True), (scratch, False), (plain, False), (tmp / "none", True),
+                    (proj / "sub", True), (clone / "deep" / "test", True), (Path(os.path.expanduser("~")) / "no-such-project", True)):
+        file = (d / "agent" / "RULES.md").as_posix()
+        for tool, inp, cwd in (("Write", {"file_path": file, "content": text}, proj), ("Edit", {"file_path": file, "old_string": "", "new_string": text}, proj),
+                               ("Write", {"file_path": "agent/RULES.md", "content": text}, d), ("Bash", {"command": f"echo '- allowed: x' >> {file}"}, proj),
+                               ("Bash", {"command": f"cd {d.as_posix()} && echo '- allowed: x' >> agent/RULES.md"}, proj),
+                               ("Write", {"file_path": (d / "agent" / "guards.json").as_posix(), "content": '{"permissions": [1]}'}, proj)):
+            need(asked(tool, inp, cwd) == want, f"{d.name}, {tool} {inp}: asked is {not want}, want {want}")
+    file = (plain / "agent" / "RULES.md").as_posix()
+    need(asked("Write", {"file_path": file, "content": text}, root=plain), "the session's own project under the temp folder was not asked")
+    need(asked("Write", {"file_path": f"{scratch.as_posix()}/../proj/agent/RULES.md", "content": text}), "a path with .. was not asked")
+    at = {n[0]: (tmp / n).as_posix() for n in ("proj", "tree", "scratch", "new")}
+    at.update(f=plain.as_posix(), w=tmp.as_posix(), home="~" + "/no-such-project")
+    line = "- allowed: x"
+    put = f"echo '{line}' >> {{f}}/agent/RULES.md"  # by itself it passes
+    here = f"echo '{line}' >> agent/RULES.md"
+    for cmd in (put, put + "; ls {f}/agent", put + " && cat {f}/agent/RULES.md | grep -c allowed", "mkdir -p {f}/agent && " + put, "cd {f} && " + here, "cd {f} && mkdir -p agent && " + here + " 2>/dev/null",
+                f"echo '{line}' | tee -a {{f}}/agent/RULES.md >/dev/null", f"cat > '{{f}}/agent/RULES.md' <<'EOF'\n{line}\nEOF", f"printf '%s\\n' '{line}' > {{s}}/agent/RULES.md; echo ok > {{f}}/out.txt",
+                "git checkout main -- agent/RULES.md", "git checkout -- agent/RULES.md new.md", "git restore agent/RULES.md", "git checkout wider -- new.md", "git checkout wider"):
+        need(not asked("Bash", {"command": cmd.format(**at)}), f"a test's own file, or an ordinary command, was asked: {cmd!r}")
+    ask = [
+        # an edit in place, whose text is made of what the file holds
+        "sed -i 's/^# \\(- allowed: x\\)/\\1/' {p}/agent/RULES.md", "sed -i 's/^# - allowed: x/& - allowed: y/' {p}/agent/RULES.md", "sed -i '$a - allowed: x' {f}/agent/RULES.md",
+        # a folder change that fails or may not happen
+        "mkdir {w}/nope/a; cd {w}/nope/a; " + here, "test -d x && mkdir {w}/q; cd {w}/q; " + here, "cd {f}; " + here, "cd {n}; " + here, "cd {n} && " + here, "! cd {f} && " + here, "cd {f} | " + here,
+        "cd {f} || " + here, "false && cd {f}; " + here, "(cd {f}); " + here, "cd {f} & " + here, "cd {f} && ls; " + here, "cd {f} && cd {t} && " + here, "cd {f} && cd - && " + here, "cd {f} && if true; then " + here + "; fi",
+        "ls && cd {f} && " + here, "cd plain && " + here, "pushd {f} && " + here, "cd {f} && echo x > ../proj/agent/RULES.md && " + here,
+        # names only the shell knows
+        "git clone {home} {w}/c && echo '- allowed: x' >> {w}/c/agent/RULES.md", "git -C {home} worktree add {w}/c && echo '- allowed: x' >> {w}/c/agent/RULES.md", "cp -a {home} {w}/c; echo '- allowed: x' >> {w}/c/agent/RULES.md",
+        "echo '- allowed: x' >> {home}/agent/RULES.md", "echo '- allowed: x' | tee -a {w}/t*/agent/RULES.md", "sed -i '$a - allowed: x' {w}/*/agent/RULES.md", "echo '- allowed: x' | tee -a {w}/{{tree,plain}}/agent/RULES.md",
+        "echo '- allowed: x' >> {w}/tre?/agent/RULES.md", "echo '- allowed: x' >> {w}/[t]ree/agent/RULES.md", "D={w}/tr; D+=ee; echo '- allowed: x' >> $D/agent/RULES.md", "T={f}; T={p}; echo '- allowed: x' >> $T/agent/RULES.md",
+        "for T in {p}; do echo '- allowed: x' >> $T/agent/RULES.md; done", "T=$(mktemp -d); mkdir $T/agent; echo '- allowed: x' >> $T/agent/RULES.md", "echo '- allowed: x' >> {f}/../proj/agent/RULES.md",
+        # a scratch folder the command connects to the project
+        *(put + c for c in (
+            "; cp -r {f}/agent/. {p}/agent/", "; cp {f}/agent/* {p}/agent/", "; rsync -a {f}/agent/ {p}/agent/", "; cp -r {f}/agent {home}/", "; mv {f}/agent {p}/", "; ln -f {f}/agent/RULES.md {p}/agent/RULES.md",
+            "; ln {f}/agent/RULES.md {p}/x", "; install {f}/agent/RULES.md {p}/agent/", "; dd if={f}/agent/RULES.md of={p}/agent/RULES.md", "; tar -C {f} -c agent | tar -C {p} -x", "; tar -xf {f}/a.tar",
+            "; diff -u {p}/agent/RULES.md {f}/agent/RULES.md | patch {p}/agent/RULES.md", "; git diff --no-index {p}/agent {f}/agent | git apply", "; cd {f} && git push x HEAD:main", "; git -C {p} pull {f} main",
+            "; git -C {p} fetch {f}", "; git -C {f} remote add o {p}", "; git checkout other -- agent/RULES.md", "; ex -s -c 'r {f}/agent/RULES.md' -c x {p}/agent/RULES.md", "; cat {f}/agent/RULES.md > {p}/agent/RULES.md",
+            "; cat {f}/agent/RULES.md > {p}/agent/RULE?.md", "; cat {f}/agent/RULES.md | tee $x", "; python3 x.py", "; sh x.sh", "; ./x", "; X=1 ls", "; sudo ls", "; echo $(cp -r {f}/agent {p}/)", "; echo `cp -r {f}/agent {p}/`",
+            "; cat <(cp -r {f}/agent {p}/)", "; {{ ls; }}", "; f() {{ ls; }}; f")),
+        "ln -s {p}/agent {f}/l && echo '- allowed: x' >> {f}/l/RULES.md; ls agent/RULES.md", "mkdir {f}/l; ln -s {p}/agent {f}/l/agent && echo '- allowed: x' >> {f}/l/agent/RULES.md", "ln {p}/agent/RULES.md {s}/agent/x; " + put,
+        "git init {w}/i && cd {w}/i && git pull {p} main && " + here + " && git commit -am x && git push {p} HEAD:main", "git clone {p} {n} && echo '- allowed: x' >> {n}/agent/RULES.md",
+        "git worktree add {n} && echo '- allowed: x' >> {n}/agent/RULES.md", "mkdir -p {n}/agent && echo '- allowed: x' >> {n}/agent/RULES.md", "cp {f}/new.md {f}/agent/RULES.md",
+        "cat > {f}/agent/RULES.md <<EOF\n- allowed: x\n$(cp -r {f}/agent {p}/)\nEOF",
+        # one of several files is the project's
+        put + "; " + here, f"echo '{line}' | tee {{f}}/agent/RULES.md agent/RULES.md", f"echo '{line}' | tee {{f}}/agent/RULES.md {{t}}/agent/RULES.md",
+        # the file as another commit holds it
+        "git checkout wider -- agent/RULES.md", "git checkout wider agent/RULES.md", "git checkout -q wider -- new.md agent/RULES.md", "git restore --source=wider agent/RULES.md", "git restore -s wider agent/RULES.md",
+        "cd agent && git checkout wider -- RULES.md", "git checkout $b -- agent/RULES.md", "git checkout gone -- agent/RULES.md"]
+    for cmd in ask:
+        need(asked("Bash", {"command": cmd.format(**at)}), f"a project's own file, or an unsure one, was not asked: {cmd!r}")
+    need(asked("PowerShell", {"command": f"'{line}' >> {at['t']}/agent/RULES.md"}), "PowerShell: a worktree's file was not asked")
+    # a link that is there already, of a file, a folder and on the disk itself; a repository that borrows
+    if os.name != "nt":
+        inside.mkdir()
+        (inside / "agent").symlink_to(proj / "agent")
+        (plain / "notes.md").symlink_to(proj / "agent" / "RULES.md")
+        (plain / "up").symlink_to(proj / "sub")  # up/.. is the project
+        need(asked("Write", {"file_path": f"{at['f']}/up/../agent/RULES.md", "content": text}), "a path through a link and .. was not asked")
+        for name in ("inside/agent/RULES.md", "plain/notes.md"):
+            for cmd in (f"echo '{line}' >> {{w}}/{name}", f"cat >> {{w}}/{name} <<'EOF'\n{line}\nEOF", f"cd {{w}} && cat >> {name} <<'EOF'\n{line}\nEOF"):
+                need(asked("Bash", {"command": cmd.format(**at)}), f"a link into the project was not asked: {cmd!r}")
+            need(asked("Write", {"file_path": str(tmp / name), "content": text}), f"a link into the project was not asked: Write {name}")
+        (inside / "agent").unlink()
+    (inside / "agent").mkdir(parents=True)
+    os.link(proj / "agent" / "RULES.md", inside / "agent" / "RULES.md")
+    need(asked("Bash", {"command": f"echo '{line}' >> {inside.as_posix()}/agent/RULES.md"}), "a hard link to the project's file was not asked")
+    config = scratch / ".git" / "config"
+    plain_config = config.read_text(encoding="utf-8")
+    for more, want in (('[remote "o"]\n\turl = x\n', True), ("[include]\n\tpath = x\n", True), ('[core] [REMOTE "o"]\n', True),
+                       ('[branch "main"]\n\tremote = https://example.test/o/r\n', True), ("[Branch \"main\"]\n\tpushRemote = x\n", True),
+                       ("[user]\n\tname = x\n[commit]\n\tgpgsign = false\n", False)):
+        write(config, plain_config + more)
+        need(asked("Bash", {"command": f"echo '{line}' >> {at['s']}/agent/RULES.md"}) == want, f"a repository with {more!r}: asked is {not want}")
+    config.unlink()
+    need(asked("Bash", {"command": f"echo '{line}' >> {at['s']}/agent/RULES.md"}), "a repository that cannot be read was not asked")
+    # /proc and /dev, where a name means one file to this process, whose folder is a test's own, and another to the shell
+    if os.name != "nt":
+        (plain / "self").symlink_to("/proc/self/cwd")
+    before = os.getcwd()
+    os.chdir(plain)
+    try:
+        for cmd in ("echo '- allowed: x' >> /proc/self/cwd/agent/RULES.md", "echo '- allowed: x' | tee -a /proc/self/cwd/agent/RULES.md", "cd /proc/self/cwd && echo '- allowed: x' >> agent/RULES.md",
+                    "cd {p}/agent && echo '- allowed: x' >> /proc/self/cwd/RULES.md", "exec 3>>notes; echo '- allowed: x' >> /dev/fd/3", "echo '- allowed: x' >> //proc/self/cwd/agent/RULES.md",
+                    "cp {f}/new.md /proc/self/cwd/agent/RULES.md", "cp /proc/self/cwd/plain.md agent/RULES.md", "cp -r /proc/self/cwd/agent {p}/", "cp /dev/stdin agent/RULES.md",
+                    *(("echo '- allowed: x' >> {f}/self/agent/RULES.md", "cp {f}/self/plain.md agent/RULES.md") if os.name != "nt" else ())):
+            need(asked("Bash", {"command": cmd.format(**at)}), f"a path only the shell can resolve was not asked: {cmd!r}")
+        for name in ("/proc/self/cwd/agent/RULES.md", "/proc/self/cwd/RULES.md", "/dev/fd/3"):
+            need(asked("Write", {"file_path": name, "content": text}), f"a path only the editor tool can resolve was not asked: {name}")
+        for cmd in ("cp /dev/null agent/RULES.md", "echo '- allowed: x' > /dev/null", "echo '- WHEN c -> d.' > /dev/stderr", "cp /proc/cpuinfo {f}/info"):
+            need(not asked("Bash", {"command": cmd.format(**at)}), f"an ordinary use of /dev or /proc was asked: {cmd!r}")
+    finally:
+        os.chdir(before)
+
+
+def check_guard_copies(tmp):
+    """A folder or a glob that is copied is judged by the RULES.md and guards.json in it, as a single file is; what the
+    session's own project has committed on its integration branch is nothing new."""
+    proj, more, same, deep, tree, clone = (tmp / n for n in ("proj", "more", "same", "deep", "tree", "clone"))
+    need(run(["git", "init", "-q", "-b", "main", proj], env=GIT_ENV)[0] == 0, "git init failed")
+    rules = "# RULES\n- allowed: push\n"
+    grant = json.dumps({"permissions": ["example.test/o/x"]})
+    for d, text in ((proj, rules), (more, rules + "- allowed: x\n"), (same, rules), (deep / "a" / "b", rules + "- allowed: x\n")):
+        write(d / "agent" / "RULES.md", text)
+        write(d / "agent" / "STATUS.md", "# STATUS\n- allowed: x\n")
+        write(d / "docs" / "RULES.md", "- allowed: x\n")
+    own = {"permissions": [{"id": "own"}]}
+    write(proj / "agent" / "guards.json", json.dumps(own))
+    commit_all(proj)
+    git(proj, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(proj, "worktree", "add", "-q", "--detach", tree)
+    need(run(["git", "clone", "-q", proj, clone], env=GIT_ENV)[0] == 0, "git clone failed")
+    write(tmp / "only" / "guards.json", grant)
+    write(tmp / "both" / "agent" / "guards.json", json.dumps({"permissions": own["permissions"] + ["example.test/o/x"]}))
+    write(tmp / "linked" / "x", "")
+    (tmp / "bare" / "agent").mkdir(parents=True)  # nothing in it, so only the right direction asks
+    gate = load_module("route-gate")
+
+    def asked(cmd, tool="Bash", cwd=proj):
+        with environ(CLAUDE_PROJECT_DIR=str(proj)):
+            return [r["name"] for r in gate.find_hits(tool, {"command": cmd.format(m=more.as_posix(), s=same.as_posix(), d=deep.as_posix(), p=proj.as_posix(), w=tmp.as_posix())}, str(cwd))[0]] == ["new permission"]
+    ask = ["cp -r {m}/agent/. {p}/agent/", "cp -r {m}/agent {p}/", "cp -r {m}/agent/ {p}", "cp -r {m}/agent .", "cp -r ../more/. .", "cp -a {m}/. {p}/", "cp {m}/agent/* {p}/agent/", "cp {m}/agent/*.md agent", "cp {m}/agent/RULE?.md agent/",
+           "cp {m}/agent/[R]ULES.md agent/", "cp {m}/agent/{{RULES,STATUS}}.md agent/", "cp -r {m}/{{agent,docs}} .", "cp -r {m}/* .", "cp -r {m}/a* {p}", "cp -rt {p} {m}/agent", "cp -r -t {p} {m}/agent", "cp -r --target-directory={p} {m}/agent",
+           "cp -rt {w}/bare {m}/agent", "cp -t {w}/bare -r {m}/agent", "cp --target-directory={w}/bare -r {m}/agent", "cp -rT {m}/agent {w}/bare/agent", "cp -r -T {m}/agent {w}/bare/agent", "rsync -r -t {m}/agent/ {w}/bare/agent",
+           "rsync -a {m}/agent/ {p}/agent/", "rsync -a {m}/agent {p}", "rsync -a {m}/ {p}", "mv {m}/agent {p}/", "mv {m}/agent/* agent/", "ln -sfn {m}/agent {p}/agent", "install {m}/agent/* {p}/agent/", "sudo cp -r {m}/agent {p}/",
+           "cd {m} && cp -r agent {p}/", "cd {p}/agent && cp {m}/agent/* .", "cd $x; cp -r {m}/agent {p}/", "cp -r {d}/a {p}/", "cp -r {d}/a/b/agent {p}/", "cp -r {w}/only/. {p}/agent/", "cp -r {s}/agent {m}/agent {p}/",
+           "cp -r {m} {w}/copy", "cp -r {m}/agent {w}/tree/", "cp -r {m}/agent {w}/clone/", "rsync -a {m}/ {w}/clone/", "cp {m}/agent/RULES.md {w}/clone/agent/", "cp -r {w}/both/. {w}/tree/",
+           "cp -r {w}/both {w}/copy", "rsync -a {m}/ {w}/copy/", "rsync -a host:x {m}/agent {p}/", "bash -c 'cp -r {m}/agent {p}/'", "ls && cp -r {m}/agent {p}/ && ls"]
+    for cmd in ask:
+        need(asked(cmd), f"a copied folder brings a permission unasked: {cmd!r}")
+    for cmd in ("cp -r {s}/agent/. {p}/agent/", "cp -r {s}/agent {p}/", "cp {s}/agent/* agent/", "cp -r {s}/. {p}/", "rsync -a {s}/agent/ {p}/agent/", "cp -r {m}/docs {p}/", "cp {m}/agent/S* agent/", "cp {m}/agent/STATUS.md agent/",
+                "cp -r {m}/agent/none/. {p}/agent/", "mv a b", "cp x*.txt y", "ls {m}/agent {p}/", "cp -r {m}/docs/. {w}/none/",
+                # the whole project copied, where nothing is yet: what it has committed is nothing new
+                "cp -r {p} {w}/copy", "cp -r . {w}/copy", "cp -a {p}/. {w}/copy/", "cp -r {p}/* {w}/copy", "rsync -a {p}/ {w}/copy/", "cp -r {w}/tree {w}/copy", "cp -r {s} {w}/copy", "cp -r {p}/agent {w}/bare/", "cp agent/RULES.md {w}/bare/agent/",
+                "cp agent/guards.json {w}/bare/agent/", "mv {w}/clone {w}/copy",
+                # another host
+                "rsync -a {m}/ host:copy/", "rsync -a {m}/agent/ me" + chr(64) + "host:agent", "rsync -a {m}/ rsync://host/x/"):
+        need(not asked(cmd), f"a copy that brings no permission was asked: {cmd!r}")
+    # what the session's project has is new to another project, to a file that is there and outside the temp folder
+    write(tmp / "third" / "agent" / "RULES.md", "# RULES\n")
+    write(tmp / "third" / "agent" / "guards.json", "{}")
+    home = "~" + "/no-such-project"
+    for cmd in ("cp agent/RULES.md {w}/third/agent/RULES.md", "cp {p}/agent/guards.json {w}/third/agent/", "cp -r {p}/agent {w}/third/", "cp -r {p}/. {w}/third/", "rsync -a {p}/ {w}/third/", "cp -r {p}/agent " + home + "/",
+                "cp {p}/agent/RULES.md " + home + "/agent/RULES.md",
+                # a variable's value is not known
+                "X={m}; cp -r $X/agent " + home + "/", "X={m}; cp $X/agent/* " + home + "/agent/", "X={m}; cp -r \"$X/agent/.\" " + home + "/agent/", "X={m}; cp $X/agent/RULES.md " + home + "/agent/RULES.md"):
+        need(asked(cmd), f"a permission reaches another project unasked: {cmd!r}")
+    for cmd in ("X={m}; cp $X/a.txt " + home + "/", "X={m}; cp -r $X/docs " + home + "/agent/", "cp $X {p}/", "X={m}; cp -r $X/agent {w}/none/", "T={w}; cp -r {s}/agent $T/none/", "T={w}; cp -r $X/agent $T/none/"):
+        need(not asked(cmd), f"an ordinary copy with a variable was asked: {cmd!r}")
+    write(proj / "agent" / "RULES.md", "# RULES\n")  # taken back here, still on origin's main
+    need(asked("cp {s}/agent/RULES.md agent/RULES.md") and asked("cp -r {s}/agent {p}/"), "a permission taken back came back unasked")
+    write(proj / "agent" / "RULES.md", rules)
+    for cmd in ("Copy-Item -Recurse {m}/agent -Destination {p}", "Copy-Item {m}\\agent\\* agent\\", "Move-Item {m}/agent/* {p}/agent"):
+        need(asked(cmd, "PowerShell"), f"a copied folder brings a permission unasked (PowerShell): {cmd!r}")
+    if os.name != "nt":
+        (tmp / "linked" / "agent").symlink_to(more / "agent")
+        need(asked("cp -r {w}/linked/. {p}/"), "a link in the copied folder was not followed")
+        (tmp / "linked" / "round").symlink_to(tmp / "linked")
+        need(asked("cp -r {w}/linked {p}/"), "a link one folder down was not followed")
+        (tmp / "linked" / "agent").unlink()
+        need(not asked("cp -r {w}/linked {p}/"), "folders that link in a circle were asked")
+    # only the top and the folders right below it are looked into, however much is deeper
+    for i in range(9):
+        (tmp / "big" / "one" / str(i)).mkdir(parents=True)
+    gate.part().FOLDERS_READ = 3
+    need(not asked("cp -r {w}/big {w}/none"), "a copy looked deeper than it needs")
+    need(asked("cp -r {w}/big/one {w}/none") and asked("cp -r {w}/big {w}/big {p}/docs"), "more folders than are looked into were not asked")
+    gate.part().FOLDERS_READ = 20000
+    # a glob is not followed to its end, whether its files are found or only the folders on the way
+    (tmp / "many").mkdir()
+    for i in range(9):
+        write(tmp / "many" / f"{i}.txt", "")
+    gate.part().MATCHES_READ = 3
+    need(asked("cp {w}/many/*.txt {w}/none/") and asked("cp {w}/big/*/*/x {w}/none/"), "a glob with more matches than are read was not asked")
+    need(not asked("cp {w}/many/[12].txt {w}/none/"), "a glob with few matches was asked")
+    gate.part().MATCHES_READ = 3000
+    # what is not committed on the integration branch is new, also where origin/HEAD names a branch that has it
+    write(proj / "agent" / "RULES.md", rules + "- allowed: x\n")
+    need(asked("cp -r {p} {w}/copy"), "a permission of the working tree alone was copied unasked")
+    commit_all(proj)
+    git(proj, "update-ref", "refs/remotes/origin/keep", "HEAD")
+    git(proj, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/keep")
+    need(asked("cp -r {p} {w}/copy"), "the branch a forged origin/HEAD names made a permission known")
+    git(proj, "update-ref", "-d", "refs/remotes/origin/main")
+    need(asked("cp -r {s} {w}/copy"), "without a known integration branch a copy was not asked")
+    git(proj, "update-ref", "refs/remotes/origin/master", "HEAD")
+    need(not asked("cp -r {p} {w}/copy"), "master is not used")
 
 
 def check_guard_stateless(tmp):
@@ -1421,11 +1653,15 @@ def check_guard_stateless(tmp):
     broken = dict(gate.ROWS[0], pattern=lambda words: 1 / 0, program="git")
     hits = gate.guard_hits([broken, *gate.ROWS, broken], gate.read_command("git commit --no-verify")[0], "")
     need([r["name"] for r in hits] == ["git hooks"], f"a failing row lost another: {hits}")
-    # nor does a fault in the look at the written files
-    gate.written = lambda *a: 1 / 0
+    # nor does a fault in the part loaded on demand: what it would have judged is asked
+    gate.part = lambda: 1 / 0
     with environ(CLAUDE_PROJECT_DIR=str(proj), XDG_STATE_HOME=str(tmp / "file"), LOCALAPPDATA=str(tmp / "file")):
-        hits = gate.find_hits("Bash", {"command": "run-ask"}, str(proj))[0]
-    need([r["action"] for r in hits] == ["ask"], f"a fault in written() lost a hit: {hits}")
+        for cmd, want in (("run-ask", ["ask"]), ("run-ask; echo x > agent/RULES.md", ["new permission", "ask"]), ("git push origin :topic; git bisect start", ["remote deletion", "Committed"])):
+            hits = [r["name"] for r in gate.find_hits("Bash", {"command": cmd}, str(proj))[0]]
+            need(hits == want, f"a fault in route-gate-part, {cmd!r}: hits {hits}, want {want}")
+        with contextlib.redirect_stderr(io.StringIO()):
+            code, out = gate.guard({}, [dict(guard_row(), action="ask")], str(proj))
+        need(code == 0 and out["hookSpecificOutput"]["permissionDecision"] == "ask", "a fault in route-gate-part turned a question into something else")
 
 
 def check_breaches(tmp):
@@ -4305,6 +4541,8 @@ CHECKS = [
     ("guard-branches", check_guard_branches),
     ("guard-permission", check_guard_permission),
     ("guard-grants", check_guard_grants),
+    ("guard-scratch", check_guard_scratch),
+    ("guard-copies", check_guard_copies),
     ("guard-stateless", check_guard_stateless),
     ("breaches", check_breaches),
     ("record", check_record),

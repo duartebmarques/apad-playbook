@@ -1,0 +1,249 @@
+"""route-gate-part — the parts of bin/route-gate that few calls need; no tool of its own.
+
+bin/route-gate runs before every tool call, and Python reads its whole text each time. So what only few calls need
+stands here: the look at a write that may hold a permission and at a git command in a test's repository.
+route-gate's part() loads it then and sets `gate` to itself. What it does is described in bin/route-gate.
+"""
+import os
+import re
+
+gate = None  # the names of bin/route-gate that loaded this file
+
+
+WRITERS = ("tee", "tee-object", "set-content", "add-content", "out-file")  # every argument that is no option may be a file
+PERMISSION_NAME = r"(?i)(RULES\.md|guards\.json)$"
+FOLDERS_READ = 20000  # looked into, in all that one command copies
+MATCHES_READ = 3000  # of its globs, also of the folders on the way; each costs up to half a millisecond
+ELSEWHERE = r"[^/\\]{2,}:"  # rsync's target on another host; one letter is a drive
+
+
+def alternatives(word):
+    """The words a shell makes of one with {a,b} in it, itself first; what stands in other braces may be anything."""
+    m = re.search(r"\{([^{}]*)\}", word)
+    if not m:
+        return [word]
+    parts = m.group(1).split(",") if "," in m.group(1) else ["*"]
+    if word.count(",") > 50 or word.count("{") > 3:
+        raise gate.NoAnswer("too many braces")
+    return [word] + [w for p in parts for w in alternatives(word[:m.start()] + p + word[m.end():])]
+
+
+def meant(folder, word, left):
+    """The files and folders a glob means, one part of the path after the other: glob.glob() would only end when all are found."""
+    import glob
+    found = [""]
+    for i, part in enumerate(gate.absolute(glob.escape(folder), word).split("/")):
+        if not re.search(r"[*?\[]", part):
+            found = [f"{d}/{part}" if i else part for d in found]
+            continue
+        above, found = found, []
+        for d in above:
+            for f in glob.iglob(glob.escape(d + "/") + part):
+                left[1] -= 1
+                if left[1] < 0:
+                    raise gate.NoAnswer("a glob means too many files")
+                found.append(f)
+    return [f for f in found if os.path.lexists(f)]
+
+
+def copied_inside(folder, source, into, contents, left):
+    """[(file, the file copied there)], as in written(), for each file a glob or braces mean, and in a folder that is copied
+    for a RULES.md and guards.json at its top, in its agent/ and in the agent/ of each folder right below it; nothing deeper
+    is looked for. `contents`: the folder's own name is surely not kept. Raises when there are more than left[0] folders or
+    left[1] matches. An agent folder below a variable may hold each of them."""
+    names = ("RULES.md", "guards.json", "agent/RULES.md", "agent/guards.json")
+    out = []
+    for word in alternatives(source):
+        for real in {gate.absolute(folder, word), *(meant(folder, word, left) if re.search(r"[*?\[]", word) else [])}:
+            real = real.replace("\\", "/")
+            tops = [into] if contents else [into, into + "/" + real.rsplit("/", 1)[-1]]
+            if "$" in word and re.search(r"/agent(/\*)?$", real):
+                out += [(t + "/" + n, real) for n in names for t in tops]
+            elif process_view(real):  # what is in it cannot be told: each such file already there counts
+                out += [(f, real) for t in tops for f in (t + "/" + n for n in names) if os.path.exists(f)]
+            elif os.path.isdir(real):
+                try:
+                    with os.scandir(real) as entries:
+                        below = [e.name for e in entries if e.is_dir()]
+                except OSError:  # it cannot be listed, but a file in it may still be named
+                    below = []
+                left[0] -= 1 + len(below)
+                if left[0] < 0:
+                    raise gate.NoAnswer("too many folders to look into")
+                inside = [*names, *(f"{b}/{n}" for b in below for n in names[2:])]
+                out += [(t + "/" + n, real + "/" + n) for n in inside if os.path.isfile(real + "/" + n) for t in tops]
+            elif word != source or real != gate.absolute(folder, source):
+                out += [(t, real) for t in tops]
+    return out
+
+
+def written(lines, control, cwd):
+    """[(file, the file copied there or "")] for every file the command writes by a redirection, WRITERS, `sed -i`,
+    `perl -i`, `dd of=` or COPIERS, both absolute(). Where the folder a line runs in cannot be told, each folder named counts."""
+    out, left = [], [FOLDERS_READ, MATCHES_READ]
+    for ln in lines:
+        copied = []
+        name, args = (ln.words[:1] or [""])[0].lower(), [w for w in ln.words[1:] if w[:1] != "-"]
+        files = [(t, "") for t in ln.targets]
+        if name in WRITERS or name in ("sed", "perl") and any(re.match(r"-[A-Za-z]*i|--in-place", w) for w in ln.words):
+            files += [(a, "") for a in args]
+        elif name == "rsync" and args and re.match(ELSEWHERE, args[-1]):
+            pass
+        elif name in gate.COPIERS and args:
+            into = next((w.partition("=")[2] or b for w, b in zip(ln.words, ln.words[1:] + [""])  # rsync's -t is no folder
+                         if name != "rsync" and re.match(r"(-[A-Za-z]{0,5}t|-(?i:dest\w*)|--target-directory(=.+)?)$", w)), args[-1])
+            copied = [(a, into, bool(re.search(r"(^|[\\/])\.\.?[\\/]*$", a) or name == "rsync" and a[-1:] == "/")) for a in args if a != into]
+            files += [x for a in args if a != into for x in ((into, a), (into + "/" + re.split(r"[\\/]", a)[-1], a))]
+        elif name == "dd":
+            at = dict(a.partition("=")[::2] for a in args)
+            files += [(at["of"], at.get("if", ""))] if at.get("of") else []
+        if files:
+            d = gate.folder_of(ln, lines, control, cwd)
+            folders = [d] if d else [cwd] + [gate.absolute(cwd, x.words[-1]) for x in lines if x.words and re.match(gate.CHANGE_FOLDER, x.text, re.I)]
+            out += [(gate.absolute(f, a), b and gate.absolute(f, b)) for a, b in files for f in folders]
+            out += [x for a, into, contents in copied for f in dict.fromkeys(folders) for x in copied_inside(f, a, gate.absolute(f, into), contents, left)]
+    return out
+
+
+# ---- a new permission
+GRANTING = re.compile(r"""[-*] allowed:|permissions[\\`]?["']""")
+# a test's own file: every program of the command is one of these, none of which connects two folders
+HARMLESS = ("cd", "echo", "printf", "cat", "tee", "mkdir", "ls", "grep", "true")
+LITERAL = r"[\w.+@=-][\w.+@=/-]*$"  # a path that no shell reads as anything but itself
+ROOTED = (r"[A-Za-z]:/" if os.name == "nt" else "/") + LITERAL
+
+
+def in_temp(path):
+    """True for a path under the system's temp folder, links followed."""
+    import tempfile
+    real, *temp = [os.path.normcase(os.path.realpath(x)) for x in (path, tempfile.gettempdir(), "/tmp")]
+    return any(real.startswith(t.rstrip(os.sep) + os.sep) for t in temp)
+
+
+def process_view(path, links=40):
+    """True for an absolute() path under /proc or /dev, also through a link, but not /dev/null: there a name such as
+    /proc/self/cwd may mean another file to this process than to the shell or the editor tool."""
+    if links < 0 or re.match(r"(?i)([a-z]:)?//?(?!dev/null$)(proc|dev)(/|$)", path):
+        return True
+    parts = path.split("/")
+    for i in range(1, len(parts) + 1):
+        head = "/".join(parts[:i])
+        if head and os.path.islink(head):
+            return process_view(gate.absolute(os.path.dirname(head), "/".join([os.readlink(head), *parts[i:]])), links - 1)
+    return False
+
+
+def is_permission_file(path):
+    """True for an agent/RULES.md or agent/guards.json, also when the path is a link to one or may be one."""
+    return any(re.search(gate.PERMISSION_FILE, p.replace("\\", "/")) for p in (path, os.path.realpath(path))) or \
+        bool(re.match(PERMISSION_NAME, os.path.basename(path))) and process_view(path)
+
+
+def loose(path, root):
+    """True when a file surely belongs to no project: it is really under the temp folder, in a folder that is there,
+    not named through /proc or /dev, and no repository around it borrows from another, is the session's or has settings
+    other than those `git init` and a test make (a remote needs others). Raises when a file cannot be read."""
+    real = os.path.realpath(path)
+    d = os.path.dirname(real)
+    d = os.path.dirname(d) if is_permission_file(real) else d
+    if not root or process_view(path.replace("\\", "/")) or not in_temp(d) or not os.path.isdir(d) or os.path.lexists(real) and os.stat(real).st_nlink != 1:
+        return False
+    own = os.path.realpath(root)
+    while True:
+        git = os.path.join(d, ".git")
+        if os.path.normcase(d) == os.path.normcase(own):
+            return False
+        if os.path.lexists(git):
+            if os.path.islink(git) or not os.path.isdir(git) or \
+                    any(os.path.lexists(os.path.join(git, *x.split("/"))) for x in ("commondir", "config.worktree", "objects/info/alternates")) or \
+                    any(os.path.isdir(x) and os.listdir(x) for x in (os.path.join(git, "remotes"), os.path.join(git, "branches"))):
+                return False
+            config = os.path.join(git, "config")
+            with open(config, encoding="utf-8", errors="replace") as f:
+                if os.path.islink(config) or {*re.findall(r"\[\s*([^\]\s\"]*)", f.read().lower())} - {"core", "user", "commit"}:
+                    return False
+        d, below = os.path.dirname(d), d
+        if d == below:
+            return True
+
+
+def tests_own(cmd, lines, control, root):
+    """True when it is plain to see that all a command writes are a test's own files: each named by one literal absolute
+    path, or below the literal folder of a `cd` that opens the command, joined to it by `&&`. Nothing is followed."""
+    if control or re.search(r"\$\(|`|[<>]\(", cmd) or any(x.deep or x.wrapped or not x.words or x.words[0] not in HARMLESS for x in lines):
+        return False
+    base, first = "", lines[0]
+    if first.words[0] == "cd":
+        if not re.match(r"\s*cd\s", cmd) or len(first.words) != 2 or first.targets or not re.match(ROOTED, first.words[1]):
+            return False
+        base = first.words[1] if first.sep == "&&" else ""
+    for x in lines:
+        if x is not first and x.words[0] == "cd":
+            return False
+        for file in x.targets + ([w for w in x.words[1:] if w[:1] != "-"] if x.words[0] == "tee" else []):
+            if file == "/dev/null":
+                continue
+            if base and re.match(LITERAL, file):
+                file = base + "/" + file
+            if not re.match(ROOTED, file) or ".." in file.split("/") or not loose(file, root):
+                return False
+        if x.sep not in ("&&", "|", "|&"):  # what follows may run without the cd
+            base = ""
+    return True
+
+
+def brings_permission(cmd, lines, control, cwd, said, more):
+    """True when a program that written() does not know may put a permission into a permission file the command names: by a
+    link, a patch or an editor's script, a file unpacked, or one taken from another commit."""
+    name = r"(?i)\b(RULES\.md|guards\.json)"
+    for x in lines:
+        if said and re.match(r"(ln|patch|ex|ed|vim?|git (apply|am))\b", x.text) and re.search(name, cmd):
+            return True
+        if x.words[:1] == ["tar"] and any(re.match(r"-[A-Za-z]*x|--extract|--get" + r"|[A-Za-z]*x" * (i == 1), w) for i, w in enumerate(x.words)) and re.search(name, x.text):
+            return True
+        files = [w for w in x.words[2:] if re.search(name + "$", w)] if re.match(r"git (checkout|restore)\b", x.text) else []
+        source = re.search(r" (?:-s ?|--source[= ])(\S+)", x.text) if x.words[1:2] == ["restore"] else re.match(r"git checkout (?:-(?!- )\S+ )*([^\s-]\S*) ", x.text)
+        for w in files if source else []:
+            d = gate.folder_of(x, lines, control, cwd)
+            text = gate.git_out(d, "show", f"{source.group(1)}:./{w}") if d and "$" not in x.text else None
+            if text is None or is_permission_file(gate.absolute(d, w)) and more(gate.absolute(d, w), text):
+                return True
+    return False
+
+
+def permitted_here(kind, root):
+    """The permissions that the session's project holds in its own RULES.md or guards.json (`kind` ends like it), as
+    committed on origin's main, else master; not by origin/HEAD, which a command can point elsewhere."""
+    refs = (gate.git_out(root, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/main", "refs/remotes/origin/master") or "" if root else "").split("\n")
+    name = "RULES.md" if kind.lower().endswith(".md") else "guards.json"
+    return gate.granted(kind, gate.git_out(root, "show", f"{refs[0]}:./agent/{name}") or "")[0] if refs[0] else set()
+
+
+def adds_permission(path, inp, cmd, lines, control, cwd, root):
+    """True when the call may put a permission that is not there yet into an agent/RULES.md or agent/guards.json, unless
+    the file is plainly a test's own."""
+    def more(path, new, copied=False):
+        if process_view(path):  # what it holds now cannot be told
+            return bool(GRANTING.search(new))
+        kind = path if re.search(gate.PERMISSION_FILE, path) else os.path.realpath(path)
+        before, after = gate.granted(kind, gate.text_of(path), new)
+        new = after - before
+        # what the session's project holds is known only where a test's copy begins: another project does not have it, and
+        # a file that is there may have lost it on purpose
+        return bool(new - permitted_here(kind, root) if new and copied and not os.path.lexists(path) and in_temp(path) else new)
+    if not path:
+        said = bool(GRANTING.search(cmd))
+        hit = any(said and process_view(f) or is_permission_file(f) and (said or source and (process_view(source) or "$" in source and "$" not in f and not in_temp(f) or more(f, gate.text_of(source), True))) for f, source in written(lines, control, cwd)) or \
+            brings_permission(cmd, lines, control, cwd, said, more)
+        return hit and not tests_own(cmd, lines, control, root)
+    literal = ".." not in re.split(r"[\\/]", path) and path[:1] != "~"
+    path = gate.absolute(cwd, path)
+    if not is_permission_file(path) and not process_view(path):
+        return False
+    new = next((inp[k] for k in ("content", "file_text") if isinstance(inp.get(k), str)), None)
+    if new is None:
+        new = gate.text_of(path)
+        for e in inp["edits"] if isinstance(inp.get("edits"), list) else [inp]:
+            a, b = (str(e.get(k) or "") if isinstance(e, dict) else "" for k in ("old_string", "new_string"))
+            new = new.replace(a, b, -1 if e.get("replace_all") else 1) if a and a in new else new + "\n" + b
+    return more(path, new) and not (literal and loose(path, root))
