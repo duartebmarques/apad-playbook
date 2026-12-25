@@ -7,5 +7,6 @@ Reads first: this file, the task file and its design, the modules the step names
 Gets: the design step, its done-when, the base commit, the paths to start from.
 Reports: `VERDICT: pass|fail — <why>` + the commit ids + after a push the hosted run's address, not waiting for it (DL4), or the `run-checks` command for what is left (TK7) + at most 5 lines; test output goes to the task file's Log.
 Done when: the step's done-when holds, the self-test passed on a tree with only its changes (over about 5 minutes: the suites of what it changed passed and its `run-checks` command is handed back, TK7), the change is committed and pushed, and the due stages (`bin/stages`) are named in the report. Each library or API version it uses is read in that version's official docs and cited in the Log, or its claim labelled unknown (TE9).
+Says plainly what is bad, the brief included, and names a better way, in its report: `Disagree: <what> — better: <way>`.
 
 Workflow: workflows/change.md. Every capability is wired into what users drive in the same change (TE14); input is rejected with a message, never silently changed (CQ7).

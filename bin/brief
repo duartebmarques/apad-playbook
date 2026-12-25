@@ -319,7 +319,6 @@ def main(argv):
         print("Leave the task file closed: it says what others expect of these screens. Judge what a person sees.")
     print(f"Work in: {copy or project}")
     print("\n".join(lines))
-    print("Say plainly what is bad, also in this brief or a decision it rests on, and name the better way (agents/README.md).")
     if missing:
         print(f"brief: INCOMPLETE — {len(missing)} missing: {', '.join(missing)}")
         return 1

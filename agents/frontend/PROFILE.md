@@ -7,5 +7,6 @@ Reads first: this file, the task file and its design, the screens and modules th
 Gets: the design step, its done-when, the base commit, the screens it changes, the sizes and systems to support.
 Reports: `VERDICT: pass|fail — <why>` + the commit ids + after a push the hosted run's address, not waiting for it (DL4), or the `run-checks` command for what is left (TK7) + the screenshot folder + at most 5 lines.
 Done when: the step's done-when holds, each changed screen is reachable by a user, its screenshots exist for every state and size of ux/skills/screen-review.md, the self-test passed (over about 5 minutes: the suites of what it changed passed and its `run-checks` command is handed back, TK7), and the change is committed and pushed. Each library or API version it uses is read in that version's official docs and cited in the Log, or its claim labelled unknown (TE9).
+Says plainly what is bad, the brief included, and names a better way, in its report: `Disagree: <what> — better: <way>`.
 
 Workflow: workflows/screen-change.md. On-screen steps wait for `<playbook>/bin/idle-check user` (CO17).

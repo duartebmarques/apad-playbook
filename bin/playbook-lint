@@ -25,8 +25,8 @@ Each problem is one line: `<file>:<line> <CODE> <what is wrong and how to fix it
                         patterns/ must also have a `Prevents:` or `Gain:` line.
 --selftest              prove every check: each must flag its bad sample and pass its good one.
 Role files (agents/<role>/): PROFILE.md opens with the fixed header (`# <role>`, then Does, Never, Tier, Tools,
-Reads first, Gets, Reports, Done when; Tier small|medium|large, Tools read|read+run|edit+run) and is capped at
-1,500 B; rules.md (`# <role> rules (XX)`), each skills/*.md and workflows/*.md at 4,608 B; all outside the
+Reads first, Gets, Reports, Done when; Tier small|medium|large, Tools read|read+run|edit+run), holds the line that
+asks the role to say what is bad (ROLE_CRITIC), and is capped at 1,500 B; rules.md (`# <role> rules (XX)`), each skills/*.md and workflows/*.md at 4,608 B; all outside the
 agent-read sum. Rule ids are unique across patterns/ and agents/; no vendor or model name anywhere under agents/.
 Files checked: what git lists under the root (tracked plus untracked files that are not ignored), or every
 file when the root is not a git repository. Standard library only; Linux and Windows.
@@ -72,6 +72,8 @@ PROFILE_CAP = 1500        # each agents/<role>/PROFILE.md: read by its role only
 ROLE_FILE_CAP = 4608      # each agents/<role>/rules.md, skills/*.md, workflows/*.md: read by its role only
 ROLE_TOP = ("README.md", "PIPELINE.md")   # the only files directly under agents/
 ROLE_HEADER = ("Does", "Never", "Tier", "Tools", "Reads first", "Gets", "Reports", "Done when")
+ROLE_CRITIC = ("Says plainly what is bad, the brief included, and names a better way, in its report: "
+               "`Disagree: <what> — better: <way>`.")   # the same line in every profile; bin/record counts such lines
 ROLE_SETS = {"Tier": ("small", "medium", "large"), "Tools": ("read", "read+run", "edit+run")}
 TEMPLATES_CAP = 3400      # templates/project/** together: stamped into, and read in, every project
 AGENT_READ_CAP = 98304    # loose backstop: CORE + patterns + CONTRIBUTING + CLAUDE.md + templates + agents
@@ -211,7 +213,7 @@ BASE_TREE = {
     "agents/README.md": "# roles\n- qa: black-box tester -> qa/PROFILE.md\n",
     "agents/qa/PROFILE.md": ("# qa\nDoes: tests the built product as a user.\nNever: reads source.\nTier: medium\n"
                              "Tools: read+run\nReads first: this file.\nGets: the journey.\nReports: a verdict line.\n"
-                             "Done when: every step ran.\n"),
+                             "Done when: every step ran.\n" + ROLE_CRITIC + "\n"),
 }
 _H = "/ho" + "me/"
 _AT = "@"
@@ -292,6 +294,7 @@ def _samples():
         ("ROLE header line missing", "ROLE", prof, BASE_TREE[prof].replace("Gets: the journey.\n", ""), True),
         ("ROLE header out of order", "ROLE", prof, BASE_TREE[prof].replace(
             "Tier: medium\nTools: read+run\n", "Tools: read+run\nTier: medium\n"), True),
+        ("ROLE nothing asks the role to disagree", "ROLE", prof, BASE_TREE[prof].replace(ROLE_CRITIC + "\n", ""), True),
         ("ROLE wrong title", "ROLE", prof, BASE_TREE[prof].replace("# qa\n", "# tester\n"), True),
         ("ROLE tier outside the set", "ROLE", prof, BASE_TREE[prof].replace("Tier: medium", "Tier: huge"), True),
         ("ROLE tools outside the set", "ROLE", prof, BASE_TREE[prof].replace("Tools: read+run", "Tools: all"),
@@ -832,6 +835,8 @@ class Lint:
         lines = self.lines(rel)
         if not lines or lines[0] != f"# {role}":
             self.add(rel, 1, "ROLE", f"line 1 must be `# {role}`")
+        if ROLE_CRITIC not in lines:
+            self.add(rel, len(ROLE_HEADER) + 2, "ROLE", f"add this line after the header, word for word: {ROLE_CRITIC}")
         for i, key in enumerate(ROLE_HEADER, 2):
             ln = lines[i - 1] if len(lines) >= i else ""
             if not ln.startswith(key + ": ") or not ln[len(key) + 2:].strip():

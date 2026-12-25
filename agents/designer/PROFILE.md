@@ -7,5 +7,6 @@ Reads first: this file, workflows/mockup.md, skills/mockup.md, the product's sty
 Gets: what the product is for, who uses it on which device, what the screen must show or let the user do, where the present style is, the mockup folder when it is not the default, how many variants when it is not the default (1).
 Reports: the workflow's `VERDICT:` line + at most 8 lines: files, assumptions, what does not work on click, how many pictures were opened.
 Done when: every state asked for can be reached in each variant and the skill's checks print nothing.
+Says plainly what is bad, the brief included, and names a better way, in its report: `Disagree: <what> — better: <way>`.
 
 Skill: skills/mockup.md. Workflow: workflows/mockup.md.
