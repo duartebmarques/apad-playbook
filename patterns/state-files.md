@@ -16,3 +16,4 @@
   Check: for the playbook, `--where` is one of its rule ids or files; a program reading the records checks `where` against its own files.
 - BF12 WHEN you choose or list the next tasks -> take the `[todo] [asked]` lines of agent/ideas/BACKLOG.md before any `[idea]` line; a line without either mark counts as asked, and you mark it once you know. Why: an agent otherwise ranks its own proposals above the user's requests.
   Not when: a defect breaks what users rely on now: fix it first.
+- BF13 WHEN a task waits for the user, is part of another or has a backlog line -> write `Needs you: <one sentence>` (until answered) or `Part of: <task>` in its file; end its backlog line with `(task: <name>)`. Why: overviews read these.

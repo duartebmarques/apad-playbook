@@ -7,4 +7,4 @@ Use when: a design step changes screens or interaction.
 5. Run the self-test on a tree holding only your changes (CO13). If it takes over about 5 minutes, do not run it: run the suites of what you changed, commit as `wip:` on a topic branch and hand back its `run-checks` command (TK7).
 6. Take one screenshot per state and size listed in ux/skills/screen-review.md, named `<screen>-<state>-<size>.png`, headless or after `<playbook>/bin/idle-check user` (CO17), in a scratch copy (SG15), then save them under agent/ (DL14), where ux will find them after a restart.
 7. Commit and push; run `python3 <playbook>/bin/stages <base>..HEAD`.
-Verdict: last line `VERDICT: pass — <commit ids>; screenshots: <folder>; due: <stages>; left: <run-checks command or none>` or `VERDICT: fail — <what is blocked>`.
+Verdict: last line `VERDICT: pass — <what works now>; <commit ids>; screenshots: <folder>; due: <stages>; left: <run-checks command or none>` or `VERDICT: fail — <what is blocked>`.

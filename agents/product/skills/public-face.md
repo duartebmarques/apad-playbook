@@ -27,4 +27,4 @@ A screenshot made for testing (error states, sample paths, stand-ins) is judged 
 ## Report
 A table ranked by severity, one finding per row: `id | severity (high: misleads, or loses the reader before they try; medium: weakens trust or clarity; low: polish) | surface | what a newcomer sees | what they conclude | proposed wording or direction`.
 A doubt only the user can settle (audience, positioning, a claim, a price) is no finding: list it under `Questions for the user`. A surface you did not get goes under `Not seen`.
-Then one line: `VERDICT: pass` or `VERDICT: fail — <n> high, <m> medium open`.
+Then one line: `VERDICT: pass` or `VERDICT: fail — <the worst, in plain words>: <n> high, <m> medium open`.

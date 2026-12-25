@@ -31,5 +31,5 @@ Open every screenshot alone at full size, never only in a contact sheet; crop an
 A table ranked by severity, one finding per row: `id | severity (high: blocks or misleads; medium: slows or confuses; low: seen only when looked for) | screen, state, size | what you see | why it hurts | direction for a fix`.
 A repeated fact or control, a visibly crooked line or a screen that looks unlike its siblings is at least medium. A screen without findings gets one line naming what you compared.
 An absence that sample data could explain (an empty list, a missing action) is no finding: list it under `Missing screens or states` with what you would need to see.
-Then one line: `VERDICT: pass` or `VERDICT: fail — <n> high, <m> medium open`.
+Then one line: `VERDICT: pass` or `VERDICT: fail — <the worst, in plain words>: <n> high, <m> medium open`.
 A milestone's QA passes only with `VERDICT: pass`, or with each open high and medium finding accepted by the user.

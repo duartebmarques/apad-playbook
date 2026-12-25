@@ -6,4 +6,4 @@ Use when: the reviewer stage is due for a range.
 4. Add findings of your own the tool missed, each with file:line, a failure scenario, evidence and a severity (CR6).
 5. Check the change against the project's rules in agent/review/REVIEW_PROMPT.md and against the change's done-when.
 6. Write the kept findings, highest first, at the end of the report file.
-Verdict: last line `VERDICT: pass` or `VERDICT: fail — <n> high, <m> medium`.
+Verdict: last line `VERDICT: pass` or `VERDICT: fail — <the worst, in plain words>: <n> high, <m> medium`.

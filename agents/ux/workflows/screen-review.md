@@ -6,4 +6,4 @@ Use when: the ux stage is due for the screens a change touched.
    Last, look at all changed screens as one set: what is said on several of them, what differs between them without a reason.
 4. Write one row per finding in the skill's table, ranked by severity.
 5. Put each missing state or size, and each absence sample data could explain, under `Missing screens or states`.
-Verdict: last line exactly as the skill gives it: `VERDICT: pass` or `VERDICT: fail — <n> high, <m> medium open`.
+Verdict: last line exactly as the skill gives it: `VERDICT: pass` or `VERDICT: fail — <the worst, in plain words>: <n> high, <m> medium open`.

@@ -1,6 +1,7 @@
 # agents — role profiles
 Use when: you start, brief or act as a helper of a role. A role reads its PROFILE.md first, then only the files it names; `skills/` are how-tos read on demand, `workflows/` are procedures that end in a verdict line, `rules.md` holds rules only that role needs (shared rules stay in patterns/ and are named by id).
 Brief: the profile's path plus what its `Gets` line asks for, nothing it already says (DL1); `python3 <playbook>/bin/brief <role> <task file>` writes it from the task file and names what is missing. The host maps `Tier` to a model and `Tools` to permissions; a project overrides either in agent/RULES.md.
+The reason in a `VERDICT:` line is shown to the user on the task's path: it opens with what was found or done, in words a user of the product knows; counts, ids and names of files follow.
 Which review stages a change is due for is computed, not judged: PIPELINE.md and `python3 <playbook>/bin/stages <base>..HEAD`.
 
 ## Roles: name -> profile — starts when; default tier; place in the pipeline

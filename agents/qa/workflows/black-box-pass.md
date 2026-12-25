@@ -7,4 +7,4 @@ Use when: a change of behaviour is built and the coordinator starts the qa stage
 5. Record each fault per rule QA2; a step that cannot run goes under not run (QA1).
 6. Write the report: a table `id | severity (high: blocks or misleads; medium: slows or confuses; low: polish) | step | what you did | what you saw | what you expected`, then the not-run list.
 7. Stop every process you started by its saved identifier and undo each machine change you listed in step 1.
-Verdict: last line `VERDICT: pass` or `VERDICT: fail — <n> high, <m> medium open`.
+Verdict: last line `VERDICT: pass` or `VERDICT: fail — <the worst, in plain words>: <n> high, <m> medium open`.
