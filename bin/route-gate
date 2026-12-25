@@ -18,8 +18,9 @@ The session the user talks to is the coordinator (CORE.md CO20): its first edit 
 file, doc or this playbook's own text) is held back once per session with one line naming the coordinator profile and
 DL1; the repeat goes through. A helper (a call carrying `agent_id`, or an `agent_type` other than coordinator) is
 never held for that.
-Each call of a helper, and each that starts or stops one, goes into the record of stages (bin/record). The first start of
-a role's helper without a task file is held back once per session, naming bin/brief.
+Each call of a helper, and each that starts or stops one, goes into the record of stages (bin/record). So does the end of
+a helper, for which this hook is also set on SubagentStop: there it says nothing and holds nothing back. The first start
+of a role's helper without a task file is held back once per session, naming bin/brief.
 
 Guard rows: a rule that a command can break is a row of data, checked on every call of the coordinator and of each
 helper alike (a route is told once, a guard row acts every time). A row holds the rule's id and name, a pattern, an
@@ -128,8 +129,8 @@ agentic-pipeline-playbook of the user's local data folder (%LOCALAPPDATA% on Win
 .local/state in the home folder); files older than 14 days are removed; bin/record's compiled form
 is kept there too, in compiled/.
 Run it as the project's pre-tool hook command, in git-ignored settings: `--install` adds it to the folder's
-.claude/settings.local.json (keeping what is there and the file's mode, dropping a byte order mark; nothing when a
-route-gate hook is already set) and lists that file in the repository's info/exclude unless git already ignores it.
+.claude/settings.local.json for PreToolUse and SubagentStop (keeping what is there and the file's mode, dropping a byte
+order mark; a hook that is set stays, and the missing one gets its command) and lists that file in the repository's info/exclude unless git already ignores it.
 Exit 0 installed or already there; 2 = bad folder or unusable settings, naming what is wrong (nothing written).
 """
 import json
@@ -1337,6 +1338,9 @@ def prune(d, keep_s=14 * 86400):
             pass
 
 
+EVENTS = ("PreToolUse", "SubagentStop")  # what this hook is set on
+
+
 def install(folder):
     import subprocess
     if not os.path.isdir(folder):
@@ -1354,19 +1358,23 @@ def install(folder):
             wrong = "is not a JSON object"
         if not wrong and not isinstance(cfg.get("hooks", {}), dict):
             wrong = 'is not usable: "hooks" is not an object'
-        elif not wrong and not isinstance(cfg.get("hooks", {}).get("PreToolUse", []), list):
-            wrong = 'is not usable: "PreToolUse" in "hooks" is not a list'
+        elif not wrong:
+            wrong = next((f'is not usable: "{e}" in "hooks" is not a list' for e in EVENTS if not isinstance(cfg.get("hooks", {}).get(e, []), list)), "")
         if wrong:
             print(f"route-gate: {path} {wrong}: fix it first; nothing written", file=sys.stderr)
             return 2
-    pre = cfg.setdefault("hooks", {}).setdefault("PreToolUse", [])
-    if any("route-gate" in str(h.get("command", "")) for e in pre if isinstance(e, dict)
-           for h in e.get("hooks") or [] if isinstance(h, dict)):
+    hooks = cfg.setdefault("hooks", {})
+    own = {event: next((h for e in hooks.get(event, []) if isinstance(e, dict) for h in e.get("hooks") or []
+                        if isinstance(h, dict) and "route-gate" in str(h.get("command", ""))), None) for event in EVENTS}
+    if all(own.values()):
         print(f"route-gate: already on in {rel}")
     else:
         script = os.path.abspath(__file__).replace("\\", "/")
-        pre.append({"matcher": "*", "hooks": [{"type": "command",
-                                                "command": f'"{sys.executable}" "{script}"'.replace("\\", "/")}]})
+        new = {"type": "command", "command": f'"{sys.executable}" "{script}"'.replace("\\", "/")}
+        there = next(filter(None, own.values()), new)  # both events run the same copy of this file
+        for event in EVENTS:
+            if not own[event]:
+                hooks.setdefault(event, []).append({"matcher": "*", "hooks": [{k: there[k] for k in ("type", "command", "args", "shell") if k in there}]})
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.{os.getpid()}.tmp"
         mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else None
@@ -1419,6 +1427,12 @@ def main():
             print(f"route-gate: nothing changed ({type(e).__name__}: {e})", file=sys.stderr)
             return 2
     call = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))  # UTF-8 on every system
+    if call.get("hook_event_name") == "SubagentStop":  # a word or another exit code would send the helper back to work
+        try:
+            load_record().hook(call, project_root(str(call.get("cwd") or "")), True)
+        except Exception as e:
+            fault_record(e)
+        return 0
     tool, inp = str(call.get("tool_name", "")), call.get("tool_input") or {}
     hits, root, fault, lines = find_hits(tool, inp, str(call.get("cwd") or ""))
     code, noted = guard(call, hits, root) if hits else (0, None)

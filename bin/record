@@ -9,7 +9,8 @@ usage: python3 bin/record [--project DIR]                  one line per task tha
 Last line: `record: OK — <n> tasks|runs, <m> unreadable lines`, exit 0; `record: ERROR — <why>`, exit 2 (bad usage, no
 git repository, no record of that task).
 
-Nobody has to write it: bin/route-gate calls hook() for each step of a helper and for the calls that start or stop one;
+Nobody has to write it: bin/route-gate calls hook() for each step of a helper, for the calls that start or stop one and
+when a helper has ended;
 bin/run-checks notes its own runs with Script, bin/stages the stages it prints with due().
 Place: the folder pipeline/ in the repository's common git folder: one for all worktrees, never committed or pushed.
   t-<task>.jsonl, none.jsonl   the record, one JSON object a line, oldest first; none.jsonl: runs without a known task
@@ -33,6 +34,9 @@ Who a helper is: its first call is joined to the start whose call id the harness
 start of its type in its session, if that type is a role; if there are none or several, the run goes to none.jsonl,
 never to a guess. A helper that works again after its end begins a new run; its calls in the 5 seconds after an end were
 sent before it.
+A run ends with the report handed back, or, when the harness says that the helper has ended (SubagentStop) and nothing
+was handed back, with its last text. A helper never seen before is then ended only by that note: the harness also tells
+of agents of its own that end.
 A start is written when the call that starts a helper passes the hook. If something else refuses that call afterwards,
 its run stays open with no `agent` in live/<run>.
 Which task a script's run belongs to: the one whose place names the branch checked out, or the only branch that ends at a
@@ -569,12 +573,17 @@ def taskless(tool, inp, root):
 
 
 def hook(call, root, went, now=None):
-    """Note one tool call. `went`: it goes through; one that is held back is only a sign of its helper."""
+    """Note one tool call, or the end of a helper. `went`: the call goes through; one that is held back is only a sign of
+    its helper."""
     now = time.time() if now is None else now
     base = folder(root)
     if not base:
         return
     tool, inp, aid = str(call.get("tool_name", "")), call.get("tool_input") or {}, ident(call.get("agent_id"))
+    if call.get("hook_event_name") == "SubagentStop":
+        if aid:
+            left(base, call, aid, now)
+        return
     if aid:
         helper(base, call, aid, inp.get("message") or "" if went and tool == "SubagentHandback" else None, now)
     if went and tool in STARTS and role_of(inp):
@@ -654,14 +663,43 @@ def helper(base, call, aid, handed, now):
             finish(base, who, now, result, why, aid)
 
 
+def left(base, call, aid, now):
+    """The harness says that a helper has ended: the end of its run, unless it has one already."""
+    mine = os.path.join(base, "agents", aid)
+
+    def open_run():
+        who = object_of(mine)
+        if who is None:   # it made no call at all
+            noted_id = call_id(call, aid)
+            who = object_of(live_file(base, run_of(noted_id))) if noted_id else None
+        return who if who and not who.get("ended") else None
+    who = open_run()
+    if not who:
+        return
+    result, why = verdict(str(call.get("last_assistant_message") or ""))
+    at = where(base, who, str(call.get("cwd") or ""))
+    with turn(base):
+        who = open_run()
+        if who:
+            who = base_of(who)
+            sign(base, who, now, agent=aid)
+            if at:
+                built(base, who, at, now)
+            finish(base, who, now, result, why, aid)
+
+
+def call_id(call, aid):
+    """The id of the call that started a helper, as the harness noted it; None without a note."""
+    return (object_of(os.path.join(re.sub(r"\.jsonl$", "", str(call.get("transcript_path") or "")), "subagents",
+                                   f"agent-{aid}.meta.json")) or {}).get("toolUseId")
+
+
 def join(base, call, aid, kind, now):
     """The run of a helper seen for the first time, noted in agents/; {} for one that is no part of the pipeline."""
     sid, live = ident(call.get("session_id")), os.path.join(base, "live")
-    meta = object_of(os.path.join(re.sub(r"\.jsonl$", "", str(call.get("transcript_path") or "")), "subagents",
-                                  f"agent-{aid}.meta.json")) or {}
-    who = None
-    if meta.get("toolUseId"):
-        who = object_of(os.path.join(live, run_of(meta["toolUseId"])))
+    who, started_by = None, call_id(call, aid)
+    if started_by:
+        who = object_of(os.path.join(live, run_of(started_by)))
     elif role_in(kind) and os.path.isdir(live):  # another type may be a helper for anything
         free = [w for w in map(object_of, sorted(e.path for e in os.scandir(live)))
                 if w and not w.get("agent") and w.get("sid") == sid and w.get("type") == kind]

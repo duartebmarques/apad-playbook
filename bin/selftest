@@ -19,7 +19,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   and the hook: block, override, `take -- cmd` and chained commands blocked, stop tools allowed;
   bin/route-gate: a routed step is held back once naming its route file, never twice, never after the file was
   opened, never an unrouted step; each helper is told and reads for itself, apart from the coordinator and
-  from other helpers; --install keeps the settings' mode and entries, reads a byte order mark and names a wrong `hooks`; a notebook edit counts as a code edit; the first code edit of a session is held once naming the coordinator, never
+  from other helpers; --install keeps the settings' mode and entries, adds the end of a helper where the hook is on already, reads a byte order mark and names a wrong `hooks`; a notebook edit counts as a code edit; the first code edit of a session is held once naming the coordinator, never
   in a helper or for a state file, doc or the playbook; a broken call is allowed;
   the wait guard in bin/route-gate: each self-matching `pgrep -f <text>` (loop condition, loop body, one-off, called by
   path, inside `bash -c`) and `pkill -f <text>` is refused on every call, for the coordinator and a helper, naming SG8
@@ -40,7 +40,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   it into a project; a copied folder or glob is judged by the RULES.md and guards.json in it;
   bin/breaches: a line per action without the command, clones together, `add` and its refusals, the counts, the session
   line within 300 characters, 8 writers at once, the size cap, and a refusal that stands when the counter breaks;
-  bin/record, from recorded hook inputs: a start, a hand-back that passed or failed, a continued and a stopped helper, two
+  bin/record, from recorded hook inputs: a start, a hand-back that passed or failed, an end without one, a continued and a stopped helper, two
   of one role at once, no call id, a gap, no key or command kept, the size cap, a torn line; through the hook: 20 writers at
   once, a worktree, no call held back by a broken record, under 10 ms a call; tests/record-samples.jsonl made again the same;
   a damaged compiled copy, long hostile texts, folders that cannot be written, a file held open, links and pipes;
@@ -736,7 +736,7 @@ def check_route_gate(tmp):
     for text, fault in ((b'{"note": "\xc3\xa9"}', ""), (bom + b'{"note": "\xc3\xa9", "hooks": {"PreToolUse": [], "Stop": []}}', ""), (b"[]", "is not a JSON object"),
                         (b"{", "is not a JSON object"), (b"", "is not a JSON object"), (b'{"hooks": []}', '"hooks" is not an object'),
                         (b'{"hooks": null}', '"hooks" is not an object'), (bom + b'{"hooks": "x"}', '"hooks" is not an object'),
-                        (b'{"hooks": {"PreToolUse": {}}}', '"PreToolUse" in "hooks" is not a list')):
+                        (b'{"hooks": {"PreToolUse": {}}}', '"PreToolUse" in "hooks" is not a list'), (b'{"hooks": {"SubagentStop": 1}}', '"SubagentStop" in "hooks" is not a list')):
         cfg.write_bytes(text)
         for mode in (0o600, 0o640):
             os.chmod(cfg, mode)
@@ -748,8 +748,15 @@ def check_route_gate(tmp):
             need(rc == 0, f"--install on {text}: exit {rc}, {tail(err)}")
             need(os.name == "nt" or cfg.stat().st_mode & 0o777 == mode, f"--install changed the file's mode {mode:o} to {cfg.stat().st_mode & 0o777:o}")
             got = json.loads(cfg.read_text(encoding="utf-8"))
-            need(got["note"] == "\u00e9" and len(got["hooks"]["PreToolUse"]) == 1 and ("Stop" in got["hooks"]) == (b"Stop" in text), f"--install lost settings: {got}")
+            need(got["note"] == "\u00e9" and len(got["hooks"]["PreToolUse"]) == 1 and got["hooks"]["SubagentStop"] == got["hooks"]["PreToolUse"] and ("Stop" in got["hooks"]) == (b"Stop" in text), f"--install lost settings: {got}")
             cfg.write_bytes(text)
+    # on already, from before it was told of a helper's end: only that is added, with the same command
+    mine, own = {"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}, {"type": "command", "command": "py /x/route-gate", "timeout": 9}
+    write(cfg, json.dumps({"hooks": {"PreToolUse": [mine, {"matcher": "*", "hooks": [own]}], "SubagentStop": [mine]}}))
+    said = [gate("", "--install", str(proj)) for _ in range(2)]
+    need([x[1].split(" in ")[0] for x in said] == ["route-gate: switched on", "route-gate: already on"], f"--install twice: {said}")
+    need(json.loads(cfg.read_text(encoding="utf-8")) == {"hooks": {"PreToolUse": [mine, {"matcher": "*", "hooks": [own]}], "SubagentStop": [
+        mine, {"matcher": "*", "hooks": [{"type": "command", "command": "py /x/route-gate"}]}]}}, f"--install on an older hook: {cfg.read_text(encoding='utf-8')}")
     need([p.name for p in cfg.parent.iterdir()] == [cfg.name], f"--install left files behind: {list(cfg.parent.iterdir())}")
     sd = tmp / "state" / "agentic-pipeline-playbook" / "route-gate"
     need((sd / "a.json").is_file(), f"no per-user state file in {sd}")
@@ -1961,6 +1968,11 @@ class Recorder:
     def stops(self, aid, at=None):
         self.note(self.call("stop", task_id=aid), at)
 
+    def ends(self, aid, message, role="backend", at=None):
+        """The harness says that a helper has ended, in the form its documentation gives for SubagentStop."""
+        c = {k: v for k, v in self.call("call", aid).items() if k[:5] != "tool_"}
+        self.note(dict(c, hook_event_name="SubagentStop", agent_type=role, stop_hook_active=False, last_assistant_message=message), at)
+
     def note(self, call, at=None):
         self.mod.hook(call, str(self.d), True, at)
 
@@ -2380,6 +2392,16 @@ def check_record_hook(tmp):
         gate(first, tool=pb / "route-gate")
         gate(in_tree, tool=pb / "route-gate")
         gate(dict(r.call("call"), tool_input={"command": "git commit --no-verify"}), 2, "VC7", tool=pb / "route-gate")
+    # the end of a helper: no word and exit 0, whatever is wrong; else the helper would be sent back to work
+    r.start("e1")
+    r.works("e1")
+    end = {k: v for k, v in r.call("call", "e1").items() if k[:5] != "tool_"}
+    end.update(hook_event_name="SubagentStop", last_assistant_message="VERDICT: pass — said it plainly")
+    write(r.d / "agent" / "guards.json", "{broken")
+    gate(end, tool=pb / "route-gate")
+    gate(end)
+    need(r.story()[-1] == "end build 1 pass said it plainly", f"by the hook: {r.story()}")
+    (r.d / "agent" / "guards.json").unlink()
     # what it adds to each call of a helper: the computer's own work, not the time others take from it
     r.start("a1")
     r.works("a1")
@@ -2467,6 +2489,42 @@ def record_join(tmp):
     r.works("x1", "general-purpose", now + 1)
     r.hands_back("x1", "VERDICT: pass — not mine", "general-purpose", now + 2)
     need(r.story() == ["title", "start reviewer"] and not r.lines("none"), f"taken by another helper: {r.story()}")
+
+
+def record_ends(tmp):
+    """A helper that hands nothing back ends its run all the same; after a hand-back or a stop its end adds nothing."""
+    r, now = Recorder(tmp), 4102473600
+    r.task("demo", "Demo thing")
+    r.start("a1", at=now)
+    r.works("a1", at=now + 10)
+    r.ends("a1", "All fine.\n\nVERDICT: fail — an empty list stops it", at=now + 60)
+    r.ends("a1", "VERDICT: pass — twice", at=now + 61)
+    need(r.story() == ["title", "start build 1", "end build 1 fail an empty list stops it"] and not list((r.home / "live").iterdir()), f"plain text: {r.story()}")
+    n = len(r.lines())
+    r.start("a2", at=now + 100)
+    r.works("a2", at=now + 101)
+    r.hands_back("a2", "VERDICT: pass — two commits", at=now + 160)
+    r.ends("a2", "Handed back.\nVERDICT: fail — closing words", at=now + 170)
+    need(r.story()[n:] == ["start build 1", "end build 1 pass two commits"], f"after a hand-back: {r.story()[n:]}")
+    n = len(r.lines())
+    r.start("a3", "qa", at=now + 200)   # its first sign is its end
+    r.ends("a3", "VERDICT: pass", "qa", at=now + 260)
+    r.start("a4", "qa", at=now + 300)
+    r.works("a4", "qa", at=now + 301)
+    r.ends("a4", None, "qa", at=now + 360)
+    r.works("a4", "qa", at=now + 400)   # it goes on
+    r.start("a5", "qa", at=now + 500)
+    r.stops("a5", at=now + 510)
+    r.ends("a5", "", "qa", at=now + 511)
+    need(r.story()[n:] == ["start qa 1", "end qa 1 pass", "start qa 1", "end qa 1", "start qa 1", "start qa 1", "end qa 1 stopped"], f"other ends: {r.story()[n:]}")
+    # agents of the harness's own end too, under the type of the session itself; no guess, and no run of theirs
+    n = len(r.lines())
+    r.start("a6", "ux", at=now + 600, note=False)
+    r.ends("x1", "VERDICT: pass — not mine", "ux", at=now + 601)
+    r.ends("x2", "VERDICT: pass — not mine", "", at=now + 602)
+    r.works("x3", "web-fetch", at=now + 603)
+    r.ends("x3", "VERDICT: pass — no role", "web-fetch", at=now + 604)
+    need(r.story()[n:] == ["start ux 1"] and not r.lines("none"), f"an unknown helper's end: {r.story()[n:]} {r.story('none')}")
 
 
 def record_once(tmp):
@@ -2682,7 +2740,7 @@ def record_plain_files(tmp):
 def check_record_faults(tmp):
     """What goes wrong around the record: each part runs, and all that failed are named."""
     failed = []
-    for part in (record_compiled, record_long_texts, record_join, record_once, record_waits, record_keys, record_plain_files):
+    for part in (record_compiled, record_long_texts, record_join, record_ends, record_once, record_waits, record_keys, record_plain_files):
         (tmp / part.__name__).mkdir()
         try:
             part(tmp / part.__name__)
@@ -3770,6 +3828,12 @@ def check_update_edges(tmp):
          "route-gate" in json.dumps(hook.get("hooks")), f"edge: the settings after apply: {hook}")
     rc, out, _ = py("adoption-check", d, "--templates", "--list")
     need(rc == 0, f"edge: adoption-check sees the code block or not the extension: {tail(out, 600)}")
+    del hook["hooks"]["SubagentStop"]   # as an older version of this playbook left it
+    write(d / ".claude" / "settings.local.json", json.dumps(hook))
+    commit_all(d)
+    h = up_plan(d)[1][".claude/settings.local.json#route-gate"]
+    need(h["action"] == "add" and h["safe"] and "helper end" in h["reason"], f"edge: a hook without the end of a helper: {h}")
+    need(up_run(d, "--apply", "--safe")[0] == 0 and '"SubagentStop"' in (d / ".claude" / "settings.local.json").read_text(encoding="utf-8"), "edge: not added")
     commit_all(d)
     need(up_check(d) == ("up-to-date", 0), "edge: not up-to-date after the update")
     write(d / "CLAUDE.md", "\n".join(after[:10] + [after[10][2:]] + after[11:]))  # the second line without its dash
