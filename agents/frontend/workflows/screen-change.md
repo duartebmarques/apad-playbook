@@ -4,7 +4,7 @@ Use when: a design step changes screens or interaction.
 2. Write or extend the test that drives the screen as a user does (TE16); see it fail for the right reason (TE4).
 3. Make the change; keep system-specific parts behind the per-system layer (CQ11); show an unknown value as unknown, not as zero or empty (CQ5).
 4. Wire it into the interface users reach in the same change (TE14).
-5. Run the self-test on a tree holding only your changes (CO13).
+5. Run the self-test on a tree holding only your changes (CO13). If it takes over about 5 minutes, do not run it: run the suites of what you changed, commit as `wip:` on a topic branch and hand back its `run-checks` command (TK7).
 6. Take one screenshot per state and size listed in ux/skills/screen-review.md, named `<screen>-<state>-<size>.png`, headless or after `<playbook>/bin/idle-check user` (CO17), in a scratch copy (SG15), then save them under agent/ (DL14), where ux will find them after a restart.
 7. Commit and push; run `python3 <playbook>/bin/stages <base>..HEAD`.
-Verdict: last line `VERDICT: pass — <commit ids>; screenshots: <folder>; due: <stages>` or `VERDICT: fail — <what is blocked>`.
+Verdict: last line `VERDICT: pass — <commit ids>; screenshots: <folder>; due: <stages>; left: <run-checks command or none>` or `VERDICT: fail — <what is blocked>`.

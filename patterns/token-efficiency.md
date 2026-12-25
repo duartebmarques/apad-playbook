@@ -7,4 +7,5 @@
 - TK6 WHEN you brief a review or check of a change -> give it the range and its diff (`git diff <base>..HEAD`) instead of the tree; it opens other code only where a finding leads. Why: the tree costs every token the diff saves.
 - TK7 WHEN you are a helper and only checks of over about 5 minutes are left -> commit, push, reply with their `run-checks` command (TK5) and end; whoever started you runs it and starts a helper only on FAIL. Why: a wait outlives the prompt cache, so the whole conversation is paid again.
   Not when: the result decides your next step within the same job; then wait as SG8 says.
+  Check: a self-test that long is left too (CO13): run the suites of what you changed and commit as `wip:` on a topic branch.
 - TK8 WHEN findings or a failed check need a fix and their author's conversation is over about 150k tokens -> start a fresh helper of that role with the report's path and the range instead of resuming it. Why: every call pays for the whole old conversation.
