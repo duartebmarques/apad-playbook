@@ -1,6 +1,6 @@
 # delegation-and-advisers (DL)
 - DL1 WHEN a job needs over about 5 tool calls or one change over many files -> delegate it to the fitting role (agents/README.md) unless it needs context only you hold; brief only what `python3 <playbook>/bin/brief <role> <task file>` prints (the profile's path, its `Gets`). Why: a brief repeating the profile costs twice.
-  Check: a brief for a job that waits on a process names the wait rules (SG8, SG10), which a role may not have read.
+  Check: screens and server code are two steps, one per role; a job that waits on a process gets SG8 and SG10 named.
 - DL2 WHEN you pick a helper's model -> take the smallest tier that fits (the role's `Tier`), keep the decisions yourself, name the model when launching; with none, use your own. Why: the coordinator's budget is scarcest.
 - DL3 WHEN you start several helpers -> run them one after another in agents/PIPELINE.md order; in parallel only independent jobs you would wait on. Why: parallel bursts cost more and repeat findings.
 - DL4 WHEN a helper must hand back a report -> have it file it and reply at once with verdict line, path and, after a push, the hosted run's address, which you watch (DP11) instead of the helper; relay at most 3 lines. Why: finished work lies unseen while a helper waits.

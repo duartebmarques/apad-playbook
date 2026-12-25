@@ -27,6 +27,10 @@ It works only in temporary folders, opens no window and changes nothing outside 
   deadline on a file, and the text in a heredoc, a commit message or an editor's file pass;
   its generic guard rows: for each, commands that hit and near misses (quoted, heredoc, a similar harmless command) as a
   POSIX shell and as PowerShell read them; the message form; `ask` and `deny` on every call, deny first;
+  what a helper costs ("helpers" in agent/guards.json, bin/route-gate-helpers): in a helper the slow checks the project
+  names, a hosted run followed and over five minutes of only waiting; a brief that asks for either; a backend that writes a
+  screen; a new round for an ended helper with a large conversation; for each, normal cases that pass, and nothing in a
+  project that names nothing;
   a project's agent/guards.json: its rows refuse or note a command, a variable or a written file, loosen no generic row;
   17 broken files each told once, with the generic and the valid rows still in force; --rows;
   its one permission: a lease-protected push to an own topic branch passes; a bare force, `+`, --mirror, a tag, another's branch, another repository or address, an unresolved branch or folder (a variable is followed in one narrow form) still asks; a broad,
@@ -1059,6 +1063,145 @@ def check_guard_project(tmp):
     need(rc == 2 and "P1" in err, f"one bad row switched a valid one off: exit {rc}, {tail(err)}")
     rc, out, err = py("route-gate", "--rows", proj, env=gate_env(tmp))
     need(rc == 2 and "row 1" in err and "P1 Test network: deny (agent/guards.json)" in out, f"--rows: exit {rc}, {tail(out + err)}")
+
+
+HELPERS = {"slow": [r"^(\S*/)?(proj (check|browser)|check)\b(?!.*--(only|list)\b)"], "screens": ["^web/"]}
+HELPER_CASES = [  # (row name, commands of a helper that hit it, near misses that hit none)
+    ("slow checks",
+     ["./proj check", "cd /x && FAST=1 ./proj check > out.txt 2>&1 &", "timeout 900 ./proj browser", "bash -c './proj check'", "bash ./proj check",
+      "flock x.lock ./proj check", "python3 pb/bin/run-checks unit='./proj check --only a' all@big='./proj check'", "(./proj check; echo $?) | tail -3"],
+     ["./proj check --only parser", "./proj check --list", "grep -n './proj check' notes.md", "git commit -m './proj check passed'", "echo ./proj check",
+      "python3 pb/bin/run-checks unit='./proj check --only a'", "cat <<'E' > n.md\n./proj check\nE", "./other check"]),
+    ("hosted run",
+     ["gh run watch 5 --exit-status", "gh pr checks 5 --watch", "until gh run view 5 --json status | grep -q done; do sleep 20; done",
+      "for i in $(seq 8); do gh pr checks 63 > c; grep -q pending c || break; sleep 20; done", "python3 pb/bin/run-checks --hosted ci.yml"],
+     ["gh run view 5 --log-failed", "gh pr checks 5", "git push && sleep 5 && gh run list -L 1", "for i in 1 2; do gh run view $i; done",
+      "until gh run list --commit abc | grep -q ci; do sleep 2; done", "until test -f x; do sleep 1; done; gh run view 5"]),
+    ("long wait",
+     ["sleep 400", "sleep 2m 200s; tail log"],
+     ["sleep 280; tail log", "timeout 300 ./build", "sleep 0.5", "timeout 300 sh -c 'until test -f x; do sleep 1; done'",
+      "sleep 400 # decides: which of the two fixes stays"]),
+]
+BRIEFS = [  # (what a brief says, whether it is refused)
+    ("Build step 2. While you work run single phases, at the end the whole check and browser.", 1), ("At the end the whole selftest and `./proj browser`.", 1),
+    ("Run `./proj check` before you commit.", 1), ("- Checks: the whole check, headless", 1), ("The whole check must pass before the commit.", 1),
+    ("Do not hand back before the whole check has passed; run the whole check.", 1), ("Do not push, run the whole check.", 1),
+    ("Push, then wait for the hosted run and report.", 1), ("Watch CI until it is green.", 1),
+    ("Do not wait for the hosted run. At the end run the whole check.", 1), ("Do not run the whole check. Then wait for the hosted run.", 1),
+    ("Run one phase of the check: `./proj check --only parser`.", 0), ("Do not run the whole check; hand back its run-checks command.", 0),
+    ("Run your own suites,\nnever the whole check.", 0), ("Without the whole check: I run it.", 0), ("Run your suites, not the whole suite.", 0),
+    ("Commit, push and hand back the `run-checks` command for the whole check.", 0), ("The whole check failed at the parser phase; fix it.", 0),
+    ("A helper was told \"at the end the whole check\"; find out why.", 0),
+    ("At the end the whole check.\nDo not run the whole checks and do not wait for them.", 0),
+    ("Review the range; the last run of the check is in the log.", 0), ("Run the playbook's lint and check.", 0), ("Wait for the server's port, then test the page.", 0)]
+
+
+def check_guard_helpers(tmp):
+    """What a helper costs (bin/route-gate-helpers): each row refuses its cases and passes the normal ones; a project that names nothing is left alone."""
+    proj, bare, session = tmp / "proj", tmp / "bare", tmp / "s1"
+    for d in (proj, bare):
+        (d / ".git").mkdir(parents=True)
+    write(proj / "agent" / "guards.json", json.dumps({"rows": [], "helpers": HELPERS}))
+    write(bare / "agent" / "guards.json", json.dumps({"rows": []}))
+    mod = load_module("route-gate")
+    count = iter(range(10 ** 6))
+
+    def rows(cmd="", cwd=proj, tool="Bash", inp=None, agent="backend", aid=None):
+        """The names of the rows a call hits; each call is another helper's unless `aid` is given ('' for the coordinator)."""
+        call = {"session_id": "s1", "agent_id": f"a{next(count)}" if aid is None else aid, "agent_type": agent, "transcript_path": f"{session}.jsonl"}
+        inp = inp or {"command": cmd}
+        return [r["name"] for r in mod.helper_hits(call, tool, inp, str(cwd), mod.read_command(inp.get("command", ""), tool == "PowerShell")[0])]
+
+    with environ(XDG_STATE_HOME=str(tmp / "state"), LOCALAPPDATA=str(tmp / "state"), CLAUDE_PROJECT_DIR=""):
+        need(mod.helpers_named(str(proj)) == HELPERS and mod.helpers_named(str(bare)) == {}, "what a project names was not read")
+        for name, hit, miss in HELPER_CASES:
+            for cmd, want in [(c, [name]) for c in hit] + [(c, []) for c in miss]:
+                got = rows(cmd)
+                need(got == want, f"a helper's {cmd!r}: hits {got}, want {want}")
+                need(rows(cmd, aid="", agent="") == [], f"the coordinator's {cmd!r} was refused")
+                need(rows(cmd, cwd=bare) == [], f"{cmd!r} was refused in a project that names nothing")
+        need(rows("Start-Sleep -Seconds 400", tool="PowerShell") == ["long wait"] and rows("Start-Sleep -Milliseconds 400", tool="PowerShell") == [], "Start-Sleep")
+        need(rows("./proj check", aid="") == [] and rows("sleep 400", aid="") == [], "a session the user started as a role was taken for a helper")
+        need(rows("gh run watch 5", agent="release") == [] and rows("sleep 400", agent="release") == [], "the role release may follow its run")
+        for text, want in BRIEFS:
+            for tool, key, kw in (("Agent", "prompt", {}), ("SendMessage", "message", {"to": "a1"})):
+                got = rows(tool=tool, inp={key: text, "subagent_type": "backend", **kw}, aid="", agent="")
+                need(got == ["brief"] * want, f"{tool} {text!r}: hits {got}")
+            need(rows(tool="Agent", inp={"prompt": text}, cwd=bare, aid="", agent="") == [], f"a brief was refused in a project that names nothing: {text!r}")
+        need(rows(tool="Agent", inp={"prompt": "Watch the hosted run to green.", "subagent_type": "release"}, aid="", agent="") == [], "the brief of the role release")
+        # a wait in many calls: the log looked at every few minutes; what else is done sets it back
+        part, clock = mod.load_kept("route-gate-helpers", mod.Here()), [1000.0]
+
+        def step(cmd, took, aid="w", tool="Bash", **inp):
+            hit = part.waited({"session_id": "s1", "agent_id": aid}, tool, inp or {"command": cmd}, mod.read_command(cmd)[0], now=clock[0])
+            clock[0] += took
+            return bool(hit)
+        poll = "timeout 115 sh -c 'until grep -q ^done x.log; do sleep 2; done'; tail -3 x.log"
+        need([step(poll, 120) for _ in range(4)] == [False, False, False, True], "looking at a log every two minutes was not refused at the fourth look")
+        need(not step("", 5, tool="Read", file_path="x.log") and step("sleep 5", 5), "reading the log set the wait back")
+        need(not step("./build", 60) and not step(poll, 120), "a step of work did not set the wait back")
+        need([step("sleep 240; tail x.log", 245, "w2") for _ in range(2)] == [False, True], "two sleeps of four minutes")
+        need([step(c, 200, "w3") for c in ("tail x.log", "tail x.log", "tail x.log", "sleep 5")] == [False] * 4, "time that no wait took was counted as one")
+        need([step(c, 120, "w4") for c in (poll, poll, poll, poll + "  # decides: whether step 2 needs the cache")] == [False] * 4,
+             "a wait that decides the next step was refused")
+        need(not step(poll, 120, "w4"), "a wait that decides the next step did not begin anew")
+        # screens
+        tree, other = tmp / "tree", tmp / "other"
+        write(tree / ".git", "gitdir: x\n")
+        write(tree / "agent" / "guards.json", "{}")
+        (other / ".git").mkdir(parents=True)
+        for path, want in ((proj / "web" / "app.js", 1), (tree / "web" / "new" / "a.css", 1), (proj / "server" / "main.ts", 0),
+                           (other / "web" / "app.js", 0), (tmp / "web" / "x.js", 0)):
+            for agent, aid in (("backend", None), ("backend", ""), ("frontend", None), ("", "")):
+                got = rows(tool="Edit", inp={"file_path": str(path), "new_string": "x"}, agent=agent, aid=aid)
+                need(got == ["screens"] * (want and agent == "backend"), f"{agent or 'the coordinator'} edits {path}: {got}")
+        for cmd, want in (("sed -i s/a/b/ web/app.js", 1), ("cat > web/a.css <<'E'\nx\nE", 1), (f"cd {word(tree)} && cp x.js web/app.js", 1), ("cat web/app.js", 0),
+                          ("grep -n x web/app.js > out.txt", 0), ("cp web/app.js keep.js", 0), ("git diff web/", 0)):
+            got = rows(cmd)
+            need(got == ["screens"] * want, f"the backend's {cmd!r}: {got}")
+        need(rows("sed -i s/a/b/ web/app.js", agent="frontend") == [] and
+             rows(tool="Read", inp={"file_path": str(proj / "web" / "app.js")}, agent="reviewer") == [], "a role that may was refused")
+
+        # the size of a conversation
+        def helper(aid, tokens, note, *after, pad=0):
+            usage = {"input_tokens": 2, "cache_read_input_tokens": tokens - 12, "cache_creation_input_tokens": 0, "output_tokens": 10}
+            lines = [{"message": {"content": "brief", "usage": {"input_tokens": 9 * 10 ** 6}}},
+                     {"message": {"role": "assistant", "content": [{"type": "text", "text": "x"}], "usage": usage}},
+                     *[{"message": {"role": "user", "content": c}} for c in after], {"type": "note", "x": "y" * pad}]
+            write(session / "subagents" / f"agent-{aid}.jsonl", "\n".join(map(json.dumps, lines)) + "\n")
+            write(session / "subagents" / f"agent-{aid}.meta.json", json.dumps(note))
+        done = {"finished": True}
+        helper("big", 600000, dict(done, name="builder"), pad=400000)
+        helper("small", 149000, done)
+        helper("runs", 600000, {}, [{"type": "tool_result", "content": "x"}])
+        helper("stopped", 600000, {}, [{"type": "text", "text": "[Request interrupted by user]"}])
+        for to, want in (("big", 1), ("builder", 1), ("small", 0), ("runs", 0), ("stopped", 1), ("unknown", 0), ("../agent-big", 0)):
+            got = rows(tool="SendMessage", inp={"to": to, "message": "Fix the two findings."}, aid="", agent="")
+            need(got == ["old conversation"] * want, f"a new round for {to}: {got}")
+        need(rows(tool="SendMessage", inp={"to": "big", "message": "Fix it."}, aid="", agent="", cwd=bare) == [], "a new round was refused in a project that names nothing")
+    # whole calls: the refusal, its form, the counter; the end of a helper sets its wait back
+    form = re.compile(r"^Refused \((TK5|TK7|TK8|DL1) [^)]+\): [^\n]+\. [^\n]+\. Instead: [^\n]+\.$", re.M)
+    who = {"agent_id": "h1", "agent_type": "backend", "cwd": proj, "transcript_path": f"{session}.jsonl"}
+    boss = dict(who, agent_id="", agent_type="")
+    for cmd, kw, rule in (("./proj check", who, "TK7 slow checks"), ("sleep 400", who, "TK7 long wait"), ("gh run watch 5", who, "TK7 hosted run"),
+                          ("", dict(who, tool="Write", inp={"file_path": str(proj / "web" / "a.js"), "content": "x"}), "DL1 screens"),
+                          ("", dict(boss, tool="Agent", inp={"prompt": BRIEFS[0][0]}), "TK5 brief"),
+                          ("", dict(boss, tool="SendMessage", inp={"to": "big", "message": "x"}), "TK8 old conversation")):
+        rc, said, err = gate_call(tmp, cmd, **kw)
+        need(rc == 2 and f"({rule})" in err and form.search(err) and not said, f"{rule}: exit {rc}, {said!r} {tail(err)}")
+    gate_call(tmp, "sleep 200", **who)
+    kept = tmp / "state" / "agentic-pipeline-playbook" / "route-gate" / "g.h1.wait.json"
+    need(kept.exists(), "the time a helper waited was not kept")
+    gate_call(tmp, "", **dict(who, hook_event_name="SubagentStop"))
+    need(not kept.exists(), "the end of a helper did not set its wait back")
+    rc, said, err = gate_call(tmp, "./proj check &", sid="c", cwd=proj)
+    need("TK7" not in err, f"the coordinator's own run was refused: {tail(err)}")
+    for named in ([], {"fast": []}, {"slow": "x"}, {"slow": ["("]}, {"slow": []}, {"screens": [""]}, {"screens": ["x*"]}):
+        write(bare / "agent" / "guards.json", json.dumps({"rows": [guard_row()], "helpers": named}))
+        rc, out, err = py("route-gate", "--rows", bare, env=gate_env(tmp))
+        need(rc == 2 and '"helpers"' in err and "P1" in out, f"broken helpers {named} not named, or a row lost: exit {rc}, {tail(out + err)}")
+    rc, out, err = py("route-gate", "--rows", proj, env=gate_env(tmp))
+    need(rc == 0 and "helpers: screens, slow named" in out, f"--rows does not show the helpers: {tail(out + err)}")
 
 
 def check_guard_permission(tmp):
@@ -5080,6 +5223,7 @@ CHECKS = [
     ("guard-rows", check_guard_rows),
     ("guard-project", check_guard_project),
     ("guard-branches", check_guard_branches),
+    ("guard-helpers", check_guard_helpers),
     ("guard-permission", check_guard_permission),
     ("guard-deletion", check_guard_deletion),
     ("guard-grants", check_guard_grants),

@@ -1,0 +1,282 @@
+"""route-gate-helpers — the part of bin/route-gate that keeps a helper's cost in its work; no tool of its own.
+
+A helper pays for its whole conversation again at every look at a check, and one that builds another role's files does it
+badly. The rules said so (TK5, TK7, TK8, DL1); this refuses it. route-gate loads it for a call of a helper and for one that
+starts or continues a helper, and only in a project whose agent/guards.json holds, beside "rows":
+  "helpers": {"slow": ["<pattern>", ...], "screens": ["<pattern>", ...]}
+"slow": the project's checks of over about 5 minutes, as a pattern of a command line as bin/route-gate gives it; end it with
+what makes a run a short one, `^(\\S*/)?check(?!.*--only)`. In a brief it is tried at the start of each word.
+"screens": the files the frontend builds, as a pattern of a path from the top of the repository. Either may be left out; a
+project without "helpers" is not looked at. Read from the working tree of the session's project alone.
+Refused, each with the way out:
+  TK7 slow checks   a helper runs one of them, also through bin/run-checks
+  TK7 hosted run    a helper follows a hosted run: `gh run watch`, `--watch`, `run-checks --hosted`, a loop with a sleep that
+                    asks for it. One look passes. Not for the role release, whose job it is.
+  TK7 long wait     a helper would have done nothing but wait for over WAIT seconds: the sleeps of the call and the time its
+                    calls before took that only waited or looked (LOOKS), up to the next call. Any other step sets it back to 0,
+                    and so does the helper's end. Passed: a command with `# decides: <the step>`, for a result
+                    the next step needs (TK7's `Not when`); the role release.
+  DL1 screens       the role backend writes a screen's file by an editor tool, a redirection, `tee`, `sed -i`, `cp` or the like
+  TK5 brief         a prompt, or a message to a helper, that tells it to run a slow check or to wait for checks. One sentence that
+                    forbids it (`Do not run the whole ...`) passes the brief: the rows above still hold for the helper.
+  TK8 old conversation   a message to a helper that has ended and whose conversation holds over OLD tokens: the sum its last
+                    answer was billed for, read from the end of its transcript. One that still runs is always reached.
+A helper is a call with an `agent_id`; a session the user started as a role is none, but for the screens its type counts.
+Not seen: checks started by a script file or a program's own code; a wait inside a program; a file written by a program
+(`python3 - <<EOF`); a backend started under another type; a helper named by anything but its id or its noted name, or whose
+harness keeps no transcript; what a brief says in another language, or leaves to a file it names. It stops slips, not evasion.
+"""
+import json
+import os
+import re
+import time
+
+gate = None  # the names of bin/route-gate that loaded this file
+
+WAIT = 300  # seconds (SG8, TK7)
+SLACK = 15  # what the calls around a wait of just WAIT take
+OLD = 150000  # tokens (TK8)
+FOLLOWERS = ("release",)
+SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+LOOKS = (r"(?i:(echo|printf|cat|head|tail|less|grep|egrep|fgrep|rg|awk|cut|sort|uniq|tr|wc|ls|stat|find|diff|date|uptime|jq|ps|pgrep|top|jobs|"
+         r"tasklist|kill -0|test|\[\[?|true|false|:|cd|for|done|fi|break|exit|seq|sleep|wait|read|set|export|timeout|gh (run|api|pr (checks|view|list))|"
+         r"(ba|da|z|k)?sh -\w*c|(pwsh|powershell) .*-c(ommand)?|"  # what they run is a line of its own
+         r"git (-\S+ )*(status|log|diff|show|rev-parse|fetch)|sed(?! .*-i)|get-\w+|start-sleep|wait-\w+|select-\w+|test-path|write-\w+)(\s|$)|"
+         r"\w+=\S*$|(\S+ )?_$)")
+HOSTED = r"gh (run watch|pr checks .*--watch|pr checks --watch)\b"
+ASKS_HOSTED = r"\bgh (run view|run list.*(status|conclusion)|pr checks|api \S*/(runs|jobs|check-runs))\b"
+LOOP = r"\b(?:while|until|for)\b.*?(?:[;\n]\s*done\b|\Z)"
+START = ("Agent", "Task")
+
+
+def row(rule, name, seen, why, instead):
+    return {"id": rule, "name": name, "action": "deny", "seen": seen, "why": why, "instead": instead}
+
+
+AGAIN = "Each look at them pays for the helper's whole conversation again"
+HAND = "run only the part your change touches, commit, push and hand back the `run-checks` command for the rest; whoever started you runs it"
+
+
+def short(text, most=90):
+    text = " ".join(text.split()).replace("`", "'")
+    return text if len(text) <= most else text[:most - 3] + "..."
+
+
+def slow_line(ln, slow):
+    """The slow check a line runs, '' for none: by itself, behind a shell's name or flock, or as a check of bin/run-checks."""
+    first = ln.words[:1] and ln.words[0].lower() in (*gate.SHELLS, "flock")  # they run a command among their words
+    for text in [" ".join(map(gate.shown, ln.words[i:])) for i in range(1, min(6, len(ln.words)))] if first else [ln.text]:
+        if any(re.search(p, text) for p in slow):
+            return text
+    if any(re.search(r"(^|/)run-checks$", w) for w in ln.words[:3]):
+        for w in ln.words[1:]:
+            named = re.match(r"[\w.@-]+=(.*\S.*)", w, re.S)
+            for inner in gate.read_command(named.group(1))[0] if named else ():
+                if any(re.search(p, inner.text) for p in slow):
+                    return inner.text
+    return ""
+
+
+def sleeps(ln):
+    """The seconds a line sleeps; 0 for another program, None when it does not say how long."""
+    words = [w.lower() for w in ln.words]
+    if words[:1] not in (["sleep"], ["start-sleep"]):
+        return 0
+    found = [re.match(r"(\d*\.?\d+)([smhd]?)$", w) for w in words[1:]]
+    if not any(found):
+        return None
+    ms = any(re.match(r"-m", w) for w in words)
+    return sum(float(m.group(1)) * SECONDS[m.group(2)] for m in found if m) / (1000 if ms else 1)
+
+
+def waits(lines, tool):
+    """(True when a call waits, the seconds it surely sleeps)"""
+    slept = [sleeps(ln) for ln in lines]
+    held = any(ln.words and (ln.words[0].lower().startswith("wait") or ln.words[0] == "tail" and re.search(r"\s(--pid|--follow|-\w*f\b)", ln.text)) for ln in lines)
+    return held or any(s != 0 for s in slept) or tool in ("TaskOutput", "BashOutput", "Monitor"), sum(s or 0 for s in slept)
+
+
+def only_looks(lines):
+    return all(re.match(LOOKS, ln.text) and all(re.match(r"/dev/null$|(?i:\$null|nul)$", t) for t in ln.targets) for ln in lines)
+
+
+def waited(call, tool, inp, lines, now=None):
+    """The row of a helper that would only have waited for over WAIT seconds, or None; keeps its time."""
+    now = time.time() if now is None else now
+    path = gate.wait_file(call)
+    st = gate.text_of(path)
+    st = json.loads(st) if st else {}
+    spent = float(st.get("spent", 0)) + max(0.0, now - st["since"] if "since" in st else 0.0)
+    waiting, planned = waits(lines, tool)
+    if not st and not waiting:
+        return None
+    looks = only_looks(lines) if lines else not (gate.writes_file(tool, inp) or tool in START)
+    decides = re.search(r"#\s*decides:\s*\S.{7,}", str(inp.get("command") or ""))
+    if not looks and planned <= WAIT or decides:
+        spent, waiting = 0.0, waiting and looks
+    hit = waiting and not decides and spent + planned > WAIT + SLACK
+    new = {"spent": spent, **({"since": now} if waiting and not hit else {})}
+    if spent or "since" in new:
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            json.dump(new, f)
+        os.replace(tmp, path)
+    elif st:
+        os.remove(path)
+    return row("TK7", "long wait", f"with this step the helper has only waited for over {WAIT // 60} minutes", "Each look pays for its whole conversation again",
+               "commit, push and hand back what is left with its `run-checks` command, or do other work first; when the result decides "
+               "your next step, end the command with `# decides: <that step>`") if hit else None
+
+
+def top_of(path):
+    d = os.path.dirname(path)
+    while d and not os.path.exists(os.path.join(d, ".git")):
+        up = os.path.dirname(d)
+        d = up if up != d else ""
+    return d.replace("\\", "/").rstrip("/")
+
+
+def screen(path, screens, root):
+    """The path of a screen's file in its repository, '' for another file or one of another project."""
+    top = top_of(path)
+    if not top or os.path.normcase(top) != os.path.normcase(gate.absolute(root, ".")) and not os.path.exists(os.path.join(top, *gate.GUARDS_REL.split("/"))):
+        return ""
+    rel = path[len(top) + 1:]
+    return rel if any(re.search(p, rel) for p in screens) else ""
+
+
+def written(inp, tool, lines, cwd):
+    path = gate.writes_file(tool, inp)
+    if path:
+        return [gate.absolute(cwd, path)]
+    writers = ("tee", "tee-object", "set-content", "add-content", "out-file", "sed", "perl", "dd", *gate.COPIERS)
+    if not any(any(t != "/dev/null" for t in ln.targets) or ln.words and ln.words[0].lower() in writers for ln in lines):
+        return []  # reading the part of route-gate that knows what is written takes longer than all the rest
+    return [f for f, _ in gate.part().written(lines, True, cwd)]
+
+
+# ---- what a brief says
+NOT = r"(?i:\b(not|never|no|nor|without|neither|cannot|instead of|rather than)\b|n['\u2019]t\b)"
+NOT_AFTER = r"(?i:\b(is|are|must|need|needs|should) (not|never)\b)"
+TURNED = r"(?i:(\b(not|never)|n['\u2019]t)\b.*\b(until|before|unless|without|forget)\b)"  # "do not end before ..." asks for it
+LEFT = r"\b((?i:hand(s|ed|ing)? back|run-checks|leaves?|left|coordinator|mine|me)|I)\b"
+WHOLE = r"(?i:\b(whole|full|entire|complete|all)\b)"
+WHOLE_CHECKS = r"(?i:\b(whole|full|entire|complete) (self-?tests?|checks?|(test )?suites?|tests?)\b)"
+PART = r"(?i:\b(phases?|parts?|only)\b)"
+RUN = r"(?i:(?<!the )(?<!a )(?<!last )(?<!this )(?<!each )(?<!every )(?<!hosted )\b(run|start|execute|repeat)\b(?!-))"  # no noun
+ASKED = r"(?i:\bat the end\b|\b(must|has to|have to|should) (pass|be green)\b)"
+ASKED_WHOLE = r"(?i:\bpass(es)?\b|\bgreen\b|^\W*(checks?|tests?|verify|done[ -]when)\b[^:]{0,20}:|^\W*(then )?(the )?(whole|full|entire|complete)\b)"
+REPORTED = r"(?i:\b(failed|fails|passed|ran|runs|found|follows?)\b)"  # a sentence about a run, no order
+ANOTHER = r"(?i:\bplaybook's [\w ,]{0,20}$)"  # its self-test is short
+WAITS = (r"(?i:\b(wait|watch|poll|monitor)\b(?! for my\b)[^,]{0,60}\b(checks?|hosted|CI|workflows?|suite|green|self-?test)\b|"
+         r"\bfollow\b.{0,60}\b(hosted|CI|workflows?|green)\b)")
+
+
+def sentences(text):
+    text = re.sub("[\"\u201c][^\"\u201c\u201d\n]{1,300}[\"\u201d]", " ", text)  # a quotation tells nobody to do it
+    text = re.sub(r"\n(?!\s*([-*+#]|\d+[.)])\s|\s*\n)", " ", text)  # a line that goes on
+    return [s for s in re.split(r"[.;!?](?=\s|$)|\n|\s[\u2013\u2014]\s|,\s+(?=(?:and |then |and then )?(?:run|wait|watch|follow) (?!or\b))|\s(?=(?:and then|but) )", text) if s.strip()]
+
+
+def brief(text, slow, role):
+    """The row of a brief that tells its helper to run a slow check or to wait for checks, or None."""
+    hits, forbidden = {}, set()
+    for s in sentences(text):
+        said = s.replace("`", "")
+        at = [m.start() for m in re.finditer(r"(?<![^\s(\[*_'])(?=\w|\./)", said) 
+              if any(re.match(p, said[m.start():]) for p in slow) and not re.search(ANOTHER, said[:m.start()])]
+        at += [m.start() for m in [re.search(WHOLE_CHECKS, said)] if m]
+        waiting = re.search(WAITS, said)
+        before = said[:min(at)] if at else said
+        if (re.search(NOT, before) and not re.search(TURNED, before)) or at and re.search(NOT_AFTER, said[min(at):]):
+            forbidden |= {"run"} if at and (re.search(RUN, said) or re.search(WHOLE, said)) else set()
+            forbidden |= {"wait"} if re.search(r"(?i:\b(wait|watch|poll|monitor|follow)\b)", said) else set()
+        elif re.search(LEFT, said):
+            continue
+        elif waiting and role not in FOLLOWERS:
+            hits.setdefault("wait", s)
+        elif at:
+            whole = re.search(WHOLE, said)
+            if (re.search(RUN, before) or re.search(ASKED, said)) and (whole or not re.search(PART, said)) or \
+                    whole and re.search(ASKED_WHOLE, said) and not re.search(REPORTED, said):
+                hits.setdefault("run", s)
+    for what, told in (("run", "to run the whole checks"), ("wait", "to wait for checks")):
+        if what in hits and what not in forbidden:
+            return row("TK5", "brief", f"this brief tells a helper {told} (\"{short(hits[what])}\")", AGAIN,
+                       "let it check its own part and hand back the `run-checks` command, which you run in the background; the brief passes "
+                       "with the sentence `Do not run the whole checks and do not wait for them`")
+    return None
+
+
+# ---- how much a helper's conversation holds
+def tail_lines(path, most):
+    """The JSON lines at the end of a file, last first."""
+    with open(path, "rb") as f:
+        size = f.seek(0, 2)
+        f.seek(max(0, size - most))
+        raw = f.read(most).split(b"\n")
+    for line in reversed(raw[1:] if size > most else raw):
+        try:
+            d = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(d, dict) and isinstance(d.get("message"), dict):
+            yield d["message"]
+
+
+def conversation(call, to):
+    """(the tokens the conversation of a helper that has ended holds); 0 when it runs or this cannot be told"""
+    folder = os.path.join(re.sub(r"\.jsonl$", "", str(call.get("transcript_path") or "")), "subagents")
+    note = os.path.join(folder, f"agent-{to}.meta.json")
+    if not re.match(r"[\w-]{1,80}$", to) or not os.path.isdir(folder):
+        return 0
+    if not os.path.isfile(note):
+        named = (os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".meta.json"))
+        note = next((p for p in named if json.loads(gate.text_of(p) or "{}").get("name") == to), "")
+    if not note:
+        return 0
+    path, ended = note[:-len(".meta.json")] + ".jsonl", json.loads(gate.text_of(note) or "{}").get("finished") is True
+    for most in (1 << 18, 1 << 23):  # a picture is one long line
+        for n, m in enumerate(tail_lines(path, most)):
+            if not n and not ended:
+                if "[Request interrupted" not in json.dumps(m.get("content"))[:200]:
+                    return 0
+                ended = True
+            u = m.get("usage")
+            if isinstance(u, dict):
+                return sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"))
+    return 0
+
+
+def judge(call, tool, inp, cwd, lines, root, named):
+    """The rows one call hits. `named`: the "helpers" of the project."""
+    slow, screens = named.get("slow", []), named.get("screens", [])
+    kind = str(call.get("agent_type") or "").strip().lower()
+    hits = []
+    if tool in START or tool == "SendMessage" and not call.get("agent_id"):
+        text = "\n".join(str(inp.get(k) or "") for k in ("prompt", "message"))
+        hits.append(brief(text, slow, str(inp.get("subagent_type") or "").strip().lower()))
+    if tool == "SendMessage":
+        held = conversation(call, str(inp.get("to") or ""))
+        if held > OLD:
+            hits.append(row("TK8", "old conversation", f"this helper has ended and its conversation holds {held // 1000},000 tokens", "Every step of a new round pays for all of it again",
+                            "start a fresh helper of its role with its report's path and the commit range"))
+    if kind == "backend" and screens:
+        found = next((s for s in (screen(f, screens, root) for f in written(inp, tool, lines, cwd)) if s), "")
+        if found:
+            hits.append(row("DL1", "screens", f"the backend is about to write a screen's file ({short(found)})", "Screens are the frontend's work",
+                            "leave it, finish your part and name in your report what the screen needs; a step that needs both is two steps, one of them the frontend's"))
+    if call.get("agent_id"):
+        found = next((s for s in (slow_line(ln, slow) for ln in lines) if s), "")
+        if found:
+            hits.append(row("TK7", "slow checks", f"a helper runs the whole checks (`{short(found)}`)", AGAIN, HAND))
+        if kind not in FOLLOWERS:
+            loops = any(sleeps(ln) != 0 for ln in lines) and re.findall(LOOP, str(inp.get("command") or ""), re.S)
+            loop = any(re.search(ASKS_HOSTED, part) and re.search(r"(?i)\b(start-)?sleep\b", part) for part in loops or ())
+            if any(re.match(HOSTED, ln.text) or loop and re.match(ASKS_HOSTED, ln.text) or
+                   "--hosted" in ln.words and any(re.search(r"(^|/)run-checks$", w) for w in ln.words[:3]) for ln in lines):
+                hits.append(row("TK7", "hosted run", "a helper follows a hosted run", AGAIN,
+                                "hand back the run's address and end; whoever started you watches it"))
+            if not any(hits):
+                hits.append(waited(call, tool, inp, lines))
+    return [h for h in hits if h]
