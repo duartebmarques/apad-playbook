@@ -7,4 +7,4 @@ Use when: a decision was made or a user-visible behaviour changed and the spec m
 5. Search the repository for every name the change moved or renamed (`git grep -n '<old name>'`) and fix each reference (BF8).
 6. Run the project's lint or doc check, if agent/TOOLS.md lists one; fix what it flags.
 7. Commit the spec change together with the change it describes, or hand the diff to the coordinator when the brief says so.
-Verdict: last line `VERDICT: pass — <n> records, <m> sections` or `VERDICT: fail — <what is missing>`.
+Verdict: last line `VERDICT: pass — <what the spec now says, in plain words>; <n> records, <m> sections` or `VERDICT: fail — <what is missing>`.

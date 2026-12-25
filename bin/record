@@ -29,7 +29,7 @@ start, end and gap also hold `run` (12 hex digits), `stage`, `role`, `sid` (the 
 `task` and `step` (a number). `stage` is build for the roles backend and frontend, else the role; for the role scripts it
 is gate (the automatic checks) or hosted (the hosted run, on every system the product is for). A reader skips a line it
 cannot read and counts it, and computes from the order which try a run is. A run open for 14 days without a sign ends as
-stopped at its last sign, and so does a script's run whose process is gone, when the next run begins; from
+stopped at its last sign, and so does a script's run whose process is gone, when the next run begins or a helper's ends; from
 another process namespace (a container) that cannot be told, and the run stays open.
 Who a helper is: its first call is joined to the start whose call id the harness noted beside the session's transcript
 (agent-<id>.meta.json, the key toolUseId alone; the transcript is never opened); without that note, to the one open
@@ -38,7 +38,9 @@ never to a guess. A helper that works again after its end begins a new run; its 
 sent before it.
 A run ends with the report handed back, or, when the harness says that the helper has ended (SubagentStop) and nothing
 was handed back, with its last text. A helper never seen before is then ended only by that note: the harness also tells
-of agents of its own that end.
+of agents of its own that end. When the record stays locked for a second at such an end, live/<run> keeps it as `left`
+(`at`, `result`, `why`) and the next start of a run or end of a helper writes it; until then the run shows as open, and
+where the work was then is not noted.
 A start is written when the call that starts a helper passes the hook. If something else refuses that call afterwards,
 its run stays open with no `agent` in live/<run>.
 Which task a script's run belongs to: the one whose place names the branch checked out, or the only branch that ends at a
@@ -70,6 +72,7 @@ GAP = 15 * 60
 GRACE = 5
 KEEP = 14 * 86400
 LOOK = 32000   # characters of a prompt or report that are searched
+END_WAIT = 1.0   # seconds for git, and for the lock, when a helper has ended: it is held up meanwhile
 SHORT_WAIT = 0.2   # seconds for the lock where the helper's next call can do the same
 RUN_KEYS = ("run", "task", "step", "stage", "role", "sid")
 KINDS = ("start", "end", "gap", "place", "due", "title", "cut")
@@ -330,8 +333,8 @@ def sign(base, who, now, **live):
     os.utime(path, (now, now))
 
 
-def drop_old(base, now):
-    for kind in ("live", "agents"):
+def drop_old(base, now, kinds=("live", "agents")):
+    for kind in kinds:
         d = os.path.join(base, kind)
         for name in os.listdir(d) if os.path.isdir(d) else ():
             try:
@@ -342,13 +345,18 @@ def drop_old(base, now):
 
 def drop_one(base, kind, path, now):
     last, who = os.stat(path).st_mtime, object_of(path) or {}
-    if now - last <= KEEP and not (kind == "live" and gone(who)):
+    mark = who.get("left") if kind == "live" else None   # by left()
+    mark = mark if isinstance(mark, dict) and type(mark.get("at")) in (int, float) and 0 < mark["at"] < 2 ** 33 else None
+    if now - last <= KEEP and not mark and not (kind == "live" and gone(who)):
         return
     if kind == "live" and isinstance(who.get("run"), str) and isinstance(who.get("stage"), str):   # else damaged
         aid = ident(who.get("agent"))
         known = object_of(os.path.join(base, "agents", aid)) or {} if aid else {}
         if not (known.get("run") == who["run"] and known.get("ended") or has_end(base, who)):   # else only this file stayed
-            finish(base, who, last, "stopped", aid=aid)
+            if mark:
+                finish(base, who, mark["at"], str(mark.get("result", "")), clean(mark.get("why", "")), aid)
+            else:
+                finish(base, who, last, "stopped", aid=aid)
         drop(path)
     elif kind == "live" or not os.path.exists(live_file(base, str(who.get("run")))):
         os.remove(path)
@@ -375,14 +383,21 @@ def gone(who):
 
 
 # ---- which task a checkout belongs to
+git_until = None   # when all calls of git have to be done, by time.monotonic(); set by left()
+
+
 def git(path, *args):
     """What git prints, '' when it fails, is missing or takes over 5 s: then the place or task is unknown, not the run."""
     import subprocess
+    import tempfile
     try:
-        got = subprocess.run(["git", "-C", path, *args], capture_output=True, stdin=subprocess.DEVNULL, timeout=5)
+        with tempfile.TemporaryFile() as out:   # no pipe: on Windows a child of a stopped git would keep it open
+            wait = 5 if git_until is None else max(0, git_until - time.monotonic())
+            got = subprocess.run(["git", "-C", path, *args], stdout=out, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=wait)
+            out.seek(0)
+            return "" if got.returncode else out.read().decode("utf-8", "replace").strip()
     except (OSError, subprocess.SubprocessError):
         return ""
-    return "" if got.returncode else got.stdout.decode("utf-8", "replace").strip()
 
 
 def checkout(path, ref="HEAD"):
@@ -668,10 +683,12 @@ def helper(base, call, aid, handed, now):
             if at:
                 built(base, who, at, now, str(handed))
             finish(base, who, now, result, why, aid)
+            drop_old(base, now, ("live",))
 
 
 def left(base, call, aid, now):
     """The harness says that a helper has ended: the end of its run, unless it has one already."""
+    global git_until
     mine = os.path.join(base, "agents", aid)
 
     def open_run():
@@ -685,15 +702,26 @@ def left(base, call, aid, now):
         return
     said = str(call.get("last_assistant_message") or "")
     result, why = verdict(said)
-    at = where(base, who, str(call.get("cwd") or ""))
-    with turn(base):
-        who = open_run()
-        if who:
-            who = base_of(who)
-            sign(base, who, now, agent=aid)
-            if at:
-                built(base, who, at, now, said)
-            finish(base, who, now, result, why, aid)
+    git_until = time.monotonic() + END_WAIT
+    try:
+        at = where(base, who, str(call.get("cwd") or ""))
+    finally:
+        git_until = None
+    try:
+        with turn(base, END_WAIT):
+            who = open_run()
+            if who:
+                who = base_of(who)
+                sign(base, who, now, agent=aid)
+                if at:
+                    built(base, who, at, now, said)
+                finish(base, who, now, result, why, aid)
+                drop_old(base, now, ("live",))
+    except OSError:   # no turn: this was the last call of the helper, so another writer has to note its end
+        path = live_file(base, who["run"])
+        run = object_of(path)
+        if run:
+            put(path, dict(run, agent=aid, left={"at": now, "result": result, "why": why}))
 
 
 def call_id(call, aid):

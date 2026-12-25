@@ -41,7 +41,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   written from another one by that one;
   bin/breaches: a line per action without the command, clones together, `add` and its refusals, the counts, the session
   line within 300 characters, 8 writers at once, the size cap, and a refusal that stands when the counter breaks;
-  bin/record, from recorded hook inputs: a start, a hand-back that passed or failed, an end without one, a continued and a stopped helper, two
+  bin/record, from recorded hook inputs: a start, a hand-back that passed or failed, an end without one (also with the record locked or git hanging), a continued and a stopped helper, two
   of one role at once, no call id, a gap, no key or command kept, the size cap, a torn line; through the hook: 20 writers at
   once, a worktree, no call held back by a broken record, under 10 ms a call; tests/record-samples.jsonl made again the same;
   a damaged compiled copy, long hostile texts, folders that cannot be written, a file held open, links and pipes;
@@ -2584,6 +2584,48 @@ def record_ends(tmp):
     r.works("x3", "web-fetch", at=now + 603)
     r.ends("x3", "VERDICT: pass — no role", "web-fetch", at=now + 604)
     need(r.story()[n:] == ["start ux 1"] and not r.lines("none"), f"an unknown helper's end: {r.story()[n:]} {r.story('none')}")
+    # the record is locked at an end: a mark stays, and the next end or start writes it, with the time it had
+    kept, clock = (time.sleep, time.monotonic), [0.0]
+
+    def locked(aid, message, at):
+        clock[0] = 0.0
+        with load_module("breaches").Turn(str(r.home / "lock")):
+            try:
+                time.sleep, time.monotonic = lambda s: clock.__setitem__(0, clock[0] + s), lambda: clock[0]
+                r.ends(aid, message, "qa", at=at)
+            finally:
+                time.sleep, time.monotonic = kept
+        need(clock[0] < 1.5, f"an end waited {clock[0]} s for a held lock")
+    for i, (aid, other) in enumerate((("b1", "b2"), ("b3", "b4"))):
+        t = now + 1000 + 100 * i
+        r.start(aid, "qa", at=t)
+        r.works(aid, "qa", at=t + 1)
+        if not i:
+            r.start(other, "docs", at=t + 2)
+        n = len(r.lines())
+        locked(aid, "VERDICT: fail — the list is empty", t + 10)
+        need(len(r.lines()) == n, "written without the lock")
+        r.start(other, "docs", at=t + 20) if i else r.ends(other, "VERDICT: pass", "docs", at=t + 20)
+        ends = [e for e in r.lines()[n:] if e["e"] == "end" and e["stage"] == "qa"]
+        need([(e["result"], e["why"], e["t"]) for e in ends] == [("fail", "the list is empty", r.mod.stamp(t + 10))], f"a locked end, {other}: {ends}")
+        r.ends(aid, "VERDICT: pass — again", "qa", at=t + 30)
+        need(len([e for e in r.lines()[n:] if e["e"] == "end" and e["stage"] == "qa"]) == 1, "a locked end was written twice")
+    # git hangs: all its calls together get a second, and the end is noted
+    import subprocess
+    r.start("b5", at=now + 2000)
+    r.works("b5", at=now + 2001)
+    waits, real = [], subprocess.run
+
+    def hangs(*a, timeout, **k):
+        waits.append(timeout)
+        clock[0] += timeout
+        raise subprocess.TimeoutExpired(a, timeout)
+    try:
+        subprocess.run, time.monotonic = hangs, lambda: clock[0]
+        r.ends("b5", "VERDICT: pass — done", at=now + 2010)
+    finally:
+        subprocess.run, time.monotonic = real, kept[1]
+    need(waits and sum(waits) <= 1.001 and r.story()[-1] == "end build 1 pass done", f"with a git that hangs: {waits}, {r.story()[-1]}")
 
 
 def record_once(tmp):

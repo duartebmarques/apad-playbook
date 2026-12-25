@@ -9,4 +9,4 @@ Use when: the coordinator asks what a requested change must give its users, befo
 7. List what could make it feel broken, slow, surprising or untrustworthy (data, cost, privacy, a changed habit), each with the check that guards it.
 8. List the questions only the user can answer (priority, audience, a public claim); the other steps go on without them.
 9. Write the note to the file the brief names (default: the task file under `## User outcome`).
-Verdict: last line `VERDICT: pass — <n> acceptance checks, <q> open questions` or `VERDICT: fail — <why the request names no user outcome>`.
+Verdict: last line `VERDICT: pass — <what users will get>; <n> acceptance checks, <q> open questions` or `VERDICT: fail — <why the request names no user outcome>`.

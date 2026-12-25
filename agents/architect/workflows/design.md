@@ -7,4 +7,4 @@ Use when: a change has no settled design, or the coordinator asks for one (coord
 5. Mark each step's operating-system specific part (CQ11) and each place where data is parsed or owned (CQ4).
 6. List the top risks with the step that retires each, and every question only the user can answer; a step blocked by a question waits, the others go on.
 7. Write the design to the file the brief names (default: the task file under `## Design`), each step as `### Step <n>: <title>` with a line `Done-when:`, which `bin/brief` reads.
-Verdict: last line `VERDICT: pass — <n> steps, <q> open questions` or `VERDICT: fail — <why no design settles>`.
+Verdict: last line `VERDICT: pass — <what was settled, in plain words>; <n> steps, <q> open questions` or `VERDICT: fail — <why no design settles>`.

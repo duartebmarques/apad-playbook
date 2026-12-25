@@ -7,4 +7,4 @@ The brief gives: what the screen is for, who uses it on which device, what it mu
 4. Check by code first (skill, Checking): open each file headless and measure every state at 1280×800 and 390×844; fix what the numbers show. Only then look: one picture per variant and size, as the last confirmation that the code looks as you read it.
 5. Try each control that is meant to work; one that does nothing says "Mockup" when pressed, and the reply names it.
 6. Hand over: the paths of the HTML files, the confirming pictures, the assumptions, how many pictures you opened. The coordinator shows them to the user; When ux is to judge them, also save one picture per state and size, named `<screen>-<state>-<size>.png`, in a folder per variant, without opening them.
-Verdict: last line `VERDICT: pass — <n> variants in <folder>` or `VERDICT: fail — <what is missing>`.
+Verdict: last line `VERDICT: pass — <what the user can try now>; <n> variants in <folder>` or `VERDICT: fail — <what is missing>`.
