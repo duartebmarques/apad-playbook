@@ -313,6 +313,7 @@ def main(argv):
     print(f"Task file: {task}" + (f", Step {number}" if number is not None else ""))
     print(f"Work in: {copy or project}")
     print("\n".join(lines))
+    print("Say plainly what is bad, also in this brief or a decision it rests on, and name the better way (agents/README.md).")
     if missing:
         print(f"brief: INCOMPLETE — {len(missing)} missing: {', '.join(missing)}")
         return 1
