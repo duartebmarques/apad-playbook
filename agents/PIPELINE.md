@@ -9,7 +9,7 @@ Each stage starts only after the one before it printed its pass line. A fail lin
 3. gate — scripts only: the `checks` line of agent/TOOLS.md, the lint, the project's guards; no model reads what a script can check (TK4) — each tool's OK line — never: due for every non-empty range.
 4. reviewer — reviewer, workflows/diff-review.md — `bin/code-review` mechanical checks — `VERDICT: pass` — no code changed (docs, data or assets only).
 5. qa — qa, workflows/black-box-pass.md — the build starts and its smoke test passes — `VERDICT: pass` — no behaviour changed.
-6. ux — ux, workflows/screen-review.md — screenshots of the changed screens exist — `VERDICT: pass` — no screen changed.
+6. ux — ux, workflows/screen-review.md — screenshots of the changed screens exist — `VERDICT: pass`, or the user accepted each open high and medium finding — no screen changed.
 7. product — product, workflows/public-face.md — the changed public surfaces exist as files (rendered page, notes, screenshots)? — `VERDICT: pass` — no public text, picture or release note changed.
 8. release — release, workflows/release.md — the release command's own checks — `VERDICT: pass` once the hosted run is green — nothing ships and no CI file changed.
 
