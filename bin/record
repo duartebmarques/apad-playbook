@@ -1,0 +1,574 @@
+#!/usr/bin/env python3
+"""record: keep and show the path of each task through the pipeline: which stage began, ended or stopped, and when.
+
+usage: python3 bin/record [--project DIR]                  one line per task that has a record
+       python3 bin/record show <task> [--project DIR]      every run of the task's stages, in order
+       python3 bin/record show --none [--project DIR]      the runs of role helpers that belong to no known task
+<task>          the name of its file in agent/tasks/, with or without .md
+--project DIR   a folder of the project (default: the current folder)
+Last line: `record: OK — <n> tasks|runs, <m> unreadable lines`, exit 0; `record: ERROR — <why>`, exit 2 (bad usage, no
+git repository, no record of that task).
+
+Nobody has to write it: bin/route-gate calls hook() for each step of a helper and for the calls that start or stop one.
+Place: the folder pipeline/ in the repository's common git folder: one for all worktrees, never committed or pushed.
+  t-<task>.jsonl, none.jsonl   the record, one JSON object a line, oldest first; none.jsonl: runs without a known task
+  live/<run>                   a run that has not ended; the file's time is the helper's last sign, `agent` in it is
+                               there once the helper has made its first call
+  agents/<agent id>            which run a helper works on ({}: one that is no part of the pipeline)
+A line holds `v` (1), `t` (UTC, YYYY-MM-DDThh:mm:ssZ) and `e`, what happened:
+  start  a stage began                                  end  it ended: `result` pass, fail or stopped (none: the
+  gap    no sign for over 15 minutes: `from`, `to`           hand-back gave no verdict), `why` when one was given
+  title  the task's `title`, when new or changed        cut  `lines` older lines were removed (over 512 KB)
+  place  `branch`, `head`: where the task is built      due  `stages`: those the change still has to pass
+start, end and gap also hold `run` (12 hex digits), `stage` (build for backend and frontend, else the role), `role`,
+`sid` (the session) and, when known, `task` and `step` (a number). A reader skips a line it cannot read and counts it,
+and computes from the order which try a run is. A run open for 14 days without a sign ends as stopped at its last sign.
+Who a helper is: its first call is joined to the start whose call id the harness noted beside the session's transcript
+(agent-<id>.meta.json, the key toolUseId alone; the transcript is never opened); without that note, to the one open
+start of its type in its session; if there are none or several, the run goes to none.jsonl, never to a guess. A helper
+that works again after its end begins a new run; its calls in the 5 seconds after an end were sent before it.
+A start is written when the call that starts a helper passes the hook. If something else refuses that call afterwards,
+its run stays open with no `agent` in live/<run>.
+Kept of what agents write: the reason of the last `VERDICT:` line, one line of at most 200 characters, and the title;
+either is left out when it looks as if it held a key or password. Never a prompt, a command or an answer.
+Standard library only; Linux, macOS and Windows.
+"""
+import json
+import os
+import re
+import sys
+import time
+
+PLAYBOOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MAX_BYTES = 512 * 1024
+MAX_TEXT = 200
+GAP = 15 * 60
+GRACE = 5
+KEEP = 14 * 86400
+RUN_KEYS = ("run", "task", "step", "stage", "role", "sid")
+KINDS = ("start", "end", "gap", "place", "due", "title", "cut")
+STARTS = ("Agent", "Task")
+# What bin/gate refuses (tests/gate-samples.json), and wider: here a harmless text left out costs little.
+KEY = (r"sk-ant-|PRIVATE KEY|(?<![A-Za-z0-9])[sr]k[-_][\w-]{16}|(AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{20}|xox[a-z]-"
+       r"|glpat-|gh[pousr]_\w{16}|github_pat_|://[^\s/@]*:[^\s/]*@"
+       r"|(?i:token|passw(or)?d|pwd|secret([_-]?key)?|api[_-]?key|private[_-]?key)[\"'`]?\]?\s*(:=|=>|=|:)\s*\S"
+       r"|(?=[\w-]*[a-z])(?=[\w-]*[A-Z])(?=[\w-]*\d)[\w-]{32}")
+
+
+class Usage(Exception):
+    pass
+
+
+def folder(path):
+    """The record's folder for the repository `path` is in, '' without one. Reads git's files: a git start costs time."""
+    d = os.path.abspath(path) if path else ""
+    while d:
+        g = os.path.join(d, ".git")
+        if os.path.isfile(os.path.join(g, "HEAD")):
+            return os.path.join(g, "pipeline")
+        if os.path.isfile(g):  # a worktree or a submodule
+            m = re.match(r"gitdir: (.+)", text_of(g))
+            own = os.path.normpath(os.path.join(d, m.group(1).strip())) if m else ""
+            if not os.path.isfile(os.path.join(own, "HEAD")):
+                return ""
+            common = text_of(os.path.join(own, "commondir")).strip()
+            return os.path.join(os.path.normpath(os.path.join(own, common)), "pipeline")
+        up = os.path.dirname(d)
+        d = up if up != d else ""
+    return ""
+
+
+def text_of(path, most=64 * 1024):
+    try:
+        with open(path, "rb") as f:
+            return f.read(most).decode("utf-8-sig", "replace")
+    except OSError:
+        return ""
+
+
+def object_of(path):
+    """The JSON object in a small file, None when there is none."""
+    try:
+        got = json.loads(text_of(path))
+    except ValueError:
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def put(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
+def clean(text):
+    """One line of at most 200 characters, '' when it could hold a key."""
+    text = re.sub(r"[\s\x00-\x1f\x7f-\x9f\ud800-\udfff]+", " ", str(text)).strip()
+    if re.search(KEY, text):
+        return ""
+    return text if len(text) <= MAX_TEXT else text[:MAX_TEXT - 1].rstrip() + "…"
+
+
+def stamp(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def seconds(t):
+    import calendar
+    return calendar.timegm(time.strptime(t, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+def ident(value):
+    return re.sub(r"[^A-Za-z0-9_-]", "", str(value or ""))[:60]
+
+
+def run_of(call_id):
+    if not call_id:
+        return os.urandom(6).hex()
+    import hashlib
+    return hashlib.sha256(str(call_id).encode("utf-8", "replace")).hexdigest()[:12]
+
+
+def load(tool):
+    """Another tool of this folder as a module, leaving no compiled file behind."""
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    sys.dont_write_bytecode = True
+    loader = SourceFileLoader(tool.replace("-", "_"), os.path.join(PLAYBOOK, "bin", tool))
+    mod = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def turn(base):
+    """The lock every writer of the folder takes: a `with` block."""
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    return load("breaches").Turn(os.path.join(base, "lock"))
+
+
+# ---- writing; add() and what calls it run inside turn()
+def add(base, name, now, e, **more):
+    """One line at the end of the record of the task `name` (none.jsonl without one)."""
+    path = os.path.join(base, f"t-{name}.jsonl" if name else "none.jsonl")
+    line = json.dumps({"v": 1, "t": stamp(now), "e": e, **{k: v for k, v in more.items() if v not in (None, "")}},
+                      ensure_ascii=False).encode("utf-8")
+    with open(path, "a+b") as f:
+        size = f.seek(0, 2)
+        if size:
+            f.seek(size - 1)
+            if f.read(1) != b"\n":  # a line cut off by a full disk or a crash spoils only itself
+                line = b"\n" + line
+        f.write(line + b"\n")
+        size = f.tell()
+    if size > MAX_BYTES:
+        shorten(path, now)
+
+
+def shorten(path, now):
+    with open(path, "rb") as f:
+        rows = f.read().splitlines()
+    at, left = len(rows), MAX_BYTES // 2
+    while at and left > len(rows[at - 1]):
+        at -= 1
+        left -= len(rows[at]) + 1
+    keep, gone = {}, 0
+    for raw in rows[:at]:  # the last title and place stay
+        row = event(raw)
+        if row and row["e"] in ("title", "place"):
+            keep[row["e"], row.get("branch")] = raw
+        gone += row.get("lines", 1) if row and row["e"] == "cut" else 1
+    said = json.dumps({"v": 1, "t": stamp(now), "e": "cut", "lines": gone - len(keep)}).encode("ascii")
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(b"\n".join([said, *keep.values(), *rows[at:]]) + b"\n")
+    os.replace(tmp, path)
+
+
+def base_of(who):
+    return {k: who.get(k) for k in RUN_KEYS}
+
+
+def begin(base, who, now, **live):
+    """A run starts: its line, and its file in live/."""
+    drop_old(base, now)
+    add(base, who.get("task"), now, "start", **base_of(who))
+    path = os.path.join(base, "live", who["run"])
+    put(path, {**{k: v for k, v in base_of(who).items() if v}, **live})
+    os.utime(path, (now, now))
+
+
+def finish(base, who, now, result, why=""):
+    add(base, who.get("task"), now, "end", **base_of(who), result=result, why=why)
+    try:
+        os.remove(os.path.join(base, "live", who["run"]))
+    except FileNotFoundError:
+        pass
+
+
+def sign(base, who, aid, now):
+    """The helper of a run did something now; a long silence before it becomes a gap."""
+    path = os.path.join(base, "live", who["run"])
+    try:
+        last = os.stat(path).st_mtime
+    except FileNotFoundError:
+        put(path, {**{k: v for k, v in base_of(who).items() if v}, "agent": aid})
+        last = now
+    if now - last > GAP:
+        add(base, who.get("task"), now, "gap", **base_of(who), **{"from": stamp(last), "to": stamp(now)})
+    os.utime(path, (now, now))
+
+
+def drop_old(base, now):
+    for kind in ("live", "agents"):
+        d = os.path.join(base, kind)
+        for name in os.listdir(d) if os.path.isdir(d) else ():
+            path = os.path.join(d, name)
+            last = os.stat(path).st_mtime
+            if now - last <= KEEP:
+                continue
+            who = object_of(path) or {}
+            if kind == "live" and who.get("run"):
+                finish(base, who, last, "stopped")
+                if who.get("agent"):
+                    put(os.path.join(base, "agents", ident(who["agent"])), dict(base_of(who), ended=last, result="stopped"))
+            elif not os.path.exists(os.path.join(base, "live", str(who.get("run")))):
+                os.remove(path)
+
+
+# ---- reading a call
+def role_in(name):
+    name = str(name or "").strip().lower()
+    known = re.match(r"[a-z-]{1,40}$", name) and name != "coordinator"
+    return name if known and os.path.isfile(os.path.join(PLAYBOOK, "agents", name, "PROFILE.md")) else ""
+
+
+def role_of(inp):
+    """The role a call starts a helper for: its type, else the first line of a brief."""
+    m = re.search(r"^\W*You are the ([A-Za-z-]+)\b", str(inp.get("prompt") or ""), re.M)
+    return role_in(inp.get("subagent_type")) or (role_in(m.group(1)) if m else "")
+
+
+def task_named(prompt, root, cwd):
+    """(name, path of the file) of the one task a prompt is about; ('', the path) for a file of another repository."""
+    m = re.search(r"^\W*Task file\W*?:[*_\s`\"'<]*([^`\"'<>\n]+?\.md)\b", prompt, re.M | re.I)
+    found = [m.group(1)] if m else list(dict.fromkeys(re.findall(r"[^\s`\"'<>()]*\bagent[\\/]tasks[\\/][^\s`\"'<>()\\/]+?\.md\b", prompt)))
+    names = {re.split(r"[\\/]", f)[-1][:-3] for f in found}
+    if len(names) != 1:
+        return "", ""
+    name, path = names.pop(), found[0]
+    if os.name == "nt":
+        path = re.sub(r"^/([A-Za-z])/", r"\1:/", path)
+    if not os.path.isabs(path):
+        path = next((p for p in (os.path.join(d, path) for d in (root, cwd) if d) if os.path.isfile(p)), "")
+    elif os.path.normcase(os.path.realpath(folder(os.path.dirname(path)) or os.sep)) != \
+            os.path.normcase(os.path.realpath(folder(root) or root)):
+        return "", path
+    if not name or len(name) > 100 or name != clean(name) or re.search(r'[:*?"<>|]|[. ]$', name):
+        return "", path
+    return name, path
+
+
+def step_in(prompt):
+    m = re.search(r"^\W*Task file\b.*?\.md\b.*?\bstep (\d{1,4})\b", prompt, re.M | re.I) or \
+        re.search(r"^\W*(?:Design )?Step:? (\d{1,4})(?=\s*(?:[:.,—-]|$))", prompt, re.M | re.I) or \
+        re.search(r"^Report:.*-step(\d{1,4})-", prompt, re.M)
+    return int(m.group(1)) if m else None
+
+
+def verdict(message):
+    """(pass, fail or '', the reason) of the last verdict line of a report."""
+    found = re.findall(r"^\W*VERDICT\W*?:\W*(pass|fail)\b(?!\s*\|)[ \t]*(.*)$", message, re.M | re.I)
+    if not found:
+        return "", ""
+    return found[-1][0].lower(), clean(re.sub(r"^[\s*_`:.,;–—-]+|[\s*_`]+$", "", found[-1][1]))
+
+
+def taskless(tool, inp, root):
+    """What to say once when a role's helper is about to start without a task, '' for nothing."""
+    if tool not in STARTS or not role_of(inp) or not folder(root) or not os.path.isdir(os.path.join(root, "agent", "tasks")) \
+            or any(task_named(str(inp.get("prompt") or ""), root, "")):
+        return ""
+    return (f"This {role_of(inp)}'s prompt names no task file, so its work would show on no task's path. "
+            f"python3 {os.path.join(PLAYBOOK, 'bin', 'brief')} {role_of(inp)} <task file> prints a prompt that does. Told "
+            "once per session: repeat the step to start it as it is.")
+
+
+def hook(call, root, went, now=None):
+    """Note one tool call. `went`: it goes through; one that is held back is only a sign of its helper."""
+    now = time.time() if now is None else now
+    base = folder(root)
+    if not base:
+        return
+    tool, inp, aid = str(call.get("tool_name", "")), call.get("tool_input") or {}, ident(call.get("agent_id"))
+    if aid:
+        helper(base, call, aid, inp.get("message") or "" if went and tool == "SubagentHandback" else None, now)
+    if went and tool in STARTS and role_of(inp):
+        prompt = str(inp.get("prompt") or "")
+        task, path = task_named(prompt, root, str(call.get("cwd") or ""))
+        role = role_of(inp)
+        who = {"run": run_of(call.get("tool_use_id")), "task": task, "step": step_in(prompt) if task else None,
+               "stage": stage_of(role), "role": role, "sid": ident(call.get("session_id"))}
+        title = re.search(r"^#[ \t]+(?:Task:[ \t]*)?(.+)", text_of(path), re.M) if task else None
+        with turn(base):
+            title = clean(title.group(1)) if title else ""
+            if title and title != last_title(base, task):
+                add(base, task, now, "title", task=task, title=title)
+            begin(base, who, now, type=str(inp.get("subagent_type") or "").lower())
+    elif went and tool == "TaskStop" and os.path.isdir(base):
+        aid = ident(inp.get("task_id"))
+        with turn(base):
+            who = object_of(os.path.join(base, "agents", aid)) if aid else None
+            if who is None and aid:
+                who = join(base, call, aid, "", now)
+            if who and not who.get("ended"):
+                finish(base, who, now, "stopped")
+                put(os.path.join(base, "agents", aid), dict(who, ended=now, result="stopped"))
+
+
+def stage_of(role):
+    return "build" if role in ("backend", "frontend") else role
+
+
+def last_title(base, task):
+    titles = [e.get("title") for e in read(os.path.join(base, f"t-{task}.jsonl"))[0] if e["e"] == "title"]
+    return titles[-1] if titles else None
+
+
+def helper(base, call, aid, handed, now):
+    """A helper made a call; `handed`: the report it hands back with it, else None."""
+    mine = os.path.join(base, "agents", aid)
+    who = object_of(mine)
+    if who == {}:
+        return
+    if who and not who.get("ended") and handed is None:  # the usual call: no lock, no line
+        live = os.path.join(base, "live", who["run"])
+        try:
+            if now - os.stat(live).st_mtime <= GAP:
+                os.utime(live, (now, now))
+                return
+        except FileNotFoundError:
+            pass
+    kind = str(call.get("agent_type") or "").lower()
+    if who is None and not role_in(kind) and not os.path.isdir(base):
+        return
+    result, why = verdict(str(handed)) if handed is not None else ("", "")
+    with turn(base):
+        who = object_of(mine)  # another call of this helper may have been first
+        if who is None:
+            who = join(base, call, aid, kind, now)
+        if not who:
+            return
+        if who.get("ended"):
+            again = handed is not None and (result, why) != (who.get("result"), who.get("why"))
+            if not again and (handed is not None or now - who["ended"] < GRACE):
+                return
+            who = dict(base_of(who), run=run_of(None), sid=ident(call.get("session_id")))
+            begin(base, who, now, agent=aid)
+            put(mine, who)
+        sign(base, who, aid, now)
+        if handed is not None:
+            finish(base, who, now, result, why)
+            put(mine, dict(who, ended=now, result=result, why=why))
+
+
+def join(base, call, aid, kind, now):
+    """The run of a helper seen for the first time, noted in agents/; {} for one that is no part of the pipeline."""
+    sid, live = ident(call.get("session_id")), os.path.join(base, "live")
+    noted = object_of(os.path.join(re.sub(r"\.jsonl$", "", str(call.get("transcript_path") or "")), "subagents",
+                                   f"agent-{aid}.meta.json")) or {}
+    who = None
+    if noted.get("toolUseId"):
+        who = object_of(os.path.join(live, run_of(noted["toolUseId"])))
+    elif kind and os.path.isdir(live):
+        free = [w for w in map(object_of, sorted(e.path for e in os.scandir(live)))
+                if w and not w.get("agent") and w.get("sid") == sid and w.get("type") == kind]
+        who = free[0] if len(free) == 1 else None
+    if who:
+        path = os.path.join(live, who["run"])
+        last = os.stat(path).st_mtime
+        put(path, dict(who, agent=aid))
+        os.utime(path, (last, last))
+        who = base_of(who)
+    elif role_in(kind):
+        who = {"run": run_of(None), "stage": stage_of(kind), "role": kind, "sid": sid}
+        begin(base, who, now, agent=aid)
+    elif not kind:  # a stop of something unknown: a command in the background, say
+        return {}
+    put(os.path.join(base, "agents", aid), who or {})
+    return who or {}
+
+
+# ---- reading
+def event(raw):
+    """The event of one line, None for a damaged one."""
+    try:
+        e = json.loads(raw.decode("utf-8"))
+        fine = isinstance(e, dict) and e.get("v") == 1 and e.get("e") in KINDS
+        for k in ("t", "from", "to"):
+            if fine and (k == "t" or e["e"] == "gap"):
+                seconds(e[k])
+        if fine and e["e"] in ("start", "end", "gap"):
+            fine = isinstance(e.get("run"), str) and isinstance(e.get("stage"), str)
+        if fine and e["e"] == "cut":
+            fine = isinstance(e.get("lines"), int)
+        return e if fine else None
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def read(path):
+    """(the events of a record file, the number of lines that are damaged)"""
+    try:
+        with open(path, "rb") as f:
+            rows = [r for r in f.read(2 * MAX_BYTES).split(b"\n") if r.strip()]
+    except FileNotFoundError:
+        return [], 0
+    good = [e for e in map(event, rows) if e]
+    return good, len(rows) - len(good)
+
+
+def runs(events, last_sign=lambda run: None):
+    """The runs in order: {run, task, step, stage, role, sid, try, start, end, result, why, sign, time}. `try` counts
+    the runs of the same stage and step; `end` is missing for an open run; `time` in seconds, less its gaps."""
+    found, tries = {}, {}
+    for e in events:
+        if e["e"] not in ("start", "end", "gap"):
+            continue
+        r = found.get(e["run"])
+        if r is None:
+            r = found[e["run"]] = {k: e[k] for k in RUN_KEYS if k in e}
+            r["silent"], r["sign"] = 0, e["t"]
+            r["try"] = tries[e["stage"], e.get("step")] = tries.get((e["stage"], e.get("step")), 0) + 1
+        if e["e"] == "start":
+            r["start"] = e["t"]
+        elif e["e"] == "gap":
+            r["silent"] += max(0, seconds(e["to"]) - seconds(e["from"]))
+        else:
+            r.update({k: e[k] for k in ("result", "why") if k in e}, end=e["t"])
+        r["sign"] = max(r["sign"], e["t"])
+    for r in found.values():
+        if "end" not in r:
+            r["sign"] = max(r["sign"], last_sign(r["run"]) or "")
+        silent = r.pop("silent")
+        r["time"] = max(0, seconds(r.get("end", r["sign"])) - seconds(r["start"]) - silent) if "start" in r else None
+    return list(found.values())
+
+
+def signs(base):
+    """run -> the time of its helper's last sign, for runs()"""
+    def last(run):
+        try:
+            return stamp(os.stat(os.path.join(base, "live", ident(run))).st_mtime)
+        except OSError:
+            return None
+    return last
+
+
+def words(s):
+    if s is None:
+        return "time unknown"
+    return f"{s} s" if s < 60 else f"{s // 60} min" if s < 3600 else f"{s // 3600} h {s % 3600 // 60} min"
+
+
+def state(r):
+    if "end" in r:
+        return {"pass": "passed", "fail": "found a problem", "stopped": "stopped"}.get(r.get("result"), "ended without a verdict")
+    return f"no end yet, last sign {r['sign'][:16].replace('T', ' ')}"
+
+
+def title_of(events, name):
+    return next((clean(e.get("title", "")) for e in reversed(events) if e["e"] == "title"), "") or name
+
+
+def show(path, name, base):
+    events, bad = read(path)
+    print(f"{name}: {title_of(events, name)}")
+    for e in events:
+        if e["e"] == "cut":
+            print(f"  {e['lines']} older lines were removed")
+    all_runs = runs(events, signs(base))
+    for r in all_runs:
+        step = f" step {r['step']}" if r.get("step") else ""
+        why = f" — {clean(r['why'])}" if r.get("why") else ""
+        print(f"  {(r.get('start') or r['sign'])[:16].replace('T', ' ')}  {clean(r['stage'])}{step}, try {r['try']} "
+              f"({clean(r.get('role', '?'))}, {words(r['time'])}): {state(r)}{why}")
+    print(f"record: OK — {len(all_runs)} runs, {bad} unreadable lines")
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    project, plain, args = ".", False, []
+    it = iter(argv)
+    for a in it:
+        if a == "--project":
+            project = next(it, "")
+            if not os.path.isdir(project):
+                raise Usage(f"--project needs a folder, not {project!r}")
+        elif a == "--none":
+            plain = True
+        elif a.startswith("-"):
+            raise Usage(f"unknown argument {a}")
+        else:
+            args.append(a)
+    if not (not args and not plain or args == ["show"] and plain or args[:1] == ["show"] and len(args) == 2 and not plain):
+        raise Usage("usage: record [show <task> | show --none] [--project DIR]")
+    base = folder(project)
+    if not base:
+        raise Usage(f"{project} is in no git repository, so it has no record")
+    if args:
+        name = "none" if plain else re.sub(r"\.md$", "", re.split(r"[\\/]", args[1])[-1])
+        path = os.path.join(base, "none.jsonl" if plain else f"t-{name}.jsonl")
+        if not os.path.isfile(path):
+            raise Usage("no run without a task is recorded" if plain else f"no record of the task {name}")
+        show(path, "runs without a task" if plain else name, base)
+        return 0
+    names = sorted(n for n in (os.listdir(base) if os.path.isdir(base) else []) if re.match(r"t-.+\.jsonl$", n))
+    spoilt = 0
+    for n in names:
+        events, bad = read(os.path.join(base, n))
+        spoilt += bad
+        last = runs(events, signs(base))[-1:]
+        print(f"{n[2:-6]}  {title_of(events, n[2:-6])}" + "".join(f"  {clean(r['stage'])}, try {r['try']}: {state(r)}" for r in last))
+    print(f"record: OK — {len(names)} tasks, {spoilt} unreadable lines")
+    return 0
+
+
+def fault_record(e):
+    """With $PLAYBOOK_FAULT_DIR set: one crash record there, written by bin/report-defect. Never raises."""
+    import os
+    if not os.environ.get("PLAYBOOK_FAULT_DIR"):
+        return
+    try:
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        sys.dont_write_bytecode = True
+        here = os.path.dirname(os.path.abspath(__file__))
+        loader = SourceFileLoader("report_defect", os.path.join(here, "report-defect"))
+        mod = module_from_spec(spec_from_loader("report_defect", loader))
+        loader.exec_module(mod)
+        mod.crash(e, os.path.basename(__file__))
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    try:
+        code = main(sys.argv[1:])
+    except Usage as e:
+        print(f"record: ERROR — {e}")
+        code = 2
+    except Exception as e:
+        fault_record(e)
+        print(f"record: ERROR — {type(e).__name__}: {e}")
+        code = 2
+    sys.stdout.flush()
+    sys.exit(code)

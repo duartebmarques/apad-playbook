@@ -34,6 +34,9 @@ It works only in temporary folders, opens no window and changes nothing outside 
   one the project names) is refused for every form of force and deletion, with the permission too; a rule without its permission: the question says so;
   bin/breaches: a line per action without the command, clones together, `add` and its refusals, the counts, the session
   line within 300 characters, 8 writers at once, the size cap, and a refusal that stands when the counter breaks;
+  bin/record, from recorded hook inputs: a start, a hand-back that passed or failed, a continued and a stopped helper, two
+  of one role at once, no call id, a gap, no key or command kept, the size cap, a torn line; through the hook: 20 writers at
+  once, a worktree, no call held back by a broken record, under 10 ms a call; tests/record-samples.jsonl made again the same;
   bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
   OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
   a program left behind (its parent ended, its profile or state folder in the temp folder) is listed, one of the user's,
@@ -1518,6 +1521,335 @@ def check_breaches(tmp):
     need(rc == 2 and "VC7" in err and len(records(faults)) == 1, f"a broken counter: exit {rc}, {tail(err)}, {os.listdir(faults)}")
 
 
+class Recorder:
+    """A project with a record of stages, and its helpers' tool calls, made from recorded ones (tests/record-calls.json)."""
+
+    def __init__(self, tmp, name="proj"):
+        self.d, self.tmp, self.n = tmp / name, tmp, 0
+        need(run(["git", "init", "-q", "-b", "main", self.d], env=GIT_ENV)[0] == 0, "git init failed")
+        self.home = self.d / ".git" / "pipeline"
+        self.mod = load_module("record")
+        self.known = json.loads((PB / "tests" / "record-calls.json").read_text(encoding="utf-8"))
+
+    def task(self, name, title):
+        write(self.d / "agent" / "tasks" / f"{name}.md", f"# Task: {title}\nState: open\n")
+
+    def call(self, what, aid="", sid="", **inp):
+        text = json.dumps(self.known[what]).replace("<project>", self.d.as_posix()).replace("<session>", (self.tmp / "s").as_posix())
+        c = json.loads(text)
+        c["tool_input"].update(inp)
+        c["session_id"] = sid or c["session_id"]
+        if aid:
+            c["agent_id"] = aid
+        return c
+
+    def start(self, aid, role="backend", prompt="Task file: agent/tasks/demo.md, Step 1.", at=None, note=True, sid=""):
+        """A helper is started; `note`: the harness wrote down which call that was."""
+        self.n += 1
+        c = self.call("start", sid=sid, prompt=prompt, subagent_type=role)
+        c["tool_use_id"] = f"toolu_{self.n}"
+        if note:
+            write(self.tmp / "s" / "subagents" / f"agent-{aid}.meta.json", json.dumps(dict(self.known["meta"], toolUseId=c["tool_use_id"])))
+        self.note(c, at)
+
+    def works(self, aid, role="backend", at=None, sid=""):
+        self.note(dict(self.call("call", aid, sid), agent_type=role), at)
+
+    def hands_back(self, aid, message, role="backend", at=None):
+        self.note(dict(self.call("handback", aid, message=message), agent_type=role), at)
+
+    def stops(self, aid, at=None):
+        self.note(self.call("stop", task_id=aid), at)
+
+    def note(self, call, at=None):
+        self.mod.hook(call, str(self.d), True, at)
+
+    def lines(self, name="t-demo"):
+        path = self.home / f"{name}.jsonl"
+        return [json.loads(x) for x in path.read_bytes().splitlines()] if path.exists() else []
+
+    def story(self, name="t-demo"):
+        return [" ".join(str(e[k]) for k in ("e", "stage", "step", "result", "why") if k in e) for e in self.lines(name)]
+
+
+def record_samples(tmp):
+    """The text of tests/record-samples.jsonl: record files as bin/record writes them, by a given clock."""
+    r, t0 = Recorder(tmp), 4102473600   # a time to come: no date of an event stands in the samples
+    names = {}   # numbers for run ids: random ones would change with each making
+    r.mod.run_of = lambda call: names.setdefault(call or object(), f"{len(names) + 1:012d}")
+
+    def stage(task, role, begin, end, said, step=None, sid=""):
+        aid = f"a{r.n + 1}"
+        r.start(aid, role, f"Task file: agent/tasks/{task}.md" + (f", Step {step}." if step else ""), t0 + begin * 60, sid=sid)
+        r.works(aid, role, t0 + begin * 60 + 5, sid)
+        for m in range(begin + 10, end, 10):
+            r.works(aid, role, t0 + m * 60, sid)
+        if said:
+            r.hands_back(aid, "Done.\n\n" + said, role, t0 + end * 60)
+        return aid
+    for name, title in (("returns", "Export the list as a file"), ("cut-off", "Search in the notes"), ("running", "A darker theme"),
+                        ("gap", "Faster start"), ("damaged", "Print a page")):
+        r.task(name, title)
+    stage("returns", "architect", 0, 12, "VERDICT: pass — design note in the task file")
+    stage("returns", "backend", 13, 48, "VERDICT: pass — 2 commits", 1)
+    stage("returns", "reviewer", 50, 58, "VERDICT: fail — an empty list writes a broken file")
+    stage("returns", "backend", 60, 71, "VERDICT: pass — an empty list gives an empty file", 1)
+    stage("returns", "reviewer", 72, 77, "VERDICT: pass")
+    stage("returns", "qa", 80, 95, "VERDICT: fail — names with accents come out wrong")
+    stage("returns", "backend", 97, 105, "VERDICT: pass — accents kept", 1)
+    stage("returns", "reviewer", 106, 110, "VERDICT: pass")
+    stage("returns", "qa", 111, 123, "VERDICT: pass")
+    stage("cut-off", "frontend", 20, 45, "", 2, "5e551011-0000-4000-8000-000000000009")
+    silent = stage("gap", "backend", 30, 50, "")
+    r.works(silent, at=t0 + 80 * 60)
+    r.hands_back(silent, "VERDICT: pass — starts in half the time", at=t0 + 90 * 60)
+    stage("damaged", "backend", 5, 9, "VERDICT: pass — 1 commit")
+    with open(r.home / "t-damaged.jsonl", "ab") as f:
+        f.write(b'{"v": 1, "t": "2100-01-01T08:10')
+    stage("damaged", "qa", 11, 14, "VERDICT: pass")
+    r.start("b1", "reviewer", "Look at the change.", t0 + 15 * 60)
+    r.works("b1", "reviewer", t0 + 16 * 60)
+    r.stops("b1", t0 + 23 * 60)
+    r.works("b1", "reviewer", t0 + 40 * 60)
+    r.hands_back("b1", "No verdict in here.", "reviewer", t0 + 42 * 60)
+    stage("running", "architect", 100, 108, "VERDICT: pass — design note in the task file")
+    stage("running", "frontend", 110, 131, "", 1)
+    out = [{"about": "Record files as bin/record writes them; bin/selftest makes them again and compares. `file`, `line`: a line of a "
+                     "file in the folder pipeline/. `live`, `sign`, `holds`: a file in pipeline/live/, its time and its content. `expect`: "
+                     "what a reader makes of a file: its unreadable lines and its runs (time in seconds, less the gaps). `now`: when to "
+                     "read them. The session ending in 9 (task cut-off) is gone, the other one is alive.",
+            "now": r.mod.stamp(t0 + 133 * 60)}]
+    files = sorted(r.home.glob("*.jsonl"))
+    out += [{"file": p.name, "line": x} for p in files for x in p.read_text(encoding="utf-8").splitlines()]
+    out += [{"live": p.name, "sign": r.mod.stamp(p.stat().st_mtime), "holds": json.loads(p.read_text(encoding="utf-8"))}
+            for p in sorted((r.home / "live").iterdir())]
+    for p in files:
+        events, bad = r.mod.read(p)
+        out.append({"expect": p.name, "unreadable": bad, "runs": r.mod.runs(events, r.mod.signs(str(r.home)))})
+    return "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in out)
+
+
+def check_record(tmp):
+    """bin/record: each way a helper starts, works, ends and goes silent, by the hook's recorded inputs and a given clock."""
+    now = 4102473600
+    r = Recorder(tmp)
+    r.task("demo", "Demo thing")
+    # started, worked, handed back; a hand-back that failed, by a continued helper
+    r.start("a1", at=now)
+    need([e.name for e in (r.home / "live").iterdir()] == [r.lines()[1]["run"]], "no file in live/ for an open run")
+    r.works("a1", at=now + 60)
+    r.hands_back("a1", "All fine.\n**VERDICT: pass — two commits**\n", at=now + 120)
+    r.works("a1", at=now + 122)   # sent beside the hand-back
+    r.works("a1", at=now + 300)
+    r.hands_back("a1", "VERDICT: pass — quoted\nVERDICT: fail — a list\nwith more", at=now + 360)
+    r.hands_back("a1", "VERDICT: fail — a list", at=now + 361)
+    need(r.story() == ["title", "start build 1", "end build 1 pass two commits", "start build 1", "end build 1 fail a list"], f"the record: {r.story()}")
+    got = r.lines()
+    need(got[0] == {"v": 1, "t": "2100-01-01T08:00:00Z", "e": "title", "task": "demo", "title": "Demo thing"} and
+         dict(got[1], run="") == {"v": 1, "t": "2100-01-01T08:00:00Z", "e": "start", "run": "", "task": "demo", "step": 1,
+                                  "stage": "build", "role": "backend", "sid": r.known["start"]["session_id"]} and
+         got[1]["run"] == got[2]["run"] != got[3]["run"] == got[4]["run"] and re.match(r"[0-9a-f]{12}$", got[3]["run"]), f"lines: {got}")
+    need(not list((r.home / "live").iterdir()), "an ended run is still in live/")
+    need(r.mod.verdict("VERDICT: pass|fail — <why>") == ("", ""), "the form of a verdict was taken for one")
+    # stopped before and after its first call; a stop of something else
+    r.start("a2", at=now + 400)
+    r.stops("a2", now + 410)
+    r.start("a3", at=now + 420)
+    r.works("a3", at=now + 421)
+    r.stops("a3", now + 430)
+    r.stops("b99", now + 431)
+    need(r.story()[5:] == ["start build 1", "end build 1 stopped"] * 2, f"stopped helpers: {r.story()[5:]}")
+    # two of one role at once: each by the call that started it, whatever the order they work in
+    n = len(r.lines())
+    r.start("a4", at=now + 500)
+    r.start("a5", prompt="Task file: agent/tasks/demo.md, Step 2.", at=now + 501)
+    for aid in ("a5", "a4"):
+        r.works(aid, at=now + 510)
+        r.hands_back(aid, f"VERDICT: pass — {aid}", at=now + 520)
+    need(r.story()[n:] == ["start build 1", "start build 2", "end build 2 pass a5", "end build 1 pass a4"], f"two at once: {r.story()[n:]}")
+    # the harness noted no call id: the one open start of the role, never one of two, nor one of another session
+    n = len(r.lines())
+    r.start("a6", "qa", at=now + 600, note=False)
+    r.works("x1", "qa", at=now + 601, sid="another")
+    r.works("a6", "qa", at=now + 602)
+    r.hands_back("a6", "VERDICT: pass", "qa", at=now + 603)
+    need(r.story()[n:] == ["start qa 1", "end qa 1 pass"] and r.story("none") == ["start qa"], f"one start open: {r.story()[n:]} {r.story('none')}")
+    for aid in ("a7", "a8"):
+        r.start(aid, "ux", at=now + 700, note=False)
+    r.works("a8", "ux", at=now + 701)
+    r.hands_back("a8", "no verdict", "ux", at=now + 702)
+    need(r.story("none")[1:] == ["start ux", "end ux"] and not any(x.startswith("end ux") for x in r.story()), f"two starts open: {r.story('none')}")
+    # two first calls of one helper sent together: the one that waits for its turn sees what the other wrote
+    turn = r.mod.turn
+
+    def beaten(base):
+        r.mod.turn = turn
+        r.works("e1", "product", at=now + 800)
+        return turn(base)
+    r.mod.turn = beaten
+    r.works("e1", "product", at=now + 800)
+    need(r.story("none").count("start product") == 1, "two calls at once began two runs")
+    # silence: one gap, not counted in the time; a quarter of an hour is none
+    n = len(r.lines())
+    r.start("a9", "docs", at=now + 1000)
+    r.works("a9", "docs", at=now + 1900)
+    r.works("a9", "docs", at=now + 2801)
+    r.works("a9", "docs", at=now + 2802)
+    gap = r.lines()[n + 1:]
+    need([e["e"] for e in gap] == ["gap"] and gap[0]["from"] == r.mod.stamp(now + 1900) and gap[0]["to"] == r.mod.stamp(now + 2801), f"gap: {gap}")
+    last = r.mod.runs(r.mod.read(r.home / "t-demo.jsonl")[0], r.mod.signs(str(r.home)))[-1]
+    need(last["time"] == 901 and last["sign"] == r.mod.stamp(now + 2802) and "end" not in last, f"the time of a silent run: {last}")
+    # whom it is for: fetching a page is no stage; a brief names the role of a general helper; no other project's task
+    before = len(r.lines("none"))
+    r.start("c1", "web-fetch", at=now + 2900)
+    r.works("c1", "web-fetch", at=now + 2901)
+    need(len(r.lines("none")) == before, "a helper that is no role was recorded")
+    r.start("c2", "general-purpose", "You are the reviewer. Read x first.\nTask file: agent/tasks/demo.md\n", at=now + 2910)
+    need(r.lines()[-1]["role"] == "reviewer" and "step" not in r.lines()[-1], f"a brief: {r.lines()[-1]}")
+    other = tmp / "else" / "agent" / "tasks" / "demo.md"
+    write(other, "# Task: x\n")
+    n = len(r.lines())
+    for prompt in (f"Task file: {other}", "see agent/tasks/demo.md and agent/tasks/other.md", "no task", "Task file: agent/tasks/a|b.md"):
+        r.start("c3", prompt=prompt, at=now + 2920)
+        need(len(r.lines()) == n and r.lines("none")[-1]["e"] == "start" and "task" not in r.lines("none")[-1], f"tied to a task: {prompt}")
+    for prompt, step in (("Task file: `agent/tasks/demo.md`, step 12", 12), ("Task file: agent\\tasks\\demo.md\nStep: 3", 3),
+                         ("Task file: agent/tasks/demo.md\nStep: 3 files\nReport: agent/review/demo-step4-backend.md", 4), ("do agent/tasks/demo.md", None)):
+        r.start("c4", prompt=prompt, at=now + 2930)
+        need(r.lines()[-1]["e"] == "start" and r.lines()[-1].get("step") == step, f"{prompt!r}: {r.lines()[-1]}")
+    # keys and passwords nowhere, whatever holds them
+    keys = gate_samples()["text"]["refuse"]
+    for k in keys:
+        need(r.mod.clean(k) == "" and r.mod.clean("x" * 190 + " " + k) == "", f"taken for harmless: {k[:9]}…")
+    r.task("keys", f"use {keys[0]}")
+    r.start("d1", prompt=f"Task file: agent/tasks/keys.md\n{keys[1]}", at=now + 3000)
+    r.note(r.call("call", "d1", command=f"echo {keys[2]}"), now + 3001)
+    r.hands_back("d1", f"{keys[3]}\nVERDICT: fail — {'x' * 170} {keys[0]}", at=now + 3010)
+    r.start("d2", prompt=f"Task file: agent/tasks/{keys[1]}.md", at=now + 3020)
+    kept = "".join(p.name + p.read_text(encoding="utf-8") for p in r.home.rglob("*") if p.is_file())
+    need(not any(k in kept for k in keys) and keys[1][:12] not in kept and "echo" not in kept and
+         r.story("t-keys") == ["start build", "end build fail"], f"a key or a command in the record: {r.story('t-keys')}")
+    r.start("d3", at=now + 3030)
+    r.hands_back("d3", "VERDICT: fail — " + "long " * 100, at=now + 3040)
+    need(100 < len(r.lines()[-1]["why"]) <= 200, "the length of a long reason")
+    # a run without a sign for 14 days ended at its last one
+    n = len(r.lines())
+    r.start("d4", at=now + 20 * 86400)
+    ends = [e for e in r.lines()[n:] if e["e"] == "end"]
+    need(any(e["role"] == "docs" and e["result"] == "stopped" and e["t"] == r.mod.stamp(now + 2802) for e in ends), f"after 14 days: {ends}")
+    # a line cut off spoils only itself; the size stays bounded and the title stays
+    path = r.home / "t-demo.jsonl"
+    with open(path, "ab") as f:
+        f.write(b'{"v": 1, "t": "20')
+    r.start("d5", at=now + 20 * 86400 + 1)
+    good, bad = r.mod.read(path)
+    need(bad == 1 and good[-1]["e"] == "start", f"after a line cut off: {bad} unreadable, {good[-1]}")
+    with open(path, "ab") as f:
+        f.write((json.dumps(good[1]) + "\n").encode() * 3000)
+    r.start("d6", at=now + 20 * 86400 + 2)
+    rows, size = r.lines(), path.stat().st_size
+    need(size < 300 * 1024 and rows[0]["e"] == "cut" and rows[0]["lines"] > 1000 and rows[1]["e"] == "title" and rows[-1]["e"] == "start",
+         f"the cap: {size} B, {rows[:2]}")
+    for raw in (b"[]", b"1", b'{"v": 2}', b'{"v": 1, "e": "start", "t": 5}', b"\xff", b"[" * 100000,
+                b'{"v": 1, "e": "gap", "t": "2100-01-01T08:00:00Z", "run": "a", "stage": "b"}'):
+        need(r.mod.event(raw) is None, f"read as an event: {raw[:60]}")
+    # the samples every reader is tested with
+    (tmp / "samples").mkdir()
+    need(record_samples(tmp / "samples") == (PB / "tests" / "record-samples.jsonl").read_text(encoding="utf-8"),
+         "tests/record-samples.jsonl is not what bin/record writes: put the text of record_samples() there")
+
+
+def check_record_hook(tmp):
+    """The record through bin/route-gate: written without a word, by many at once, from a worktree; a broken one blocks nothing."""
+    r = Recorder(tmp)
+    r.task("demo", "Demo thing")
+    commit_all(r.d)
+    tree = tmp / "tree"
+    git(r.d, "worktree", "add", "-q", tree)
+    env = gate_env(tmp)
+    (tmp / "faults").mkdir()
+
+    def gate(call, code=0, says="", tool=None, **more):
+        x = subprocess.run([sys.executable, "-B", str(tool or BIN / "route-gate")], capture_output=True, timeout=TIMEOUT,
+                           env=dict(env, **more), input=json.dumps(call).encode("utf-8"))
+        err = x.stderr.decode("utf-8", "replace")
+        need(x.returncode == code and says in err and not x.stdout and (says or not err), f"exit {x.returncode}: {tail(err)}")
+        return err
+    # a role without a task: held back once, naming bin/brief; what is held back is not recorded
+    first, lone = r.call("start"), r.call("start", prompt="Look at the change.")
+    gate(first, 2, "delegation-and-advisers.md")
+    said = gate(lone, 2, "names no task file")
+    need(str(BIN / "brief") in said and "backend <task file>" in said and not r.home.exists(), f"held back: {said}")
+    gate(lone)
+    need(r.story("none") == ["start build"], f"the repeat: {r.story('none')}")
+    write(tmp / "s" / "subagents" / f"agent-{r.known['call']['agent_id']}.meta.json", json.dumps(r.known["meta"]))
+    in_tree = dict(r.call("handback"), cwd=str(tree))
+    gate(dict(first, tool_use_id="toolu_other"))
+    gate(first)
+    gate(r.call("call"))
+    gate(in_tree)
+    need(r.story() == ["title", "start build 1", "start build 1", "end build 1 pass said hi"] and r.lines()[2]["run"] == r.lines()[3]["run"],
+         f"by the hook: {r.story()}")
+    rc, out, err = py("record", "show", "demo", "--project", tree)
+    need(rc == 0 and "demo: Demo thing\n" in out and "build step 1, try 2 (backend" in out and "passed — said hi" in out and
+         last_line(out) == "record: OK — 2 runs, 0 unreadable lines", f"show: {tail(out + err)}")
+    rc, out, _ = py("record", "--project", r.d)
+    need(rc == 0 and out.startswith("demo  Demo thing  build, try 2: passed\n") and last_line(out) == "record: OK — 1 tasks, 0 unreadable lines",
+         f"list: {tail(out)}")
+    need(py("record", "show", "--none", cwd=r.d)[0] == 0, "show --none")
+    for args in (["show"], ["show", "gone"], ["frob"], ["--frob"], ["show", "demo", "--none"], ["--project", tmp / "gone"], ["--project", tmp]):
+        rc, out, _ = py("record", *args, cwd=r.d)
+        need(rc == 2 and last_line(out).startswith("record: ERROR — "), f"{args}: exit {rc}, {tail(out)}")
+    # 20 at once lose no line: 10 starts, and the first calls of 10 other helpers; 10 first calls of one helper are one start
+    n, calls = len(r.lines()), []
+    try:
+        for i in range(30):
+            c = r.call("start") if i % 3 == 0 else dict(r.call("call", f"p{i}", "many"), agent_type="qa") if i % 3 == 1 else \
+                dict(r.call("call", "one", "many"), agent_type="docs")
+            c["tool_use_id"] = f"toolu_many{i}"
+            calls.append(subprocess.Popen([sys.executable, "-B", str(BIN / "route-gate")], stdin=subprocess.PIPE,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env))
+            calls[-1].stdin.write(json.dumps(c).encode("utf-8"))
+        for p in calls:   # each waits for the end of its input, so they go together
+            p.stdin.close()
+        need(all(p.wait(timeout=TIMEOUT) == 0 for p in calls), "one of many writers failed")
+    finally:
+        for p in calls:
+            if p.poll() is None:
+                p.kill()
+    got = len(r.lines()) - n, r.story("none").count("start qa"), r.story("none").count("start docs")
+    need(got == (10, 10, 1), f"many at once: {got} lines, not (10, 10, 1)")
+    # nothing that is wrong with the record holds a call back
+    n = len(r.lines())
+    with load_module("breaches").Turn(str(r.home / "lock")):
+        gate(dict(first, tool_use_id="toolu_locked"), PLAYBOOK_FAULT_DIR=str(tmp / "faults"))
+    need(len(r.lines()) == n and len(records(tmp / "faults")) == 1, "a held lock")
+    shutil.rmtree(r.home)
+    write(r.home, "a file where the folder goes")
+    gate(first)
+    gate(in_tree)
+    r.home.unlink()
+    pb = tmp / "pb" / "bin"
+    write(pb / "route-gate", (BIN / "route-gate").read_text(encoding="utf-8"))
+    for text in ("raise RuntimeError('planted')\n", "x =",
+                 "def hook(*a):\n    import errno\n    raise OSError(errno.ENOSPC, 'full')\ndef taskless(*a):\n    return ''\n"):
+        write(pb / "record", text)
+        gate(first, tool=pb / "route-gate")
+        gate(in_tree, tool=pb / "route-gate")
+        gate(dict(r.call("call"), tool_input={"command": "git commit --no-verify"}), 2, "VC7", tool=pb / "route-gate")
+    # what it adds to each call of a helper: the computer's own work, not the time others take from it
+    r.start("a1")
+    r.works("a1")
+    call, taken, hook = r.call("call", "a1"), [], load_module("route-gate")
+    with environ(XDG_STATE_HOME=str(tmp / "state"), LOCALAPPDATA=str(tmp / "state")):
+        for _ in range(200):
+            t = time.process_time()
+            hook.load_record().hook(call, str(r.d), True)
+            taken.append(time.process_time() - t)
+    need(sorted(taken)[100] < 0.01, f"the record adds {sorted(taken)[100] * 1000:.1f} ms to a call at the median")
+    print(f"record: {sorted(taken)[100] * 1000:.2f} ms added at the median of 200 calls")
+    need(not list(BIN.glob("__pycache__/record*")), "a compiled file was left in bin/")
+
+
 def check_strays(tmp):
     """bin/strays lists an old shell loop of the session and not a young one; verdict line and exit code."""
     bash = find_bash()
@@ -2651,6 +2983,7 @@ CRASH_SITES = {
     "lock": ("state", ["check", "x"], 2, "lock: ERROR — RuntimeError"),
     "lock hook": ("state", ["hook"], 0, ""),
     "playbook-lint": ("main", [], 2, "playbook-lint: ERROR — RuntimeError"),
+    "record": ("main", [], 2, "record: ERROR — RuntimeError"),
     "route-gate": ("main", [], 0, ""),
     "run-checks": ("main", [], 2, "run-checks: ERROR — RuntimeError"),
     "selftest": ("main", [], 2, "selftest: ERROR — RuntimeError"),
@@ -3384,6 +3717,8 @@ CHECKS = [
     ("guard-grants", check_guard_grants),
     ("guard-stateless", check_guard_stateless),
     ("breaches", check_breaches),
+    ("record", check_record),
+    ("record-hook", check_record_hook),
     ("strays", check_strays),
     ("brief", check_brief),
     ("run-checks", check_run_checks),
