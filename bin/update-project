@@ -290,8 +290,10 @@ def hook_misfit(data):
     hooks = json.loads(data.decode("utf-8-sig")).get("hooks", {}) if data is not None else {}
     if not isinstance(hooks, dict):
         return '"hooks" is not an object'
-    return next(('"%s" in "hooks" is not a list' % e for e in ("PreToolUse", "SubagentStop")
-                 if not isinstance(hooks.get(e, []), list)), "")
+    events = [(e, hooks.get(e, [])) for e in ("PreToolUse", "SubagentStop")]
+    return next(('"%s" in "hooks" is not a list' % e for e, entries in events if not isinstance(entries, list)), "") or \
+        next(('"hooks" of entry %d in "%s" is not a list' % (n, e) for e, entries in events for n, entry in enumerate(entries, 1)
+              if isinstance(entry, dict) and not isinstance(entry.get("hooks", []), list)), "")
 
 
 class Plan:

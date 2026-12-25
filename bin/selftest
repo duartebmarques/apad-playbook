@@ -738,7 +738,9 @@ def check_route_gate(tmp):
     for text, fault in ((b'{"note": "\xc3\xa9"}', ""), (bom + b'{"note": "\xc3\xa9", "hooks": {"PreToolUse": [], "Stop": []}}', ""), (b"[]", "is not a JSON object"),
                         (b"{", "is not a JSON object"), (b"", "is not a JSON object"), (b'{"hooks": []}', '"hooks" is not an object'),
                         (b'{"hooks": null}', '"hooks" is not an object'), (bom + b'{"hooks": "x"}', '"hooks" is not an object'),
-                        (b'{"hooks": {"PreToolUse": {}}}', '"PreToolUse" in "hooks" is not a list'), (b'{"hooks": {"SubagentStop": 1}}', '"SubagentStop" in "hooks" is not a list')):
+                        (b'{"hooks": {"PreToolUse": {}}}', '"PreToolUse" in "hooks" is not a list'), (b'{"hooks": {"SubagentStop": 1}}', '"SubagentStop" in "hooks" is not a list'),
+                        (b'{"hooks": {"PreToolUse": [{"matcher": "*", "hooks": 5}]}}', '"hooks" of entry 1 in "PreToolUse" is not a list'),
+                        (b'{"hooks": {"SubagentStop": [{"hooks": []}, {"hooks": true}]}}', '"hooks" of entry 2 in "SubagentStop" is not a list')):
         cfg.write_bytes(text)
         for mode in (0o600, 0o640):
             os.chmod(cfg, mode)
@@ -759,8 +761,13 @@ def check_route_gate(tmp):
     need([x[1].split(" in ")[0] for x in said] == ["route-gate: switched on", "route-gate: already on"], f"--install twice: {said}")
     need(json.loads(cfg.read_text(encoding="utf-8")) == {"hooks": {"PreToolUse": [mine, {"matcher": "*", "hooks": [own]}], "SubagentStop": [
         mine, {"matcher": "*", "hooks": [own]}]}}, f"--install on an older hook: {cfg.read_text(encoding='utf-8')}")
+    # on for both events: what else is in the file is no reason to refuse
+    on = {"matcher": "*", "hooks": [own]}
+    write(cfg, json.dumps({"hooks": {"PreToolUse": [{"hooks": 5}, on], "SubagentStop": [on]}}))
+    need(gate("", "--install", str(proj))[1].startswith("route-gate: already on"), "--install beside an entry without a list, on already")
     # work of the user's own beside the gate is not copied to the other event: that one gets a plain entry
     for hook, copied in (({"command": "echo x >> log; python3 /x/route-gate"}, False), ({"command": "python3 /x/route-gate | tee log"}, False), ({"command": "python3 /x/route-gate $(id)"}, False),
+                         ({"command": 'python3 "$(echo y>>log; echo /x)/route-gate"'}, False), ({"command": 'python3 "`echo /x`/route-gate"'}, False), ({"command": 'python3 "$HOME/route-gate"'}, True),
                          ({"command": "sh -c 'python3 /x/route-gate'"}, False), ({"command": "python3 /x/log.py /x/route-gate"}, False), ({"command": "sh", "args": ["-c", "python3 /x/route-gate"]}, False),
                          ({"command": '"/a b/python3.12" -B "/a b/route-gate"', "timeout": 9}, True), ({"command": "C:/py/python.exe 'C:/x y/route-gate'"}, True), ({"command": "/a\\ b/python3 /x/route-gate"}, True)):
         for has, lacks in (("PreToolUse", "SubagentStop"), ("SubagentStop", "PreToolUse")):
@@ -965,7 +972,7 @@ def check_guard_rows(tmp):
     for cmd, cwd, want in [(c, there, []) for c in (off, f"git init && git add -A; {off}", "git -C n -c core.hooksPath= commit -m x")] + \
             [(c, "~", []) for c in (named, f"cd x; {named}", f"git -c core.hooksPath= -C {at}/n commit -m x")] + \
             [(c, "~", ["VC7"]) for c in (off, f"cd {at} && {off}", f"pushd {at} && git init; popd; {off}", f"(cd {at}); ({off})",
-                                         "git -C $d -c core.hooksPath= commit -m x", f"git -C {at}{"/.." * 40}/x -c core.hooksPath= commit -m x")] + \
+                                         "git -C $d -c core.hooksPath= commit -m x", f"git -C {at}{'/..' * 40}/x -c core.hooksPath= commit -m x")] + \
             [(c, there, ["VC7"]) for c in (f"cd && {off}", f"cd ~; {off}", f"popd; {off}", f"({off})", f"env -C ~ {off}", f"GIT_DIR=x {off}",
                                            f"git --git-dir=x -c core.hooksPath= commit -m x", f"{off} --no-verify", "git commit --no-verify -m x",
                                            "git -C ~ -c core.hooksPath= commit -m x", "git -c core.hooksPath= push origin topic")]:
@@ -4092,7 +4099,8 @@ def check_update_edges(tmp):
     h = items[".claude/settings.local.json#route-gate"]
     need(h["action"] == "keep" and h["for_you"] and plan["state"] == "needs-you", f"edge: a broken settings file: {h}")
     # so is one that --install refuses: named in the plan, not first by a failed update
-    for bad, name, why in ((dict(hook["hooks"], SubagentStop={}), "SubagentStop", "helper end"), (dict(hook["hooks"], SubagentStop=None), "SubagentStop", "helper end"), ({"PreToolUse": {}}, "PreToolUse", "stays off"), ([], "hooks", "stays off")):
+    for bad, name, why in ((dict(hook["hooks"], SubagentStop={}), "SubagentStop", "helper end"), (dict(hook["hooks"], SubagentStop=None), "SubagentStop", "helper end"), ({"PreToolUse": {}}, "PreToolUse", "stays off"), ([], "hooks", "stays off"),
+                           ({"PreToolUse": [{"matcher": "*", "hooks": 5}]}, "PreToolUse", "stays off"), (dict(hook["hooks"], SubagentStop=[{"hooks": True}]), "SubagentStop", "helper end")):
         write(d / ".claude" / "settings.local.json", json.dumps({"hooks": bad}))
         plan, items = up_plan(d)
         h = items[".claude/settings.local.json#route-gate"]

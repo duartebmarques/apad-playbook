@@ -1358,7 +1358,7 @@ def prune(d, keep_s=14 * 86400):
 EVENTS = ("PreToolUse", "SubagentStop")  # what this hook is set on
 
 
-HOOK_WORD = r"""(?:"[^"\n]*"|'[^'\n]*'|\\ |[^\s;&|()'"`])+"""
+HOOK_WORD = r"""(?:"(?:[^"\n`$]|\$(?!\())*"|'[^'\n]*'|\\ |[^\s;&|()'"`])+"""
 
 
 def plain_gate(hook):
@@ -1397,10 +1397,15 @@ def install(folder):
             print(f"route-gate: {path} {wrong}: fix it first; nothing written", file=sys.stderr)
             return 2
     hooks = cfg.setdefault("hooks", {})
-    own = {event: next((h for e in hooks.get(event, []) if isinstance(e, dict) for h in e.get("hooks") or []
+    own = {event: next((h for e in hooks.get(event, []) if isinstance(e, dict) and isinstance(e.get("hooks"), list) for h in e["hooks"]
                         if isinstance(h, dict) and "route-gate" in str(h.get("command", ""))), None) for event in EVENTS}
+    odd = next((f'"hooks" of entry {n} in "{event}" is not a list' for event in EVENTS for n, e in enumerate(hooks.get(event, []), 1)
+                if isinstance(e, dict) and not isinstance(e.get("hooks", []), list)), "")
     if all(own.values()):
         print(f"route-gate: already on in {rel}")
+    elif odd:
+        print(f'route-gate: {path} is not usable: {odd}: fix it first; nothing written', file=sys.stderr)
+        return 2
     else:
         script = os.path.abspath(__file__).replace("\\", "/")
         new = {"type": "command", "command": f'"{sys.executable}" "{script}"'.replace("\\", "/")}
