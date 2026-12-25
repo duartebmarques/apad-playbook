@@ -622,8 +622,10 @@ def verdict(message):
 
 
 def disagreements(text):
-    """How many `Disagree: <what>` a text holds; `Disagree: none` and the bare form of the line are not one."""
-    return len(re.findall(r"\bDisagree[*_]*:(?!`)[^\w<\n]*(?!none\b)\w", text))
+    """How many `Disagree: <what>` a text holds, in any case; <what> may begin on a line below. `Disagree: none` (no,
+    nothing, n/a), the bare form of the line and one with only a heading or another `Label:` below it are not one."""
+    return len(re.findall(r"\bdisagree[*_]*:(?!`)(?:[^\w<\n]*|[ \t\r*_]*\n[^\w<#]*(?!\w+[*_]*:))"
+                          r"(?!(?:none|nothing|no|n/a)\b(?![ \t]+[\w`\"'<]))\w", text, re.I))
 
 
 def answers(text):

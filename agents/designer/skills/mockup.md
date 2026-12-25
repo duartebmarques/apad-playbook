@@ -10,7 +10,7 @@ A mockup answers one question of the user before anything is built. It is thrown
 - The first line under the body is a small bar marked "Mockup": the variant's name, a switch for the states, a switch between desktop and phone width.
 
 ## Content
-- Follow the product: its colours, type, spacing, control shapes and words. With no product yet, choose one plain style and name it in the reply.
+- Keep the product's words and brand colours; its present look is no measure. Where it is dated (boxes, rules and separators around everything, uneven controls), build what a good current app would show, and name in the reply what else in the product should follow. With no product yet, choose one plain style and name it in the reply.
 - Real-looking sample data in the product's language: long names, many items, an empty list. No lorem ipsum, and no real person, account, address or key.
 - Every state the brief names, each reachable from the bar; error texts say what happened and what helps.
 - What the user came to judge works on click (opening, choosing, moving on); the rest may stand still.

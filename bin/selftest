@@ -3111,6 +3111,16 @@ def check_record_scripts(tmp):
         need(rc == 2 and out.startswith(f"stages: ERROR — --task {name}: no such file"), f"stages, an unknown task: exit {rc}, {out}")
     need(len(r.lines()) == n and len(r.lines("none")) == none, "an unknown task left something in the record")
     need(not records(tmp / "faults"), "a fault while recording")
+    # what counts as a disagreement
+    for text, n in (("disagree: the brief", 1), ("**Disagree**: the brief", 1), ("Disagree:\nthe brief — better: ask", 1), ("Disagree:\r\n\r\n- `x` twice", 1),
+                    ("Disagree: no mockup was made — better: one", 1), ("Disagree: none of the rows line up", 1), ("Disagree: nothing `x` says is true", 1), ("Disagree: 3 rows", 1),
+                    ("Disagree: no", 0), ("Disagree: Nothing.\nVERDICT: pass", 0), ("disagree: n/a", 0), ("Disagree: none — the brief is clear", 0), ("Disagree: **none**\nmore", 0),
+                    ("Disagree:\nnone", 0), ("Disagree:\n\n**VERDICT:** pass", 0), ("Disagree:\n## Log", 0), ("Disagree:", 0), ("`Disagree:` lines", 0), ("`Disagree: <what>`", 0),
+                    ("Disagree: a\nDisagree:\nb\nDisagree: no\n", 2)):
+        need(r.mod.disagreements(text) == n, f"{text!r} counts as {r.mod.disagreements(text)}, not {n}")
+    # a range that names no task says that nothing was checked, and nothing else changes
+    rc, out, err = stages("main..HEAD", r.d)
+    need(rc == 0 and "WARN — no task known, disagreements not checked" in err and "no task known" not in out + due[2], f"no task: exit {rc}, {out}, {err}")
     # a role that disagreed, by its report alone or by the task file, until each such line has an answer
     def unanswered(*more):
         rc, out, err = stages("main..HEAD", tree, *more)
@@ -3604,7 +3614,14 @@ def check_brief(tmp):
     for told in ("Goal", "Done when", "calm rows", "no frames", "thinner", "Range", base, head, "[cut"):
         need(told not in text, f"the brief for ux tells {told!r}: {text}")
     need(f"Task file: {plan}\nLeave the task file closed" in text and "Screens: the list\n" in text, f"ux: {text}")
-    for args, why in ((("coordinator", task), "no helper role"), (("backend", d / "none.md"), "no task file"), (("qa",), "usage"),
+    # the pictures of a mockup and those of the build: neither stands in for the other
+    need("\nScreenshots: shots\n" in text and "Mockup" not in text, f"ux on the build: {text}")
+    need(brief("ux", plan, "--mockup")[2] == "brief: INCOMPLETE — 1 missing: Mockup screenshots", f"no mockup pictures: {brief('ux', plan, '--mockup')}")
+    write(plan, plan.read_text(encoding="utf-8").replace("Screenshots: shots", "Mockup screenshots: drawn"))
+    rc, text, last = brief("ux", plan, "--mockup")
+    need(rc == 0 and "\nMockup screenshots: drawn\n" in text and "\nScreenshots:" not in text, f"ux on a mockup: {last}: {text}")
+    need(brief("ux", plan)[2].endswith("1 missing: Screenshots"), f"no pictures of the build: {brief('ux', plan)}")
+    for args, why in ((("qa", task, "--mockup"), "--mockup is for ux"), (("coordinator", task), "no helper role"), (("backend", d / "none.md"), "no task file"), (("qa",), "usage"),
                       (("qa", task, "--copy", d / "none"), "--copy is not a folder"), (("qa", task, "--x"), "unexpected argument"),
                       (("qa", task, "--range", "HEAD"), "takes A..B"), (("qa", task, "--range", "--all..HEAD"), "takes A..B"),
                       (("qa", task, "--range", "nope..HEAD"), "no commit nope"), (("qa", task, "--range", "HEAD..HEAD~1"), "swapped"), (("qa", task, "--step", 1), "not qa"),

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """brief: print the brief for a helper of a role: its profile's path, the task, and each thing its `Gets` line asks for.
 
-usage: python3 brief <role> <task file> [--step N] [--range A..B] [--copy DIR]
+usage: python3 brief <role> <task file> [--step N] [--range A..B] [--copy DIR] [--mockup]
 <role>       a folder of agents/ with a PROFILE.md, such as backend, reviewer or qa (not coordinator: nobody starts it).
 <task file>  the project's task file (agent/tasks/<name>.md). A value is the text of a line `Label: text` that begins at
              the start of the line, with the lines below it up to an empty line, the next such line or a heading (a list
@@ -15,6 +15,8 @@ usage: python3 brief <role> <task file> [--step N] [--range A..B] [--copy DIR]
              A range without a commit yet (an author about to start) gives the base commit alone.
              Read in --copy when that is a git checkout, else in the project the task file belongs to.
 --copy DIR   the folder the helper works in (a clone, a worktree or a frozen copy); default: the project.
+--mockup     ux only: it judges a mockup, so its pictures are the task file's `Mockup screenshots:`; without it they are
+             those of the built product, `Screenshots:`. Neither stands in for the other.
 Printed: the brief, to hand over as it is, then one verdict line. Its line `Task file: <path>[, Step N]` ties the helper
 to the task and step in the record of stages (bin/record): leave it as it is. The brief repeats no standing rule: those
 load by themselves, and the profile names the rest. What the profile asks for and nothing gives is a line `MISSING <label>: ...` naming the
@@ -70,7 +72,8 @@ FIELDS = (
     (r"^the channel\b", "Channel", ("channel",), None),
     (r"^where the report goes\b", "Report", ("report",), "report"),
 )
-LABELS = {"owner", "state", "log", "step"}.union(*(names for _, _, names, _ in FIELDS))   # the first four: no row names them
+MOCKUP = "Mockup screenshots"   # with --mockup in place of Screenshots
+LABELS = {"owner", "state", "log", "step", MOCKUP.lower()}.union(*(names for _, _, names, _ in FIELDS))   # these five: no row names them
 
 
 class Error(Exception):
@@ -243,7 +246,7 @@ def main(argv):
     if argv[:1] in (["-h"], ["--help"]):
         print(__doc__)
         return 0
-    args, rng, copy, step, rest = [], None, None, None, list(argv)
+    args, rng, copy, step, mockup, rest = [], None, None, None, False, list(argv)
     while rest:
         a = rest.pop(0)
         if a in ("--range", "--copy", "--step"):
@@ -257,12 +260,14 @@ def main(argv):
                 step = int(rest.pop(0))
             else:
                 copy = rest.pop(0)
+        elif a == "--mockup":
+            mockup = True
         elif a.startswith("-"):
             raise Error(f"usage: unexpected argument {a} (see --help)")
         else:
             args.append(a)
     if len(args) != 2:
-        raise Error("usage: python3 bin/brief <role> <task file> [--step N] [--range A..B] [--copy DIR]")
+        raise Error("usage: python3 bin/brief <role> <task file> [--step N] [--range A..B] [--copy DIR] [--mockup]")
     role = args[0]
     roles = sorted(p.parent.name for p in (PB / "agents").glob("*/PROFILE.md") if p.parent.name != "coordinator")
     if role not in roles:
@@ -280,6 +285,8 @@ def main(argv):
     builds = any("design step" in text for text, _ in asked)
     if step is not None and not builds:
         raise Error(f"usage: --step is for a role that builds a design step, not {role}")
+    if mockup and role not in UNTOLD:
+        raise Error(f"usage: --mockup is for ux, not {role}")
     have, the_step, which = read_task(entries(task.read_text(encoding="utf-8-sig", errors="replace")), step, builds)
     found = read_range(rng, copy if copy and (copy / ".git").exists() else project) if rng else {}
     number, said = the_step or (None, None)
@@ -292,6 +299,8 @@ def main(argv):
             fill(text, optional, *row)
 
     def fill(text, optional, label, names, source):
+        if mockup and label == "Screenshots":
+            label, names = MOCKUP, (MOCKUP.lower(),)
         if label in seen:
             return
         seen.add(label)

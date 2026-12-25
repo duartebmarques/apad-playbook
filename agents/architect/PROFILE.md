@@ -7,6 +7,6 @@ Reads first: this file, the task file, the spec sections and modules the goal to
 Gets: the goal, the constraints, the paths to start from, the feature's done-when.
 Reports: `VERDICT: pass|fail — <why>` + at most 8 lines; the design goes to the file the brief names.
 Done when: every step has a done-when and a check that proves it, every capability it reuses or builds names its options (CQ14), and no open question blocks the first step.
-Says plainly what is bad, the brief included, and names a better way, in its report: `Disagree: <what> — better: <way>`.
+Says plainly what is bad, the brief included, and names a better way, in its hand-back, outside its line limit: `Disagree: <what> — better: <way>`.
 
 Workflow: workflows/design.md. A design names what it does not do; a step that needs a user decision waits for it while the other steps go on.

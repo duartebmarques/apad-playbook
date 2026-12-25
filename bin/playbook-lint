@@ -72,7 +72,7 @@ PROFILE_CAP = 1500        # each agents/<role>/PROFILE.md: read by its role only
 ROLE_FILE_CAP = 4608      # each agents/<role>/rules.md, skills/*.md, workflows/*.md: read by its role only
 ROLE_TOP = ("README.md", "PIPELINE.md")   # the only files directly under agents/
 ROLE_HEADER = ("Does", "Never", "Tier", "Tools", "Reads first", "Gets", "Reports", "Done when")
-ROLE_CRITIC = ("Says plainly what is bad, the brief included, and names a better way, in its report: "
+ROLE_CRITIC = ("Says plainly what is bad, the brief included, and names a better way, in its hand-back, outside its line limit: "
                "`Disagree: <what> — better: <way>`.")   # the same line in every profile; bin/record counts such lines
 ROLE_SETS = {"Tier": ("small", "medium", "large"), "Tools": ("read", "read+run", "edit+run")}
 TEMPLATES_CAP = 3400      # templates/project/** together: stamped into, and read in, every project

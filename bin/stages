@@ -23,8 +23,10 @@ when changed files that count as work match no pattern: the map may not fit the 
 due. Work is every path except text files (.md .txt .rst), licence files (LICENSE COPYING NOTICE), agent/,
 dot-files or dot-folders at the project root and submodules. A file that needs no review is mapped to `gate`.
   stages: WARN — the task <name> holds <n> `Disagree:` and <m> `Answer:` ...
-when a role disagreed (a line `Disagree: <what> — better: <way>` in its report, which bin/record counts, or in the task
-file) more often than the task file answers (`Answer: changed, …` or `Answer: kept, because …`).
+when a role disagreed (a line `Disagree: <what> — better: <way>` in its hand-back, which bin/record counts, or in the
+task file) more often than the task file answers (`Answer: changed, …` or `Answer: kept, because …`).
+  stages: WARN — no task known, disagreements not checked ...
+when the project has task files, no --task was given and the range does not tell which task it belongs to.
 The due stages also go into the record of stages (bin/record) under that task; a record that cannot
 be written changes nothing here.
 Standard library only; Linux and Windows.
@@ -161,7 +163,11 @@ def warn_unanswered(project, rng, task):
     try:
         tool = record()
         task = task or tool.tied(tool.folder(str(project)), str(project), end_of(rng))
-        said, answered = tool.exchange(str(project), task) if task else (0, 0)
+        if not task:
+            if any((Path(project) / "agent" / "tasks").glob("*.md")):
+                warn("no task known, disagreements not checked; name the task with --task <name>")
+            return
+        said, answered = tool.exchange(str(project), task)
     except Exception as e:
         fault_record(e)
         return

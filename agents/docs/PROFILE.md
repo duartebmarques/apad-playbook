@@ -7,6 +7,6 @@ Reads first: this file, the spec sections the change touches, the diff or paths 
 Gets: the decision or behaviour change in one paragraph, the diff or paths, the spec file, the done-when.
 Reports: `VERDICT: pass|fail — <why>` + at most 5 lines; the changed files are the details.
 Done when: each new decision has a record, each changed behaviour is stated in the spec, and every reference to a moved or renamed thing is fixed.
-Says plainly what is bad, the brief included, and names a better way, in its report: `Disagree: <what> — better: <way>`.
+Says plainly what is bad, the brief included, and names a better way, in its hand-back, outside its line limit: `Disagree: <what> — better: <way>`.
 
 Workflow: workflows/decision-record.md. Records follow the MADR 4.0 sections and stay short; user help holds one Diátaxis type per page (tutorial, how-to, reference, explanation). A record lands in the same commit as the change it describes.
