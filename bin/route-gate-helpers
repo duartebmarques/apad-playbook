@@ -2,18 +2,20 @@
 
 A helper pays for its whole conversation again at every look at a check, and one that builds another role's files does it
 badly. The rules said so (TK5, TK7, TK8, DL1); this refuses it. route-gate loads it for a call of a helper and for one that
-starts or continues a helper, and only in a project whose agent/guards.json holds, beside "rows":
-  "helpers": {"slow": ["<pattern>", ...], "screens": ["<pattern>", ...]}
+starts or continues a helper, and only in a project with an agent/helpers.json:
+  {"slow": ["<pattern>", ...], "screens": ["<pattern>", ...]}
 "slow": the project's checks of over about 5 minutes, as a pattern of a command line as bin/route-gate gives it; end it with
 what makes a run a short one, `^(\\S*/)?check(?!.*--only)`. In a brief it is tried at the start of each word.
 "screens": the files the frontend builds, as a pattern of a path from the top of the repository. Either may be left out; a
-project without "helpers" is not looked at. Read from the working tree of the session's project alone.
+project without that file is not looked at. Read from the working tree of the session's project alone.
 Refused, each with the way out:
-  TK7 slow checks   a helper runs one of them, also through bin/run-checks
+  TK7 slow checks   a helper runs one of them, also through bin/run-checks. The roles release and qa too, and a brief that
+                    asks them for it: whoever started them runs the whole checks.
   TK7 hosted run    a helper follows a hosted run: `gh run watch`, `--watch`, `run-checks --hosted`, a loop with a sleep that
                     asks for it. One look passes. Not for the role release, whose job it is.
   TK7 long wait     a helper would have done nothing but wait for over WAIT seconds: the sleeps of the call and the time its
-                    calls before took that only waited or looked (LOOKS), up to the next call. Any other step sets it back to 0,
+                    calls before took that only waited or looked (LOOKS), up to the next call. A call in the background adds no
+                    sleep. Any other step sets it back to 0,
                     and so does the helper's end. Passed: a command with `# decides: <the step>`, for a result
                     the next step needs (TK7's `Not when`); the role release.
   DL1 screens       the role backend writes a screen's file by an editor tool, a redirection, `tee`, `sed -i`, `cp` or the like
@@ -45,7 +47,12 @@ LOOKS = (r"(?i:(echo|printf|cat|head|tail|less|grep|egrep|fgrep|rg|awk|cut|sort|
          r"\w+=\S*$|(\S+ )?_$)")
 HOSTED = r"gh (run watch|pr checks .*--watch|pr checks --watch)\b"
 ASKS_HOSTED = r"\bgh (run view|run list.*(status|conclusion)|pr checks|api \S*/(runs|jobs|check-runs))\b"
-LOOP = r"\b(?:while|until|for)\b.*?(?:[;\n]\s*done\b|\Z)"
+# A loop begins where a command does; quoted text, comments and heredocs are blanked before it is looked for
+SH_LOOP = r"(?:^|[;&|({\n`]|\b(?:do|then|else)\b)\s*(?P<loop>(?:while|until|for)\b.*?[;\n]\s*done\b)"
+PS_LOOP = (r"(?i)(?:^|[;|({}\n=])\s*(?P<loop>(?:while|until|for|foreach)\s*\(.*?\)\s*\{.*\}|"
+           r"do\s*\{.*\}\s*(?:until|while)\b[^\n]*)")
+SH_QUIET = r"""(?<!<)<<(?!<)-?[ \t]*(['"]?)(\w+)\1[^\n]*\n(?s:.*?)\n[ \t]*\2(?![^\n])|\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<![^\s;&|()])#[^\n]*"""
+PS_QUIET = r"""(?s:@'.*?\n'@|@".*?\n"@|<#.*?#>)|`.|'[^']*'|"(?:`.|[^"`])*"|(?<![^\s;|(){}])#[^\n]*"""
 START = ("Agent", "Task")
 
 
@@ -96,6 +103,13 @@ def waits(lines, tool):
     return held or any(s != 0 for s in slept) or tool in ("TaskOutput", "BashOutput", "Monitor"), sum(s or 0 for s in slept)
 
 
+def loops(cmd, ps):
+    """The loops of a command, each as written."""
+    bare = re.sub(PS_QUIET if ps else SH_QUIET, lambda m: re.sub(r"[^\n]", "_", m.group()), cmd)  # as long as before
+    for m in re.finditer(PS_LOOP if ps else SH_LOOP, bare, re.S):
+        yield cmd[m.start("loop"):m.end("loop")]
+
+
 def only_looks(lines):
     return all(re.match(LOOKS, ln.text) and all(re.match(r"/dev/null$|(?i:\$null|nul)$", t) for t in ln.targets) for ln in lines)
 
@@ -104,10 +118,12 @@ def waited(call, tool, inp, lines, now=None):
     """The row of a helper that would only have waited for over WAIT seconds, or None; keeps its time."""
     now = time.time() if now is None else now
     path = gate.wait_file(call)
-    st = gate.text_of(path)
-    st = json.loads(st) if st else {}
-    spent = float(st.get("spent", 0)) + max(0.0, now - st["since"] if "since" in st else 0.0)
-    waiting, planned = waits(lines, tool)
+    try:
+        st = json.loads(gate.text_of(path) or "{}")
+        spent = float(st.get("spent", 0)) + max(0.0, now - st["since"] if "since" in st else 0.0)
+    except (ValueError, TypeError, AttributeError, RecursionError):  # a half or damaged file counts as none
+        st, spent = {}, 0.0
+    waiting, planned = (False, 0.0) if inp.get("run_in_background") is True else waits(lines, tool)
     if not st and not waiting:
         return None
     looks = only_looks(lines) if lines else not (gate.writes_file(tool, inp) or tool in START)
@@ -139,7 +155,7 @@ def top_of(path):
 def screen(path, screens, root):
     """The path of a screen's file in its repository, '' for another file or one of another project."""
     top = top_of(path)
-    if not top or os.path.normcase(top) != os.path.normcase(gate.absolute(root, ".")) and not os.path.exists(os.path.join(top, *gate.GUARDS_REL.split("/"))):
+    if not top or os.path.normcase(top) != os.path.normcase(gate.absolute(root, ".")) and not os.path.exists(os.path.join(top, *gate.HELPERS_REL.split("/"))):
         return ""
     rel = path[len(top) + 1:]
     return rel if any(re.search(p, rel) for p in screens) else ""
@@ -271,9 +287,13 @@ def judge(call, tool, inp, cwd, lines, root, named):
         if found:
             hits.append(row("TK7", "slow checks", f"a helper runs the whole checks (`{short(found)}`)", AGAIN, HAND))
         if kind not in FOLLOWERS:
-            loops = any(sleeps(ln) != 0 for ln in lines) and re.findall(LOOP, str(inp.get("command") or ""), re.S)
-            loop = any(re.search(ASKS_HOSTED, part) and re.search(r"(?i)\b(start-)?sleep\b", part) for part in loops or ())
-            if any(re.match(HOSTED, ln.text) or loop and re.match(ASKS_HOSTED, ln.text) or
+            found = ()
+            if any(sleeps(ln) != 0 for ln in lines):
+                ps = bool(re.match("powershell|pwsh", tool.lower()))
+                scripts = [w for ln in lines if ln.words and ln.words[0].lower() in gate.SHELLS for w in ln.words[1:] if " " in w]
+                found = (part for text in (str(inp.get("command") or ""), *scripts) for part in loops(text, ps))
+            loop = any(re.search(ASKS_HOSTED, part) and re.search(r"(?i)\b(start-)?sleep\b", part) for part in found)
+            if any(re.match(HOSTED, ln.text) or loop and re.search(r"^(\$[\w:]+\s*=\s*)?" + ASKS_HOSTED[2:], ln.text) or
                    "--hosted" in ln.words and any(re.search(r"(^|/)run-checks$", w) for w in ln.words[:3]) for ln in lines):
                 hits.append(row("TK7", "hosted run", "a helper follows a hosted run", AGAIN,
                                 "hand back the run's address and end; whoever started you watches it"))

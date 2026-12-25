@@ -27,10 +27,10 @@ It works only in temporary folders, opens no window and changes nothing outside 
   deadline on a file, and the text in a heredoc, a commit message or an editor's file pass;
   its generic guard rows: for each, commands that hit and near misses (quoted, heredoc, a similar harmless command) as a
   POSIX shell and as PowerShell read them; the message form; `ask` and `deny` on every call, deny first;
-  what a helper costs ("helpers" in agent/guards.json, bin/route-gate-helpers): in a helper the slow checks the project
+  what a helper costs (agent/helpers.json, bin/route-gate-helpers): in a helper the slow checks the project
   names, a hosted run followed and over five minutes of only waiting; a brief that asks for either; a backend that writes a
   screen; a new round for an ended helper with a large conversation; for each, normal cases that pass, and nothing in a
-  project that names nothing;
+  project that names nothing, and a broken agent/helpers.json, told once;
   a project's agent/guards.json: its rows refuse or note a command, a variable or a written file, loosen no generic row;
   17 broken files each told once, with the generic and the valid rows still in force; --rows;
   its one permission: a lease-protected push to an own topic branch passes; a bare force, `+`, --mirror, a tag, another's branch, another repository or address, an unresolved branch or folder (a variable is followed in one narrow form) still asks; a broad,
@@ -1074,8 +1074,15 @@ HELPER_CASES = [  # (row name, commands of a helper that hit it, near misses tha
       "python3 pb/bin/run-checks unit='./proj check --only a'", "cat <<'E' > n.md\n./proj check\nE", "./other check"]),
     ("hosted run",
      ["gh run watch 5 --exit-status", "gh pr checks 5 --watch", "until gh run view 5 --json status | grep -q done; do sleep 20; done",
-      "for i in $(seq 8); do gh pr checks 63 > c; grep -q pending c || break; sleep 20; done", "python3 pb/bin/run-checks --hosted ci.yml"],
-     ["gh run view 5 --log-failed", "gh pr checks 5", "git push && sleep 5 && gh run list -L 1", "for i in 1 2; do gh run view $i; done",
+      "for i in $(seq 8); do gh pr checks 63 > c; grep -q pending c || break; sleep 20; done",
+      "bash -c 'while true; do gh run view 5; sleep 30; done'", "git push; (until gh run view 5 --json status | grep -q ok; do sleep 20; done)", "python3 pb/bin/run-checks --hosted ci.yml"],
+     ['git push && echo "waiting for CI" && sleep 20 && gh run view 5',
+      "git push # the runners need a moment to register for the run\nsleep 10; gh run view 5 --json status",
+      "echo 'until then' && sleep 5 && gh run view 5",
+      "echo waiting for CI && sleep 20 && gh run view 5; for i in 1; do echo $i; done",
+      'git commit -m "push; for the run" && sleep 20 && gh run view 5; for i in 1; do echo $i; done',
+      "cat <<'E' > n.md\nwhile it runs\nE\nsleep 5; gh run view 5",
+      "gh run view 5 --log-failed", "gh pr checks 5", "git push && sleep 5 && gh run list -L 1", "for i in 1 2; do gh run view $i; done",
       "until gh run list --commit abc | grep -q ci; do sleep 2; done", "until test -f x; do sleep 1; done; gh run view 5"]),
     ("long wait",
      ["sleep 400", "sleep 2m 200s; tail log"],
@@ -1101,7 +1108,7 @@ def check_guard_helpers(tmp):
     proj, bare, session = tmp / "proj", tmp / "bare", tmp / "s1"
     for d in (proj, bare):
         (d / ".git").mkdir(parents=True)
-    write(proj / "agent" / "guards.json", json.dumps({"rows": [], "helpers": HELPERS}))
+    write(proj / "agent" / "helpers.json", json.dumps(HELPERS))
     write(bare / "agent" / "guards.json", json.dumps({"rows": []}))
     mod = load_module("route-gate")
     count = iter(range(10 ** 6))
@@ -1121,6 +1128,12 @@ def check_guard_helpers(tmp):
                 need(rows(cmd, aid="", agent="") == [], f"the coordinator's {cmd!r} was refused")
                 need(rows(cmd, cwd=bare) == [], f"{cmd!r} was refused in a project that names nothing")
         need(rows("Start-Sleep -Seconds 400", tool="PowerShell") == ["long wait"] and rows("Start-Sleep -Milliseconds 400", tool="PowerShell") == [], "Start-Sleep")
+        for cmd, want in (("do { Start-Sleep 30; $r = gh run view 5 } until ($r -match 'completed')", 1),
+                          ("while ($true) { gh run view 5; Start-Sleep 30 }", 1), ('Write-Output "wait for CI"; Start-Sleep 5; gh run view 5', 0)):
+            got = rows(cmd, tool="PowerShell")
+            need(got == ["hosted run"] * want, f"PowerShell {cmd!r}: {got}")
+        need(rows(inp={"command": "sleep 600", "run_in_background": True}) == [], "a sleep in the background was taken for a wait")
+        need(rows("./proj check", agent="release") == ["slow checks"] == rows("./proj check", agent="qa"), "release or qa ran the whole checks")
         need(rows("./proj check", aid="") == [] and rows("sleep 400", aid="") == [], "a session the user started as a role was taken for a helper")
         need(rows("gh run watch 5", agent="release") == [] and rows("sleep 400", agent="release") == [], "the role release may follow its run")
         for text, want in BRIEFS:
@@ -1145,10 +1158,13 @@ def check_guard_helpers(tmp):
         need([step(c, 120, "w4") for c in (poll, poll, poll, poll + "  # decides: whether step 2 needs the cache")] == [False] * 4,
              "a wait that decides the next step was refused")
         need(not step(poll, 120, "w4"), "a wait that decides the next step did not begin anew")
+        for n, damaged in enumerate(('{"spent": 3', "[1]", '{"spent": "x"}')):
+            Path(mod.wait_file({"session_id": "s1", "agent_id": f"d{n}"})).write_text(damaged, encoding="utf-8")
+            need(step("sleep 400", 1, f"d{n}"), f"a damaged wait file {damaged!r} switched the long-wait row off")
         # screens
         tree, other = tmp / "tree", tmp / "other"
         write(tree / ".git", "gitdir: x\n")
-        write(tree / "agent" / "guards.json", "{}")
+        write(tree / "agent" / "helpers.json", json.dumps(HELPERS))
         (other / ".git").mkdir(parents=True)
         for path, want in ((proj / "web" / "app.js", 1), (tree / "web" / "new" / "a.css", 1), (proj / "server" / "main.ts", 0),
                            (other / "web" / "app.js", 0), (tmp / "web" / "x.js", 0)):
@@ -1196,12 +1212,18 @@ def check_guard_helpers(tmp):
     need(not kept.exists(), "the end of a helper did not set its wait back")
     rc, said, err = gate_call(tmp, "./proj check &", sid="c", cwd=proj)
     need("TK7" not in err, f"the coordinator's own run was refused: {tail(err)}")
-    for named in ([], {"fast": []}, {"slow": "x"}, {"slow": ["("]}, {"slow": []}, {"screens": [""]}, {"screens": ["x*"]}):
-        write(bare / "agent" / "guards.json", json.dumps({"rows": [guard_row()], "helpers": named}))
+    write(bare / "agent" / "guards.json", json.dumps({"rows": [guard_row()]}))
+    for n, named in enumerate(("{", "[]", '{"fast": []}', '{"slow": "x"}', '{"slow": ["("]}', '{"slow": []}', '{"screens": [""]}', '{"screens": ["x*"]}')):
+        write(bare / "agent" / "helpers.json", named)
         rc, out, err = py("route-gate", "--rows", bare, env=gate_env(tmp))
-        need(rc == 2 and '"helpers"' in err and "P1" in out, f"broken helpers {named} not named, or a row lost: exit {rc}, {tail(out + err)}")
+        need(rc == 2 and "agent/helpers.json" in err and "P1" in out, f"broken helpers {named} not named, or a row lost: exit {rc}, {tail(out + err)}")
+        kw = dict(sid=f"broken{n}", cwd=bare, agent_id="h2", agent_type="backend")
+        rc, said, err = gate_call(tmp, "./proj check", **kw)
+        need(rc == 2 and "agent/helpers.json" in err and "TK7" not in err and "Traceback" not in err, f"broken helpers {named} not told: exit {rc}, {tail(err)}")
+        rc, said, err = gate_call(tmp, "./proj check", **kw)
+        need(rc == 0 and not err, f"broken helpers {named} told twice or guards: exit {rc}, {tail(err)}")
     rc, out, err = py("route-gate", "--rows", proj, env=gate_env(tmp))
-    need(rc == 0 and "helpers: screens, slow named" in out, f"--rows does not show the helpers: {tail(out + err)}")
+    need(rc == 0 and "helpers: screens, slow named (agent/helpers.json)" in out, f"--rows does not show the helpers: {tail(out + err)}")
 
 
 def check_guard_permission(tmp):

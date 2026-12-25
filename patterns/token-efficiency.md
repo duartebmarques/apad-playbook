@@ -6,6 +6,6 @@
 - TK5 WHEN a job drives machinery (test suites, virtual machines, hosted checks) -> run it as one background command printing a short result table (`python3 <playbook>/bin/run-checks`: side by side, for one commit); brief no helper to run or await it. Why: a watching helper spends tokens on waiting.
 - TK6 WHEN you brief a review or check of a change -> give it the range and its diff (`git diff <base>..HEAD`) instead of the tree; it opens other code only where a finding leads. Why: the tree costs every token the diff saves.
 - TK7 WHEN you are a helper and only checks of over about 5 minutes are left -> commit, push, reply with their `run-checks` command (TK5) and end; your starter runs it and starts a helper only on FAIL. Why: a wait outlives the prompt cache, so the whole conversation is paid again.
-  Not when: the result decides your next step: wait (SG8), ending in `# decides: <step>`.
-  Check: `bin/route-gate`, once `helpers` in agent/guards.json names them. Long self-test (CO13): run your suites, commit `wip:` on a topic branch.
+  Not when: the result decides your next step within the same job: wait (SG8), ending in `# decides: <step>`.
+  Check: `bin/route-gate`, once agent/helpers.json names them. Long self-test (CO13): run your suites, commit `wip:` on a topic branch.
 - TK8 WHEN findings or a failed check need a fix and their author's conversation is over about 150k tokens -> start a fresh one of that role with the report's path and the range (`bin/route-gate`). Why: every call pays for the whole old conversation.
