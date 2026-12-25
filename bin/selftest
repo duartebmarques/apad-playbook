@@ -45,7 +45,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   of one role at once, no call id, a gap, no key or command kept, the size cap, a torn line; through the hook: 20 writers at
   once, a worktree, no call held back by a broken record, under 10 ms a call; tests/record-samples.jsonl made again the same;
   a damaged compiled copy, long hostile texts, folders that cannot be written, a file held open, links and pipes;
-  which task a script's run belongs to: by branch, by commit, on main, two tasks on one branch, none; from bin/run-checks a
+  which task a script's run belongs to: by branch, by commit, on main, two tasks on one branch, a new
+  branch on top of the task's, one that joined two, one after it landed, named outright, none; from bin/run-checks a
   passed, failed, voided, killed and interrupted run, from bin/stages the stages due, from bin/brief the task and step;
   bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
   OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
@@ -2278,6 +2279,7 @@ def check_record(tmp):
                 b'{"v": 1, "e": "gap", "t": "2100-01-01T08:00:00Z", "run": "a", "stage": "b"}'):
         need(r.mod.event(raw) is None, f"read as an event: {raw[:60]}")
     check_record_places(tmp / "places")
+    check_record_descent(tmp / "descent")
     # the samples every reader is tested with
     (tmp / "samples").mkdir()
     need(record_samples(tmp / "samples") == (PB / "tests" / "record-samples.jsonl").read_text(encoding="utf-8"),
@@ -2324,7 +2326,7 @@ def check_record_places(tmp):
     git(r.d, "worktree", "add", "-q", "--detach", tmp / "frozen", head)
     need(tied(tmp / "frozen") == "one" and tied(r.d, "feat/a") == "one" and tied(r.d, head) == "one" and tied(r.d, "none") == "", "a copy without a branch")
     commit(a)
-    need(tied(a) == "one" and tied(tmp / "frozen") == "", "a commit after the hand-back")
+    need(tied(a) == "one" and tied(tmp / "frozen") == "one", "a commit after the hand-back")
     # who does not build, another repository, no such folder: no place
     builds("b1", "two", b, "reviewer")
     other = Recorder(tmp / "x").d
@@ -2394,6 +2396,72 @@ def check_record_places(tmp):
     need(r.lines("t-two")[-1]["stages"] == [], "no stage due")
     for raw in (b'{"v": 1, "e": "place", "t": "2100-01-01T08:00:00Z"}', b'{"v": 1, "e": "due", "t": "2100-01-01T08:00:00Z", "stages": [1]}'):
         need(r.mod.event(raw) is None, f"read as an event: {raw}")
+
+
+def check_record_descent(tmp):
+    """A checkout whose branch no builder worked on: the task whose last place is among its own commits, if it is the only one."""
+    r = Recorder(tmp)
+    commit_all(r.d)
+    for name in ("one", "two"):
+        r.task(name, name)
+    trunk = git(r.d, "symbolic-ref", "--short", "HEAD").strip()
+
+    def tree(branch, at):
+        d = tmp / re.sub(r"\W", "-", branch)
+        git(r.d, "worktree", "add", "-q", "-b", branch, d, at)
+        return d
+
+    def commit(d):
+        git(d, "commit", "-q", "--allow-empty", "-m", f"test: more in {d.name}")
+        return git(d, "rev-parse", "HEAD").strip()
+
+    def tied(d, ref="HEAD"):
+        return r.mod.tied(str(r.home), str(d), ref)
+
+    def build(aid, task, d):
+        r.start(aid, "backend", f"Task file: agent/tasks/{task}.md\nWork in: {d}")
+        head = commit(d)
+        r.hands_back(aid, "VERDICT: pass")
+        return head
+    one, two = tree("feat/one", trunk), tree("feat/two", trunk)
+    built = build("a1", "one", one)
+    fix = tree("fix/one", "feat/one")
+    need(tied(fix) == "one", "a new branch at the commit built")
+    commit(fix)
+    need(tied(fix) == "one" and tied(r.d, "fix/one") == "one" and tied(r.d) == "", f"a fix on top of it: {tied(fix)!r}")
+    # two tasks in one branch, also when one of them went on since
+    build("b1", "two", two)
+    git(fix, "merge", "-q", "--no-edit", "feat/two")
+    need(tied(fix) == "", "a branch that joined two tasks")
+    late = build("b2", "two", two)
+    need(tied(fix) == "", "a branch that joined two tasks, one of which went on")
+    old = tree("fix/old", late + "~1")
+    need(tied(old) == "", "a branch on an earlier commit of the task, not on its last")
+    # landed: here, or only on the remote, whose default branch may have any name
+    after = tree("fix/after", built)
+    commit(after)
+    need(tied(after) == "one", "before it landed")
+    was = git(r.d, "rev-parse", trunk).strip()
+    git(r.d, "update-ref", "refs/remotes/origin/trunk", was)
+    git(r.d, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    for ref in ("refs/remotes/origin/main", "refs/remotes/origin/trunk", "refs/heads/trunk", f"refs/heads/{trunk}"):
+        git(r.d, "update-ref", ref, built)
+        need(tied(after) == "", f"a branch from {ref} after the task landed: {tied(after)!r}")
+        git(r.d, "update-ref", ref, was)
+    need(tied(after) == "one", "not landed any more")
+    # no integration branch to tell by
+    git(r.d, "symbolic-ref", "-d", "refs/remotes/origin/HEAD")
+    git(r.d, "update-ref", "-d", "refs/remotes/origin/main")
+    git(r.d, "branch", "-m", trunk, "other")
+    need(tied(after) == "", "no integration branch, yet a tie")
+    git(r.d, "branch", "-m", "other", trunk)
+    # a name given outright: a file or a record of this project, written as it is there
+    sub = one / "src"
+    sub.mkdir()
+    write(one / "agent" / "tasks" / "new.md", "# Task: new\n")
+    (r.d / "agent" / "tasks" / "one.md").unlink()
+    got = [r.mod.named(str(sub), x) for x in ("new", "new.md", "agent/tasks/new.md", "one", "two", "ONE", "nope", "", "../one\n")]
+    need(got == ["new", "new", "new", "one", "two", "", "", "", ""], f"names: {got}")
 
 
 def check_record_hook(tmp):
@@ -3008,8 +3076,8 @@ def check_record_scripts(tmp):
     checks(good, repo=r.d)
     need([e["e"] for e in new(0, "none")] == ["start", "end"] and len(r.lines()) == n, f"main: {new(0, 'none')}")
 
-    def stages(rng, where):
-        return py("stages", rng, "--project", where, env=env)
+    def stages(rng, where, *more):
+        return py("stages", rng, "--project", where, *more, env=env)
     due = stages("main..HEAD", tree)
     stages("main..feat/demo", r.d)
     stages("main...", tree)
@@ -3018,6 +3086,22 @@ def check_record_scripts(tmp):
     stages("main..HEAD", r.d)
     need(new(2, "none") == [dict(got, stages=[])], f"due of no task: {new(2, 'none')}")
     need(stages("nope..HEAD", tree)[0] == 2 and len(r.lines()) == n + 3, "a bad range was noted")
+    # a small fix on a new branch on top of the task's; a task said outright, and one that does not exist
+    fix = tmp / "fix"
+    git(r.d, "worktree", "add", "-q", "-b", "fix/demo", fix, "feat/demo")
+    git(fix, "commit", "-q", "--allow-empty", "-m", "test: fix")
+    n, none = len(r.lines()), len(r.lines("none"))
+    need(checks(good, repo=fix)[0] == 0 and new(n) == [start, dict(start, e="end", result="pass")], f"a fix on a new branch: {new(n)}")
+    n, ran = len(r.lines()), tmp / "ran-unknown"
+    need(checks("--task", "demo", good, repo=r.d)[0] == 0 and stages("main..HEAD", r.d, "--task", "demo.md")[0] == 0
+         and [e["e"] for e in new(n)] == ["start", "end", "due"], f"--task: {new(n)}")
+    n = len(r.lines())
+    for name in ("nope", ""):
+        rc, out, _ = checks("--task", name, "mark=" + job(f"open({str(ran)!r}, 'w')"))
+        need(rc == 2 and out.startswith(f"run-checks: ERROR — --task {name}: no such file") and not ran.exists(), f"an unknown task: exit {rc}, {out}")
+        rc, out, _ = stages("main..HEAD", tree, "--task", name)
+        need(rc == 2 and out.startswith(f"stages: ERROR — --task {name}: no such file"), f"stages, an unknown task: exit {rc}, {out}")
+    need(len(r.lines()) == n and len(r.lines("none")) == none, "an unknown task left something in the record")
     need(not records(tmp / "faults"), "a fault while recording")
     # damaged compiled copies beside the tools are not used
     import importlib.util
