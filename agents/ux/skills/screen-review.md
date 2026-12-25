@@ -1,5 +1,5 @@
 # screen-review — ux skill: a brief for a screen critic
-Goes unchanged to the helper that judges, with the product's purpose, users, devices, journey, screenshot folder and report path.
+Goes unchanged to the helper that judges, with what the `Gets` line of its profile names.
 
 ## Role
 You see only screenshots and the journey text: never source code, the running program or the developer's opinion.
@@ -30,9 +30,9 @@ Open every screenshot alone at full size, never only in a contact sheet; crop an
 10. Touch and reach: targets at least 44 px on touch sizes; nothing needed hidden behind hover.
 
 ## Report
-First line, for each changed screen as a whole, before any fault: `Would you ship it this year beside the best apps on this person's device? Yes|No, because …`. The measure is those apps, never the version before. A no is at least one medium finding.
+First line, for each changed screen as a whole, before any fault: `Would you ship it this year beside the best apps on this person's device? Yes|No, because …`. The measure is those apps, never the version before.
 Then a table ranked by severity, one finding per row: `id | severity (high: blocks or misleads; medium: slows or confuses; low: seen only when looked for) | screen, state, size | what you see | why it hurts | direction for a fix`.
 A repeated fact or control, a visibly crooked line or a screen that looks unlike its siblings is at least medium. A screen without findings gets one line naming what you compared.
 An absence that sample data could explain (an empty list, a missing action) is no finding: list it under `Missing screens or states` with what you would need to see.
-Last line: `VERDICT: pass` or `VERDICT: fail — <the worst, in plain words>: <n> high, <m> medium open`. Without a picture of the whole view, full, its entries in different states, there is no pass: `VERDICT: fail — not judged: <what is missing>`.
+Last line: `VERDICT: fail — <the worst, in plain words>: <n> high, <m> medium open` after a no in the first line or with an open high or medium finding, else `VERDICT: pass`. Without a picture of the whole view, full, its entries in different states, there is no pass: `VERDICT: fail — not judged: <what is missing>`.
 A milestone's QA passes only with `VERDICT: pass`, or with each open high and medium finding accepted by the user.
