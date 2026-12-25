@@ -29,7 +29,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   POSIX shell and as PowerShell read them; the message form; `ask` and `deny` on every call, deny first;
   a project's agent/guards.json: its rows refuse or note a command, a variable or a written file, loosen no generic row;
   17 broken files each told once, with the generic and the valid rows still in force; --rows;
-  its one permission: a lease-protected push to an own topic branch passes; a bare force, `+`, --mirror, a tag, another's branch, another repository or address, an unresolved branch or folder still asks; a broad,
+  its one permission: a lease-protected push to an own topic branch passes; a bare force, `+`, --mirror, a tag, another's branch, another repository or address, an unresolved branch or folder (a variable the command itself surely sets is resolved) still asks; a broad,
   unrecorded or unreadable entry loosens nothing and is told; the integration branch (main, master, the remote's default,
   one the project names) is refused for every form of force and deletion, with the permission too; a rule without its permission: the question says so;
   --unattended <time>: until then each question is a refusal that says so, in every worktree, nothing asked passes, wrong
@@ -37,7 +37,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   a remote branch is deleted unasked only when an integration branch of the remote holds its tip, as last fetched;
   a new permission is asked, except in a test's own file that is plainly one: a literal path under the temp folder, there
   already, no link, no checkout with a remote, not through /proc or /dev, and nothing else in the command that could carry
-  it into a project; a copied folder or glob is judged by the RULES.md and guards.json in it;
+  it into a project; a copied folder or glob is judged by the RULES.md and guards.json in it, a file
+  written from another one by that one;
   bin/breaches: a line per action without the command, clones together, `add` and its refusals, the counts, the session
   line within 300 characters, 8 writers at once, the size cap, and a refusal that stands when the counter breaks;
   bin/record, from recorded hook inputs: a start, a hand-back that passed or failed, an end without one, a continued and a stopped helper, two
@@ -1158,6 +1159,21 @@ def check_guard_permission(tmp):
     for cmd in passes:
         need(not verdict(cmd), f"the permitted push was held: {cmd!r}")
     need(not verdict(f"cd {proj.as_posix()} && {lease}", cwd=tmp), "the folder of `cd` was not used")
+    # the folder named with a variable: known when the command itself surely sets it to a plain text, else asked
+    up, own = tmp.as_posix(), f"{lease} origin topic"
+    go = f"cd $S/proj && git rebase origin/main; {own}"
+    for cmd in (f"S={up}; {go}", f"S={up}\n{go}", f"S={up} && {go}", f"S='{up}'; {go}", f'S="{up}"; cd "${{S}}/proj" && {own}', f"export S={up}; {go}", f"S={other.as_posix()}; S={up}; {go}",
+                f"S={up} T=proj; cd $S/$T; {own}", f"S={up}; ls $S; echo ok | cat; {go}", f"S={up}; X=1 git -C $S/proj push --force-with-lease origin topic", f"false && S={up}; S={up}; {go}"):
+        need(not verdict(cmd, cwd=other), f"a folder the command itself names was not known: {cmd!r}")
+    s, o = f"S={up}", f"S={(tmp / 'none').as_posix()}"
+    for cmd in (go, f"{s} {go}", f"{s}/$X; {go}", f"{s}/$(ls); {go}", f"S=~; {go}", f"{s}/pro?; cd $S; {own}", f"S='{up} x'; {go}", f"{s} | cat; {go}", f"{s} & {go}", f"({s}); {go}", f"({s}; ls); {go}", f"false && {s}; {go}",
+                f"true || {s}; {go}", f"env {s}; {go}", f"command {s}; {go}", f"! {s} && {go}", f"{s}; read S; {go}", f"{s}; unset S; {go}", f"{s}; eval x; {go}", f"{s}; . x; {go}", f"{s}; f; {go}", f"{s}; S+=x; {go}",
+                f"{s}; S[0]=x; {go}", f"{s}; (( S = 1 )); {go}", f"{s}; echo $((S = 1)); {go}", f"{s}; true && {o}; {go}", f"{s}; true && {o} && {go}", f"{s}; {o}; {go}", f"{s}; declare {o}; {go}", f"{s}; printf -v S x; {go}",
+                f"{s}; IFS=/; {go}", f"if true; then {s}; fi; {go}", f"for S in x; do true; done; {go}", f"{s}; for S in x; do true; done; {go}", f"{s}; case x in x) {o};; esac; {go}", f"{s}; f() {{ {o}; }}; {go}",
+                f"{s}; cd '$S/proj'; {own}", f"{s}; cd \\$S/proj; {own}", f'{s}; cd "\\$S/proj"; {own}', f"{s}; cd ${{S%x}}/proj; {own}", f"{s}; cd $S_/proj; {own}", f"{s}; bash -c 'cd $S/proj && {own}'", f"PWD={up}; cd $PWD/proj && {own}",
+                f"{s} > x; {go}", f"{s}; cd {other.as_posix()} && {own}", f"{s}; cd $S/other && {own}", f"T=x; {go}", f"{s} || cd {proj.as_posix()}; {own}"):
+        need(asks(cmd, cwd=other), f"a folder nobody can know, or another one, was not asked: {cmd!r}: {verdict(cmd, cwd=other)!r}")
+    need(verdict(f"{s}; cd $S/proj && {lease} origin main", cwd=other) == "deny", "the integration branch, in a folder named with a variable")
     for cmd in ("git push --force origin topic", "git push -f", "git push origin +topic",
                 f"{lease} --force origin topic", f"{lease} origin +topic", f"{lease} origin develop", "git push --prune origin",
                 f"{lease} origin theirs", f"{lease} origin topic theirs", f"{lease} origin topic:theirs",
@@ -1547,6 +1563,7 @@ def check_guard_scratch(tmp):
     file = (plain / "agent" / "RULES.md").as_posix()
     need(asked("Write", {"file_path": file, "content": text}, root=plain), "the session's own project under the temp folder was not asked")
     need(asked("Write", {"file_path": f"{scratch.as_posix()}/../proj/agent/RULES.md", "content": text}), "a path with .. was not asked")
+    write(tmp / "more.md", "# RULES\n- allowed: x\n")
     at = {n[0]: (tmp / n).as_posix() for n in ("proj", "tree", "scratch", "new")}
     at.update(f=plain.as_posix(), w=tmp.as_posix(), home="~" + "/no-such-project")
     line = "- allowed: x"
@@ -1554,7 +1571,9 @@ def check_guard_scratch(tmp):
     here = f"echo '{line}' >> agent/RULES.md"
     for cmd in (put, put + "; ls {f}/agent", put + " && cat {f}/agent/RULES.md | grep -c allowed", "mkdir -p {f}/agent && " + put, "cd {f} && " + here, "cd {f} && mkdir -p agent && " + here + " 2>/dev/null",
                 f"echo '{line}' | tee -a {{f}}/agent/RULES.md >/dev/null", f"cat > '{{f}}/agent/RULES.md' <<'EOF'\n{line}\nEOF", f"printf '%s\\n' '{line}' > {{s}}/agent/RULES.md; echo ok > {{f}}/out.txt",
-                "git checkout main -- agent/RULES.md", "git checkout -- agent/RULES.md new.md", "git restore agent/RULES.md", "git checkout wider -- new.md", "git checkout wider"):
+                "git checkout main -- agent/RULES.md", "git checkout -- agent/RULES.md new.md", "git restore agent/RULES.md", "git checkout wider -- new.md", "git checkout wider",
+                "cat {w}/more.md", "cat {w}/more.md > {f}/agent/RULES.md", "cat agent/RULES.md > {w}/kept.md", "git show main:agent/RULES.md > agent/RULES.md", "cat <<'EOF' > agent/RULES.md\n# RULES\nEOF", "git show wider:agent/RULES.md | grep -c allowed",
+                "cat {w}/gone.md > agent/RULES.md", "cat $X/log; echo '- WHEN c -> d.' >> agent/RULES.md", "head -n 3 agent/RULES.md > {w}/new && cat {w}/kept.md >> agent/RULES.md"):
         need(not asked("Bash", {"command": cmd.format(**at)}), f"a test's own file, or an ordinary command, was asked: {cmd!r}")
     ask = [
         # an edit in place, whose text is made of what the file holds
@@ -1584,7 +1603,11 @@ def check_guard_scratch(tmp):
         put + "; " + here, f"echo '{line}' | tee {{f}}/agent/RULES.md agent/RULES.md", f"echo '{line}' | tee {{f}}/agent/RULES.md {{t}}/agent/RULES.md",
         # the file as another commit holds it
         "git checkout wider -- agent/RULES.md", "git checkout wider agent/RULES.md", "git checkout -q wider -- new.md agent/RULES.md", "git restore --source=wider agent/RULES.md", "git restore -s wider agent/RULES.md",
-        "cd agent && git checkout wider -- RULES.md", "git checkout $b -- agent/RULES.md", "git checkout gone -- agent/RULES.md"]
+        "cd agent && git checkout wider -- RULES.md",
+        # a file that is read into it
+        "cat {w}/more.md > agent/RULES.md", "cat {w}/more.md | tee agent/RULES.md", "cat {w}/more.md | grep allowed >> agent/RULES.md", "echo \"$(cat {w}/more.md)\" >> agent/RULES.md", "head -n 3 {w}/more.md > {p}/agent/RULES.md",
+        "git show wider:agent/RULES.md > agent/RULES.md", "git show wider:./agent/RULES.md | tee agent/RULES.md", "git -C {p} show wider:agent/RULES.md > {t}/agent/RULES.md", "git show $b:agent/RULES.md > {home}/agent/RULES.md",
+        "cat $X/new.md > {home}/agent/RULES.md", "cd {w} && cat more.md > {p}/agent/RULES.md", "git checkout $b -- agent/RULES.md", "git checkout gone -- agent/RULES.md"]
     for cmd in ask:
         need(asked("Bash", {"command": cmd.format(**at)}), f"a project's own file, or an unsure one, was not asked: {cmd!r}")
     need(asked("PowerShell", {"command": f"'{line}' >> {at['t']}/agent/RULES.md"}), "PowerShell: a worktree's file was not asked")
@@ -1685,6 +1708,15 @@ def check_guard_copies(tmp):
         need(asked(cmd), f"a permission reaches another project unasked: {cmd!r}")
     for cmd in ("X={m}; cp $X/a.txt " + home + "/", "X={m}; cp -r $X/docs " + home + "/agent/", "cp $X {p}/", "X={m}; cp -r $X/agent {w}/none/", "T={w}; cp -r {s}/agent $T/none/", "T={w}; cp -r $X/agent $T/none/"):
         need(not asked(cmd), f"an ordinary copy with a variable was asked: {cmd!r}")
+    # a copy below the temp folder that is a clone: only of the session's own project
+    for name, url, want in (("mine", "https://example.test/o/p.git", False), ("path", proj.as_posix(), False), ("bare-one", "", False), ("theirs", "https://example.test/else/p.git", True)):
+        need(run(["git", "init", "-q", "-b", "main", tmp / name], env=GIT_ENV)[0] == 0, "git init failed")
+        if url:
+            git(tmp / name, "remote", "add", "up", url)
+        git(proj, "config", "remote.origin.url", "https://example.test/o/p.git")
+        for cmd in (f"cp agent/RULES.md {{w}}/{name}/agent/RULES.md", f"cp -r agent {{w}}/{name}/", f"cat agent/RULES.md > {{w}}/{name}/agent/RULES.md"):
+            need(asked(cmd) == want, f"{cmd!r} into a clone of {url!r}: asked is {not want}")
+        git(proj, "config", "--unset", "remote.origin.url")
     write(proj / "agent" / "RULES.md", "# RULES\n")  # taken back here, still on origin's main
     need(asked("cp {s}/agent/RULES.md agent/RULES.md") and asked("cp -r {s}/agent {p}/"), "a permission taken back came back unasked")
     write(proj / "agent" / "RULES.md", rules)
@@ -1723,6 +1755,15 @@ def check_guard_copies(tmp):
     need(asked("cp -r {s} {w}/copy"), "without a known integration branch a copy was not asked")
     git(proj, "update-ref", "refs/remotes/origin/master", "HEAD")
     need(not asked("cp -r {p} {w}/copy"), "master is not used")
+    # a project that never had a remote: what its own HEAD holds
+    for ref in ("master", "keep", "HEAD"):
+        git(proj, "update-ref", "--no-deref", "-d", f"refs/remotes/origin/{ref}")
+    need(not asked("cp -r {p} {w}/copy") and not asked("cp agent/RULES.md {w}/copy/agent/RULES.md"), "the copy of a project without a remote was asked")
+    write(proj / "agent" / "RULES.md", rules + "- allowed: x\n- allowed: y\n")
+    need(asked("cp -r {p} {w}/copy") and asked("cp -r {p}/agent {w}/third/"), "what a project without a remote has not committed, or another project's copy, was not asked")
+    git(proj, "checkout", "-q", "--", "agent/RULES.md")
+    git(proj, "remote", "add", "o", "https://example.test/o/p.git")
+    need(asked("cp -r {p} {w}/copy"), "with a remote that was never fetched its own HEAD counted")
 
 
 def check_guard_unattended(tmp):

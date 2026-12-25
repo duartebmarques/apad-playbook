@@ -52,12 +52,14 @@ for the project (default: $CLAUDE_PROJECT_DIR, else that of the current folder) 
 and is kept outside git: one small file in the folder unattended beside the state folder below. Exit 0 with one line
 saying the end and the project; 2 = a time that is unreadable or past, or a bad folder. `--rows` says it too.
 Permissions written: an editor tool is judged by the text that is new in the file, a shell command that writes such a
-file by the words anywhere in it, a copy (also `git checkout <commit> -- <file>`) by the text of its source too. A
+file by the words anywhere in it and by the files it reads with cat, head, tail or `git show <commit>:<file>`, a copy
+(also `git checkout <commit> -- <file>`) by the text of its source too. A
 folder that is copied is judged by such files at its top, in its agent/ and in the agent/ of each folder right below it
 (more than 20000 of those ask), a glob by what it means (more than 3000 matches ask). `cp` and its likes bring
 nothing new when the replaced file has the permission already; under the temp folder, where no such file is there yet, also
-when the session's own project has it, as committed on origin's main, else master: a copy of the whole project to there
-passes. An agent folder or such a file that is copied from below a variable (`$X/agent`) to a named place outside the temp
+when the session's own project has it, as committed on origin's main, else master (in a project that never had a remote: on
+the current branch), unless that is a clone with a remote the session's project does not have: a copy of the whole project
+to there passes. An agent folder or such a file that is copied from below a variable (`$X/agent`) to a named place outside the temp
 folder asks. rsync to another host is not looked at. A path under /proc or /dev, but
 /dev/null, may mean another file to this hook than to the command: written with such words, or copied to such a file, it
 asks.
@@ -113,11 +115,13 @@ PowerShell for that tool. In a line: an absolute program path is its bare name w
 end the line (`> path`). Left out: heredoc bodies, here-strings and comments. So writing about a command is no hit.
 Not seen: a command inside a script file, standard input, `eval`, an alias, a remote shell or another program's argument
 (only `sh -c '<text>'`, `cmd /c`, `wsl` and Invoke-Expression with a literal text are opened; `Start-Process` is not), a
-variable's value (so nothing of `cp -r $X <project>`), git settings given by the environment (GIT_CONFIG_COUNT). For AU3: text written by a script or
+variable's value (so nothing of `cp -r $X <project>`; but the folder of a `cd` or `git -C` is known when the command itself
+sets the variable to a plain text, surely and before that, and runs nothing between that could set it), git settings given by the environment (GIT_CONFIG_COUNT). For AU3: text written by a script or
 by a program other than a redirection, `tee`, `sed -i`, `perl -i`, `dd`, `cp`, `mv`, `ln`, `rsync`, `install`, their
 PowerShell likes, and `patch`, `git apply`, `ex`, `ed` and `vi` where the command itself holds the words; a folder that
 another program copies or the same command fills first, a patch file, an archive unpacked without naming the file, a
-merge, a file deeper in a copied folder. It stops slips, not evasion.
+merge, a file deeper in a copied folder, a folder taken from another commit (`git checkout <commit> -- agent`), `cp --parents`,
+a file read by `<` or by another program (`grep`, `sed`). It stops slips, not evasion.
 Each hit adds one line to the breach counter (bin/breaches: time, rule id, agent type, action; never the command).
 
 Input (the harness's hook protocol): `tool_name`, `tool_input` (`command` for a shell call, `file_path` for an
@@ -481,7 +485,10 @@ IN_QUOTES_RE = re.compile(r"""[^\\"`$]+""")
 class Line:
     """One simple command: `text` (see the header), `words` (its words, program first), `sep` (the separator after it),
     `deep` (in brackets, a substitution or a -c text), `wrapped` (run by sudo, env or xargs), `before` (git's options
-    before the subcommand), `targets` (the files its output is redirected to)."""
+    before the subcommand), `targets` (the files its output is redirected to). The last line of a command that only sets variables
+    has `sets` ([(name, value or None)]) and `after`, the separator after it. `blind`: a `$` in the text is no variable."""
+    sets, after, blind = None, "", False
+
     def __init__(self, text, words, sep="", deep=False, wrapped=False, before=(), targets=()):
         self.text, self.words, self.sep = text, words, sep
         self.deep, self.wrapped, self.before, self.targets = deep, wrapped, list(before), targets
@@ -492,6 +499,7 @@ class Reader:
         self.s, self.ps, self.lines, self.esc = text, ps, [], "`" if ps else "\\"
         self.level = level  # how many read() calls deep
         self.unread = False  # some of it is nested deeper than MAX_DEPTH
+        self.blind = False  # a `$` in quotes or after a backslash: in the words it looks like a variable
         self.deep = self.control = False  # the command at hand is nested; the text holds conditions, loops or blocks
 
     def quoted(self, i):
@@ -501,6 +509,7 @@ class Reader:
             c = s[i]
             if c == self.esc:
                 nxt = s[i + 1:i + 2]
+                self.blind |= nxt == "$"
                 out.append("" if nxt == "\n" else nxt if self.ps or nxt in '$`"\\' else c + nxt)
                 i += 2
             elif c == '"':
@@ -584,6 +593,7 @@ class Reader:
                 elif s[i + 1:i + 2] == "\n":
                     i += 2
                 else:
+                    self.blind |= s[i + 1:i + 2] == "$"
                     cur = (cur or []) + [s[i + 1:i + 2]]
                     i += 2
             elif c == "'":
@@ -591,6 +601,7 @@ class Reader:
                 while ps and j > 0 and s[j + 1:j + 2] == "'":
                     j = s.find("'", j + 2)
                 j = n if j < 0 else j
+                self.blind |= "$" in s[i + 1:j]
                 cur = (cur or []) + [s[i + 1:j].replace("''", "'") if ps else s[i + 1:j]]
                 was_quoted, i = True, j + 1
             elif c == '"':
@@ -607,6 +618,7 @@ class Reader:
                 cur, i = (cur or []) + [s[i:j]], j
             elif c == "$" and s[i + 1:i + 2] == "'" and not ps:
                 m = re.compile(r"(?:[^'\\]|\\.)*", re.S).match(s, i + 2)
+                self.blind = True
                 cur, was_quoted, i = (cur or []) + [m.group()], True, m.end() + 1
             elif ps and s.startswith("<#", i):
                 j = s.find("#>", i)
@@ -642,7 +654,7 @@ class Reader:
                     i, cur = r.read(i + 1, ")"), cur + ["()"]
                     self.unread |= r.unread
                 elif s.startswith("((", i) and not words and cur is None and not ps:
-                    i = self.arithmetic(i)
+                    i, self.control = self.arithmetic(i), True  # it can set variables
                 else:
                     finish()
                     depth, i = depth + 1, i + 1
@@ -662,12 +674,13 @@ class Reader:
 
     def command(self, w, targets, sep):
         """One simple command: peel off what runs another command, then add its line."""
-        wrapped = False
+        wrapped, sets, run = False, [], False
         while w:
             v, was_quoted = w[0]
             env = re.match(r"(?i)\$env:(\w+)(=.*)?$", v) if self.ps else None
             name = program(v).lower()
             if v in KEYWORDS and not was_quoted:
+                run = True
                 self.control |= v != "!"
                 w = w[1:]
             elif env:
@@ -678,6 +691,7 @@ class Reader:
             elif ASSIGN_RE.match(v):
                 key, _, value = v.partition("=")
                 self.add(f"{key}={shown(value) if value else ''}")
+                sets.append((re.match(r"\w+", key).group(), value if key.isidentifier() else None))
                 w = w[1:]
             elif name == "export" and len(w) > 1:
                 w = w[1:]  # its assignments, as before a command
@@ -685,6 +699,7 @@ class Reader:
                     break
             elif name in WRAPPERS:
                 self.add(name + " _")
+                run = True
                 wrapped |= name in ("sudo", "doas", "env", "xargs", "wsl")
                 takes, own = WRAPPERS[name]
                 i = 1
@@ -700,6 +715,8 @@ class Reader:
                 w = w[i + own:]
             else:
                 break
+        if not w and sets and not run and not self.ps:
+            self.lines[-1].sets, self.lines[-1].after = [(k, None if targets else v) for k, v in sets], sep
         tail = "".join(f" > {t}" for t in targets)
         if not w:
             return self.add(tail[1:], [], sep, targets=targets) if tail else None
@@ -797,6 +814,8 @@ def read_command(cmd, ps=False):
     r.read()
     if r.unread and re.search(r"\bpush\b", cmd):
         r.lines.append(Line(UNREAD, [], deep=True))
+    for ln in r.lines if r.blind else ():
+        ln.blind = True
     return r.lines, r.control or r.unread
 
 
@@ -846,8 +865,8 @@ def git_out(folder, *args):
 
 def folder_of(ln, lines, control, cwd):
     """The folder a line runs in, '' when the text does not tell."""
-    def move(base, to):
-        to = os.path.expanduser(to)
+    def move(base, to, at):
+        to = os.path.expanduser(part().filled(to, at, lines, control) if "$" in to else to)
         if not to or re.search(r"[$*?\[`]", to) or to == "-":
             return ""
         d = os.path.normpath(os.path.join(base, to))
@@ -863,12 +882,15 @@ def folder_of(ln, lines, control, cwd):
             if not plain or x.deep or control or x.wrapped or before in ("||", "|", "|&", "&") or \
                     x.sep not in ("&&", ";", "\n") or before == "&&" and x.sep != "&&":
                 return ""
-            d, chained = move(d, x.words[1]), before == "&&"
-        before = x.sep
+            d, chained = move(d, x.words[1], x), before == "&&"
+        if x.words or x.sep:
+            before = x.sep
+        elif x.after and x.after != "&&":  # setting a variable never fails: what comes before it decides
+            before = x.after
     i = 0
     while d and i < len(ln.before):
         if ln.before[i] in ("-C", "-c"):
-            d = move(d, "".join(ln.before[i + 1:i + 2])) if ln.before[i] == "-C" else d
+            d = move(d, "".join(ln.before[i + 1:i + 2]), ln) if ln.before[i] == "-C" else d
             i += 2
         elif ln.before[i] in ("--no-pager", "-P"):
             i += 1

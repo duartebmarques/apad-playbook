@@ -109,6 +109,36 @@ def written(lines, control, cwd):
     return out
 
 
+# ---- the value of a variable
+KEEP_VALUES = ("cd", "echo", "cat", "head", "tail", "ls", "grep", "wc", "mkdir", "sleep", "true", "false", "git")  # they set no variable of the shell
+OWN_VALUES = r"(IFS|_|PWD|OLDPWD|RANDOM|SRANDOM|SECONDS|LINENO|U?ID|EUID|PPID|SHLVL|GROUPS|DIRSTACK|EPOCH\w*|BASH\w*)$"  # the shell sets or uses them itself
+
+
+def filled(word, at, lines, control):
+    """The word of the line `at` with each $NAME and ${NAME} replaced that the command itself has set to a plain text;
+    unchanged when one of them cannot be told."""
+    values, before = {}, ""
+    for x in lines:
+        if x is at:
+            break
+        if x.sets:
+            sure = not x.deep and before in ("", ";", "\n") and x.after in (";", "\n", "&&")
+            for name, value in x.sets:
+                if re.match("IFS$", name):
+                    return word
+                values[name] = value if sure and value and re.match(r"[\w./:+@=,-]+$", value) and not re.match(OWN_VALUES, name) else None
+            before = before if x.after == "&&" else x.after
+        elif x.words:
+            if x.words[0] not in KEEP_VALUES or "$()" in "".join(x.words + list(x.targets)):
+                return word
+            before = "?" if x.deep else x.sep
+        elif not re.match(gate.ASSIGN_RE, x.text) or "$()" in x.text:
+            return word
+    if control or any(x.blind for x in lines) or not all(values.get(a or b) for a, b in re.findall(r"\$(?:(\w+)|\{(\w+)\})", word)):
+        return word
+    return re.sub(r"\$(?:(\w+)|\{(\w+)\})", lambda m: values[m.group(1) or m.group(2)], word)
+
+
 # ---- a new permission
 GRANTING = re.compile(r"""[-*] allowed:|permissions[\\`]?["']""")
 # a test's own file: every program of the command is one of these, none of which connects two folders
@@ -215,10 +245,48 @@ def brings_permission(cmd, lines, control, cwd, said, more):
     return False
 
 
+READERS = ("cat", "head", "tail", "type", "get-content", "gc")
+
+
+def read_texts(lines, control, cwd):
+    """The texts a command reads with READERS or `git show <commit>:<file>`, None for one that cannot be told and goes into a
+    file or a pipe or is a permission file."""
+    for x in lines:
+        name, git = (x.words[:1] or [""])[0].lower(), re.match(r"git (show|cat-file)\b", x.text)
+        if name not in READERS and not git:
+            continue
+        d = gate.folder_of(x, lines, control, cwd)
+        folders = [d] if d else [cwd] + [gate.absolute(cwd, y.words[-1]) for y in lines if y.words and re.match(gate.CHANGE_FOLDER, y.text, re.I)]
+        for w in [w for w in x.words[1:] if w[:1] != "-" and (not git or ":" in w)]:
+            files = [] if git else [gate.absolute(f, w) for f in folders]
+            if "$" in w or git and not d or any(map(process_view, files)):
+                if x.targets or x.sep in ("|", "|&") or re.search(PERMISSION_NAME, w):
+                    yield None
+            elif git:
+                yield gate.git_out(d, "show", w) or ""
+            else:
+                yield from (gate.text_of(f) for f in files if os.path.isfile(f))
+
+
+def another_home(path, root):
+    """True when the repository a file is in has a remote that the session's project has not, or cannot be asked."""
+    d = os.path.dirname(path)
+    while not os.path.isdir(d):
+        d = os.path.dirname(d)
+    if not checkout(d):
+        return False
+    there, here = (gate.git_out(f, "remote", "-v") for f in (d, root))
+    known = re.findall(r"\t(.*) \((?:fetch|push)\)", here or "")
+    return there is None or any(url not in known and gate.absolute(d, url) != gate.absolute(root, ".") for url in re.findall(r"\t(.*) \((?:fetch|push)\)", there))
+
+
 def permitted_here(kind, root):
     """The permissions that the session's project holds in its own RULES.md or guards.json (`kind` ends like it), as
-    committed on origin's main, else master; not by origin/HEAD, which a command can point elsewhere."""
+    committed on origin's main, else master; not by origin/HEAD, which a command can point elsewhere. A project that
+    knows no remote and no branch of one has only its own HEAD."""
     refs = (gate.git_out(root, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/main", "refs/remotes/origin/master") or "" if root else "").split("\n")
+    if root and not refs[0] and gate.git_out(root, "remote") == "" and gate.git_out(root, "for-each-ref", "--count=1", "refs/remotes") == "":
+        refs = ["HEAD"]
     name = "RULES.md" if kind.lower().endswith(".md") else "guards.json"
     return gate.granted(kind, gate.git_out(root, "show", f"{refs[0]}:./agent/{name}") or "")[0] if refs[0] else set()
 
@@ -234,10 +302,12 @@ def adds_permission(path, inp, cmd, lines, control, cwd, root):
         new = after - before
         # what the session's project holds is known only where a test's copy begins: another project does not have it, and
         # a file that is there may have lost it on purpose
-        return bool(new - permitted_here(kind, root) if new and copied and not os.path.lexists(path) and in_temp(path) else new)
+        return bool(new - permitted_here(kind, root) if new and copied and not os.path.lexists(path) and in_temp(path) and not another_home(path, root) else new)
     if not path:
         said = bool(GRANTING.search(cmd))
-        hit = any(said and process_view(f) or is_permission_file(f) and (said or source and (process_view(source) or "$" in source and "$" not in f and not in_temp(f) or more(f, gate.text_of(source), True))) for f, source in written(lines, control, cwd)) or \
+        files = written(lines, control, cwd)
+        read = list(read_texts(lines, control, cwd)) if any(not source and is_permission_file(f) for f, source in files) else []
+        hit = any(not source and is_permission_file(f) and any(more(f, text, True) if text is not None else "$" not in f and not in_temp(f) for text in read) or said and process_view(f) or is_permission_file(f) and (said or source and (process_view(source) or "$" in source and "$" not in f and not in_temp(f) or more(f, gate.text_of(source), True))) for f, source in files) or \
             brings_permission(cmd, lines, control, cwd, said, more)
         return hit and not tests_own(cmd, lines, control, root)
     literal = ".." not in re.split(r"[\\/]", path) and path[:1] != "~"
