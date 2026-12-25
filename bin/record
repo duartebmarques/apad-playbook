@@ -623,9 +623,10 @@ def verdict(message):
 
 def disagreements(text):
     """How many `Disagree: <what>` a text holds, in any case; <what> may begin on a line below. `Disagree: none` (no,
-    nothing, n/a), the bare form of the line and one with only a heading or another `Label:` below it are not one."""
+    nothing, n/a) without a `better:` on its line, the bare form of the line and one with only a heading or another
+    `Label:` below it are not one."""
     return len(re.findall(r"\bdisagree[*_]*:(?!`)(?:[^\w<\n]*|[ \t\r*_]*\n[^\w<#]*(?!\w+[*_]*:))"
-                          r"(?!(?:none|nothing|no|n/a)\b(?![ \t]+[\w`\"'<]))\w", text, re.I))
+                          r"(?!(?:none|nothing|no|n/a)\b(?![ \t]+[\w`\"'<]|[^\n]*\bbetter[*_]*:))\w", text, re.I))
 
 
 def answers(text):
@@ -730,8 +731,11 @@ def helper(base, call, aid, handed, now):
         if not who:
             return
         if who.get("ended"):
-            again = handed is not None and (result, why) != (who.get("result"), who.get("why"))
-            if not again and (handed is not None or now - who["ended"] < GRACE):
+            soon = now - who["ended"] < GRACE
+            # the same verdict again is the same report, unless a later one disagrees: a reply to an `Answer:`
+            again = handed is not None and ((result, why) != (who.get("result"), who.get("why"))
+                                            or not soon and disagreements(str(handed)))
+            if not again and (handed is not None or soon):
                 return
             work = who.get("work")
             who = dict(base_of(who), run=run_of(None), sid=ident(call.get("session_id")))

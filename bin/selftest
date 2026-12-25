@@ -3114,6 +3114,7 @@ def check_record_scripts(tmp):
     # what counts as a disagreement
     for text, n in (("disagree: the brief", 1), ("**Disagree**: the brief", 1), ("Disagree:\nthe brief — better: ask", 1), ("Disagree:\r\n\r\n- `x` twice", 1),
                     ("Disagree: no mockup was made — better: one", 1), ("Disagree: none of the rows line up", 1), ("Disagree: nothing `x` says is true", 1), ("Disagree: 3 rows", 1),
+                    ("Disagree: no, the badge repeats the button — better: drop it", 1), ("Disagree: none, the brief is clear", 0),
                     ("Disagree: no", 0), ("Disagree: Nothing.\nVERDICT: pass", 0), ("disagree: n/a", 0), ("Disagree: none — the brief is clear", 0), ("Disagree: **none**\nmore", 0),
                     ("Disagree:\nnone", 0), ("Disagree:\n\n**VERDICT:** pass", 0), ("Disagree:\n## Log", 0), ("Disagree:", 0), ("`Disagree:` lines", 0), ("`Disagree: <what>`", 0),
                     ("Disagree: a\nDisagree:\nb\nDisagree: no\n", 2)):
@@ -3137,6 +3138,11 @@ def check_record_scripts(tmp):
         r.hands_back(f"d{at}", more + "VERDICT: pass", "ux")
     need([e.get("disagree") for e in r.lines() if e.get("role") == "ux" and e["e"] == "end"] == [2, None], f"counted from a report: {r.lines()[-4:]}")
     need(unanswered() == unanswered("--task", "demo") == [(2, 0)], "a disagreement the Log leaves out")
+    # resumed for the answer, it may reply with its report alone and the same verdict; a call noted twice counts once
+    r.start("d2", "ux", "Task file: agent/tasks/other.md", at=4102473600)
+    for later in (1, 2, 60, 61):
+        r.hands_back("d2", "Disagree: the brief — better: ask\nVERDICT: pass", "ux", 4102473600 + later)
+    need([e.get("disagree") for e in r.lines("t-other") if e["e"] == "end"] == [1, 1], f"a reply with the verdict of before: {r.lines('t-other')}")
     log = plain + "Log:\n- ux: Disagree: the brief — better: ask. Answer: changed, asked\n- Disagree: x twice — better: once\n"
     write(task, log)
     need(unanswered() == [(2, 1)], "one of two answered")
