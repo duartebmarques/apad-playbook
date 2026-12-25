@@ -90,9 +90,9 @@ JSON on standard output; exit 2 = held back, the reason on standard error. A fai
 agentic-pipeline-playbook of the user's local data folder (%LOCALAPPDATA% on Windows, else $XDG_STATE_HOME, else
 .local/state in the home folder); files older than 14 days are removed.
 Run it as the project's pre-tool hook command, in git-ignored settings: `--install` adds it to the folder's
-.claude/settings.local.json (keeping what is there; nothing when a route-gate hook is already set) and lists that
-file in the repository's info/exclude unless git already ignores it. Exit 0 installed or already there; 2 = bad
-folder or unreadable settings (nothing written).
+.claude/settings.local.json (keeping what is there and the file's mode, dropping a byte order mark; nothing when a
+route-gate hook is already set) and lists that file in the repository's info/exclude unless git already ignores it.
+Exit 0 installed or already there; 2 = bad folder or unusable settings, naming what is wrong (nothing written).
 """
 import json
 import os
@@ -1246,11 +1246,17 @@ def install(folder):
     cfg = {}
     if os.path.exists(path):
         try:
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8-sig") as f:  # with or without a byte order mark
                 cfg = json.load(f)
-            assert isinstance(cfg, dict)
+            wrong = "" if isinstance(cfg, dict) else "is not a JSON object"
         except Exception:
-            print(f"route-gate: {path} is not a JSON object: fix it first; nothing written", file=sys.stderr)
+            wrong = "is not a JSON object"
+        if not wrong and not isinstance(cfg.get("hooks", {}), dict):
+            wrong = 'is not usable: "hooks" is not an object'
+        elif not wrong and not isinstance(cfg.get("hooks", {}).get("PreToolUse", []), list):
+            wrong = 'is not usable: "PreToolUse" in "hooks" is not a list'
+        if wrong:
+            print(f"route-gate: {path} {wrong}: fix it first; nothing written", file=sys.stderr)
             return 2
     pre = cfg.setdefault("hooks", {}).setdefault("PreToolUse", [])
     if any("route-gate" in str(h.get("command", "")) for e in pre if isinstance(e, dict)
@@ -1262,9 +1268,14 @@ def install(folder):
                                                 "command": f'"{sys.executable}" "{script}"'.replace("\\", "/")}]})
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else None
+        # never readable by more people than the file it replaces, also not while it is written
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666 if mode is None else 0o600)
+        with open(fd, "w", encoding="utf-8", newline="\n") as f:
             json.dump(cfg, f, indent=2)
             f.write("\n")
+        if mode is not None:
+            os.chmod(tmp, mode)
         os.replace(tmp, path)
         print(f"route-gate: switched on in {rel}")
     git = lambda *a: subprocess.run(["git", "-C", folder, *a], capture_output=True, text=True)

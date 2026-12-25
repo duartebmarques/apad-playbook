@@ -19,7 +19,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   and the hook: block, override, `take -- cmd` and chained commands blocked, stop tools allowed;
   bin/route-gate: a routed step is held back once naming its route file, never twice, never after the file was
   opened, never an unrouted step; each helper is told and reads for itself, apart from the coordinator and
-  from other helpers; a notebook edit counts as a code edit; the first code edit of a session is held once naming the coordinator, never
+  from other helpers; --install keeps the settings' mode and entries, reads a byte order mark and names a wrong `hooks`; a notebook edit counts as a code edit; the first code edit of a session is held once naming the coordinator, never
   in a helper or for a state file, doc or the playbook; a broken call is allowed;
   the wait guard in bin/route-gate: each self-matching `pgrep -f <text>` (loop condition, loop body, one-off, called by
   path, inside `bash -c`) and `pkill -f <text>` is refused on every call, for the coordinator and a helper, naming SG8
@@ -717,6 +717,28 @@ def check_route_gate(tmp):
     need(rc == 2 and "coordinator" not in err, f"a helper's notebook edit: exit {rc}, {tail(err)}")
     rc, _, err = gate("not json")
     need(rc == 0 and "allowed" in err, f"a broken call must be allowed: exit {rc}, {tail(err)}")
+    # --install keeps what the settings file holds and who may read it, and names what it cannot use
+    proj, bom = tmp / "installed", b"\xef\xbb\xbf"
+    cfg = proj / ".claude" / "settings.local.json"
+    write(cfg, "")
+    for text, fault in ((b'{"note": "\xc3\xa9"}', ""), (bom + b'{"note": "\xc3\xa9", "hooks": {"PreToolUse": [], "Stop": []}}', ""), (b"[]", "is not a JSON object"),
+                        (b"{", "is not a JSON object"), (b"", "is not a JSON object"), (b'{"hooks": []}', '"hooks" is not an object'),
+                        (b'{"hooks": null}', '"hooks" is not an object'), (bom + b'{"hooks": "x"}', '"hooks" is not an object'),
+                        (b'{"hooks": {"PreToolUse": {}}}', '"PreToolUse" in "hooks" is not a list')):
+        cfg.write_bytes(text)
+        for mode in (0o600, 0o640):
+            os.chmod(cfg, mode)
+            rc, out, err = gate("", "--install", str(proj))
+            if fault:
+                need(rc == 2 and fault in err and "nothing written" in err and "failed" not in err and cfg.read_bytes() == text,
+                     f"--install on {text}: exit {rc}, {tail(err)}")
+                continue
+            need(rc == 0, f"--install on {text}: exit {rc}, {tail(err)}")
+            need(os.name == "nt" or cfg.stat().st_mode & 0o777 == mode, f"--install changed the file's mode {mode:o} to {cfg.stat().st_mode & 0o777:o}")
+            got = json.loads(cfg.read_text(encoding="utf-8"))
+            need(got["note"] == "\u00e9" and len(got["hooks"]["PreToolUse"]) == 1 and ("Stop" in got["hooks"]) == (b"Stop" in text), f"--install lost settings: {got}")
+            cfg.write_bytes(text)
+    need([p.name for p in cfg.parent.iterdir()] == [cfg.name], f"--install left files behind: {list(cfg.parent.iterdir())}")
     sd = tmp / "state" / "agentic-pipeline-playbook" / "route-gate"
     need((sd / "a.json").is_file(), f"no per-user state file in {sd}")
     need((sd / "p1.x1.json").is_file(), f"no state file of its own for a helper in {sd}")
@@ -2383,7 +2405,7 @@ def check_update_edges(tmp):
     d = age_copy("v4", tmp / "edge")
     text = EDGE_CLAUDE.format(defaults=tpl[0], state=tpl[1], missing=tpl[2])
     write(d / "CLAUDE.md", text)
-    write(d / ".claude" / "settings.local.json", '{"note": "route-gate is planned", "permissions": {"allow": ["x"]}}\n')
+    write(d / ".claude" / "settings.local.json", '\ufeff{"note": "route-gate is planned", "permissions": {"allow": ["x"]}}\n')
     commit_all(d)
     plan, items = up_plan(d)
     lines = text.split("\n")
