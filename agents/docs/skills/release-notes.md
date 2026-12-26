@@ -1,53 +1,48 @@
 # release-notes — docs skill: write what changed so that a user gets it at once
-Use when: you write or judge the notes of a release (a changelog section, a release page, a "what is new" screen).
+Use when: you write the notes of a release (a changelog section, a release page, a "what is new" screen).
 The reader uses the product, did not follow its making, and gives it one minute with three questions: what can I do now, what is different from what I knew, must I do something?
 
 ## Steps
-1. List what changed since the last release from the diff and the task files, one line each.
-2. Ask of each: what does the user see or do differently? No answer: leave it out (rework, tests, a fault that no release had).
+1. List what changed since the last release from the diff and the task files, one line each; for a fix, what the user saw go wrong. Keep the list: the judge gets it.
+2. Ask of each: what does the user see or do differently? No answer: leave it out (rework, tests, a fault that no release had), unless "Always say" covers it.
 3. Merge what the user meets as one thing, though it was built in many steps; split a line that holds two.
-4. Sort: most wanted first; sections Added, Changed, Fixed, Removed, After updating; an empty one is left out, except After updating ("Nothing to do.").
-5. Write each line with a frame below; then the summary: one sentence, the two or three changes worth updating for.
-6. Read each line alone, as someone who missed the last three months. Unclear what to expect or where: rewrite. Clear without its second half: cut that half.
+4. Sort: sections After updating, Added, Changed, Removed, Fixed; inside each, what most readers meet first. An empty one is left out, except After updating ("Nothing to do.").
+5. Write each line with a frame below; then the opening, at most two sentences: the two or three changes worth updating for, and whether anything moved or got a new name. It holds for every reader: a change only some have is named with its switch, or left out there.
+6. Read each line alone. Unclear what to expect or where: rewrite. Clear without its second half: cut that half, unless it says that nothing is lost, how to get it back or say no, or what a protection misses. Then a judge who did not write them reads them (product/skills/release-notes-judging.md).
 
 ## Frames
-Every entry has one shape: `**<summary>:** <description>.` The summary, two to five words, tells someone who reads nothing else what the entry is about. The description says in one short sentence what is different for them.
+Every entry but those under After updating has one shape: `**<summary>:** <description>.` The summary, at most five words, tells someone who reads nothing else what it is about; the description says in one short sentence what is different.
 | Kind | Summary | Example |
 |---|---|---|
-| Added | the new thing | **Entry menu:** rename, open the folder or close, behind the dots. |
-| Changed | Improved, simpler or faster <thing or flow> | **Improved sync:** your other open devices get a change within about a minute. |
-| Renamed | New names | **New names:** *<old>* is now *<new>*. All in one entry. |
-| Fixed | the thing or flow | **Export:** works with spaces in names. Say the result: a fault read alone looks like one of this version. |
+| Added | the new thing | **Entry menu:** the dots beside an entry rename or close it. You can reopen a closed one. |
+| Changed | Improved, simpler or faster <thing or flow> | **Improved sync:** your other open devices now get changes by themselves. |
+| Moved | <thing> moved | **Menu moved:** it is now at the bottom of the side panel. Never cut for length. |
+| Renamed | New names | **New names:** *<old>* is now *<new>*. Three names to an entry at most. |
+| Fixed | Fixed <thing or flow> | **Fixed export:** it failed when a name had a space. What went wrong, in the past tense. |
 | Removed | <name> removed | **<Name> removed:** use <what instead>. |
-| After updating | none: an order | Reload other open pages once. |
-Add "before: <old>" only if the user must unlearn it. A second sentence is only for a step the user must take, or a warning.
+| After updating | none | an order: Reload other open pages once. |
+Moved and renamed things stand under Changed. A second sentence is only for a step, or a warning; a change that needs both may have three, twice in a release at most.
 
 ## Always say, even if it makes a line longer
-What leaves the user's computer or becomes visible to others, what costs money, what is deleted or cannot be undone, and how to say no. Name a protection's limit.
+What leaves the user's computer and where it goes, what becomes visible to others, what costs money or uses up a plan, what is deleted or stops working, a security fix, and how to say no. Name a protection's limit.
 
 ## Avoid
 | Avoid | Why | Instead |
 |---|---|---|
 | how it works inside, timings, limits | the user cannot act on it | the effect |
-| "if", "unless", "while", more than one in a line | nobody holds two conditions | the usual case; the rest in the help |
-| a slogan as the summary ("A place to come back to") | says nothing, cannot be found | the thing or flow, by its name on the screen |
+| two conditions in a line | nobody holds both | the usual case |
+| a slogan as the summary | says nothing | the thing or flow, by its name on the screen |
 | "improved" or "better" with nothing after it, "various fixes" | nothing to expect | Improved <thing>: and what is different |
 | the team's words, ids, file names | unknown to the reader | the word on the screen |
-| the story of the fault or of the work | past, not theirs | the result |
-| a tour of every button | that is the manual | the one thing it is for |
+| picture language, things that act like people ("stands", "held", "keeps up") | the reader has to translate it | is, shows, moved, waits, you can |
+| a benefit added at the end ("so you see which one") | doubles the line | the change alone |
+| the story of the work | not theirs | what is different |
 | the same change in two sections | reads as two | the section the user would look in |
 
 ## Before and after
 - "**What you can do with an entry is one press away**, on the dots beside it: rename it, open its folder, or close it. An entry you close moves to the history, where you can open it again."
-  -> "**Entry menu:** rename, open the folder or close, behind the dots."
-- "**Your devices keep up with each other.** With sync on, a note is on the others within about a minute while the app is open there, and a new window waits up to 5 seconds for the latest."
-  -> "**Improved sync:** your other open devices get a change within about a minute."
-- "Fixed a bug where the export failed when a name had a space."
-  -> "**Export:** works with spaces in names."
+  -> "**Entry menu:** the dots beside an entry rename or close it. You can reopen a closed one."
+- "Fixed a bug in the export module." -> "**Fixed export:** it failed when a name had a space."
 
 ## Size
-Ten to fifteen lines, read in a minute. More: merge, or cut from the end of each section. A tool's limit on length is the last net, no goal: a short line can still be unclear, so step 6 decides.
-
-## Judging notes
-Per line: `line | which question it answers (can do, different, must do, none) | clear alone: yes, no | proposed wording`. Fails: a line that answers none, a missing warning or step, a name that is not on the screen, a change users will notice that is not there.
-Verdict: `VERDICT: pass` or `VERDICT: fail — <the worst, in plain words>`.
+Ten to fifteen lines, 18 at most, under 120 characters each where it goes. Too many: first cut small fixes (end with "**Also:** smaller fixes."). Never cut a warning, a move or a step, and never join two changes to save a line. A limit is a ceiling, no goal: a short line can still be unclear.
