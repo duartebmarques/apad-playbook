@@ -8,7 +8,7 @@ The reader uses the product, did not follow its making, and gives it one minute 
 3. Merge what the user meets as one thing, though it was built in many steps; split a line that holds two.
 4. Sort: sections After updating, Added, Changed, Removed, Fixed; inside each, what most readers meet first. An empty one is left out, except After updating ("Nothing to do.").
 5. Write each line with a frame below; then the opening, at most two sentences: the two or three changes worth updating for, and whether anything moved or got a new name. It holds for every reader: a change only some have is named with its switch, or left out there.
-6. Read each line alone. Unclear what to expect or where: rewrite. Clear without its second half: cut that half, unless it says that nothing is lost, how to get it back or say no, or what a protection misses. Then a judge who did not write them reads them (product/skills/release-notes-judging.md).
+6. Read each line alone. Unclear: rewrite. Clear without its second half: cut that half, unless it says that nothing is lost, how to get it back or say no, or what a protection misses. Run `<playbook>/bin/notes-check <file>` until OK; then somebody else judges them (product/skills/release-notes-judging.md).
 
 ## Frames
 Every entry but those under After updating has one shape: `**<summary>:** <description>.` The summary, at most five words, tells someone who reads nothing else what it is about; the description says in one short sentence what is different.

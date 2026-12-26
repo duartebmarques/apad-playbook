@@ -17,6 +17,9 @@ It works only in temporary folders, opens no window and changes nothing outside 
   planted between their steps (free, stale, emptied and old-format locks: one winner each; never two inside the lock),
   an older version's lock file held or stale as before, a folder that is no lock untouched, a command under the lock,
   and the hook: block, override, `take -- cmd` and chained commands blocked, stop tools allowed;
+  bin/notes-check: each rule refuses its line and names it, good notes pass, an exception with a reason lifts one rule on
+  one line and is printed, --judged asks for a product helper that was started with this text's hash and passed it; and
+  bin/route-gate holds each write of release notes until the guide was opened, for each helper apart, and never a read;
   bin/route-gate: a routed step is held back once naming its route file, never twice, never after the file was
   opened, never an unrouted step; each helper is told and reads for itself, apart from the coordinator and
   from other helpers; --install keeps the settings' mode and entries, adds the end of a helper where the hook is on already, reads a byte order mark and names a wrong `hooks`; a notebook edit counts as a code edit; the first code edit of a session is held once naming the coordinator, never
@@ -678,7 +681,7 @@ def check_route_gate(tmp):
     stems = [line.split(":")[0] for line in out.splitlines() if ":" in line]
     need(rc == 0 and len(stems) >= 8, f"--list: exit {rc}, {tail(out)}")
     for stem in stems:
-        f = PB / ("CONTRIBUTING.md" if stem == "CONTRIBUTING" else f"patterns/{stem}.md")
+        f = PB / {"CONTRIBUTING": "CONTRIBUTING.md", "release-notes": NOTES_GUIDE}.get(stem, f"patterns/{stem}.md")
         need(f.is_file(), f"--list names {stem}, which is no file of this playbook")
     rc, _, err = gate(call("a", "Shell", command="python3 -m pytest -q"))
     need(rc == 2 and "testing-and-evidence.md" in err and "repeat the step" in err, f"first test run: exit {rc}, {tail(err)}")
@@ -841,6 +844,203 @@ def check_route_gate_install(tmp):
     need(ex.read_bytes() == b"own-line\n.claude/settings.local.json\n" and os.listdir(ex.parent).count("exclude") == 1 and not list(ex.parent.glob("exclude.*")), f"install: the exclude file: {ex.read_bytes()!r}")
     need(rc == 0 and out.startswith("route-gate: already on") and seen() == "",
          f"install: on already, the line missing: exit {rc} {tail(out)}; git shows {tail(seen())}")
+
+
+NOTES_GUIDE = "agents/docs/skills/release-notes.md"
+GOOD_NOTES = """# Changelog
+
+## Next
+Shared folders, and a faster start. The menu moved.
+
+### After updating
+Reload other open pages once.
+
+### Added
+- **Shared folders:** open a folder with others, from the menu beside its name.
+- **Offline notes:** read and write without a connection. They are sent once you are back online.
+
+### Changed
+- **Improved sync:** your other open devices get a change by themselves.
+- **New names**: *If idle, if unused* is now *Pause*.
+
+### Fixed
+- **Fixed export:** it failed when a name had a space.
+- **Also:** smaller fixes.
+
+## 1.0.0
+- anything at all, if old, unless released
+"""
+
+
+def check_notes_route(tmp):
+    """Writing release notes is held until the guide was opened, each time and for each helper; reading them never is."""
+    proj = tmp / "proj"
+    (proj / ".git").mkdir(parents=True)
+    write(proj / "agent" / "notes.json", json.dumps({"files": [r"^news/.*\.txt$"], "team_words": ["widgetizer"]}))
+    log = proj / "CHANGELOG.md"
+    write(log, GOOD_NOTES)
+
+    def step(sid, tool="Bash", cmd="", **more):
+        extra = {k: more.pop(k) for k in ("agent_id", "agent_type") if k in more}
+        return gate_call(tmp, cmd, sid=sid, tool=tool, cwd=proj, inp=more or None, **extra)
+    writes = [("Edit", dict(file_path=str(log), old_string="a", new_string="b")), ("Write", dict(file_path=str(proj / "docs" / "RELEASE_NOTES-2.1.md"), content="x")),
+              ("Write", dict(file_path=str(proj / "news" / "today.txt"), content="x")), ("PowerShell", dict(command="Set-Content -Path CHANGELOG.md -Value 'x'"))]
+    writes += [("Bash", dict(command=c)) for c in (
+        "cat > CHANGELOG.md <<'EOF'\n## Next\nEOF", "echo x >> docs/release-notes.md", "sed -i 's/a/b/' CHANGELOG.md", "cp draft.md CHANGELOG.md", "tee news/a.txt < draft.md",
+        "python3 - <<'EOF'\nopen('CHANGELOG.md', 'w').write('x')\nEOF", "node -e 'fs.writeFileSync(\"CHANGELOG.md\", t)'",
+        "gh release create v1 --notes 'a b'", "gh release edit v1 -F notes.txt", "gh release create v1 --generate-notes", "gh -R o/r release edit v1 --notes-file=x",
+        "gh api -X PATCH repos/o/r/releases/5 -f body='a b'")]
+    for i, (tool, inp) in enumerate(writes):
+        for again in range(3):   # another route of the step may be told once besides; this one stays
+            rc, _, err = step(f"n{i}", tool, **inp)
+            need(rc == 2 and "release-notes.md" in err and "is held until" in err, f"{tool} {inp}, try {again}: exit {rc}, {tail(err)}")
+    free = ["cat CHANGELOG.md", "git diff -- CHANGELOG.md", "git commit -m 'docs: notes' -- CHANGELOG.md", "git checkout HEAD -- CHANGELOG.md", "cp CHANGELOG.md /tmp/x/",
+            "grep -n '^## ' CHANGELOG.md > heads.txt", "python3 bin/notes-check CHANGELOG.md", "echo 'gh release edit v1 --notes x'", "gh release view v1",
+            "gh release create v1 --draft", "gh release upload v1 x.zip", "gh api repos/o/r/releases/latest", "bun tools/release-notes.ts",
+            "python3 -c \"print(open('CHANGELOG.md').read())\""]
+    for cmd in free:
+        rc, _, err = step("free", cmd=cmd)
+        need("is held until" not in err, f"{cmd!r} was held: {tail(err)}")
+    for path in ("tools/release-notes.ts", "src/changelog.py", "agent/tasks/release-notes.md", "docs/a.txt", "x/" + NOTES_GUIDE):
+        rc, _, err = step("free", "Write", file_path=str(proj / path), content="x")
+        need("is held until" not in err, f"a write of {path} was held: {tail(err)}")
+    # naming the guide does not open it; reading it does, for the one who read it
+    edit = dict(file_path=str(log), old_string="a", new_string="b")
+    guide = str(PB / NOTES_GUIDE)
+    for cmd in (f"echo {word(PB / NOTES_GUIDE)}", f"ls {word(PB / NOTES_GUIDE)}"):
+        step("s", cmd=cmd)
+    need(step("s", "Edit", **edit)[0] == 2, "naming the guide counted as opening it")
+    step("s", "Read", file_path=guide, agent_id="h1", agent_type="docs")
+    need(step("s", "Edit", **edit)[0] == 2, "what a helper opened counted for the session")
+    rc, _, err = step("s", "Edit", agent_id="h1", agent_type="docs", **edit)
+    need(rc == 0, f"held after the helper had opened the guide: exit {rc}, {tail(err)}")
+    step("s", cmd=f"cat {word(PB / NOTES_GUIDE)}")
+    rc, _, err = step("s", "Edit", **edit)
+    need(rc == 0, f"held after the session had opened the guide: exit {rc}, {tail(err)}")
+    step("w", "Read", file_path=guide.replace("/", "\\"))
+    need(step("w", "Edit", **edit)[0] == 0, "a path with backslashes did not count as opening the guide")
+
+
+def notes_check(*args, text=None, cwd=None):
+    r = subprocess.run([sys.executable, "-B", str(BIN / "notes-check"), *map(str, args)], capture_output=True, cwd=cwd, timeout=TIMEOUT,
+                       input=(text or "").encode("utf-8"))
+    return r.returncode, printed(r.stdout)
+
+
+def check_notes_check(tmp):
+    """Each rule of bin/notes-check refuses its line, naming it; good notes pass; exceptions; what it cannot judge."""
+    mod = load_module("notes-check")
+
+    def found(text, words=()):
+        got = mod.Notes(mod.section_of(text)[2], 3, list(words))
+        return [(f["line"], f["rule"]) for f in got.found], got
+    good, line = GOOD_NOTES, "- **Fixed export:** it failed when a name had a space."
+    rc, out = notes_check("-", "--as", "N.md", "--json", "--project", tmp, text=good)
+    got = json.loads(out)
+    need(rc == 0 and got["ok"] and got["findings"] == [] and (got["entries"], got["line"], got["section"]) == (6, 3, "Next"), f"good notes: exit {rc}, {got}")
+    need(notes_check("--hash", "-", text=good.replace("\n", "\r\n")) == (0, got["hash"] + "\n"), "Windows line ends give another hash")
+    at = good.split("\n").index(line) + 1
+    long, three = "- **Export:** " + "word " * 50 + "end.", "- **{}:** one. Two. Three."
+    for new, rule in (("- Works with spaces in names.", "shape"), ("- **Export** works with spaces in names.", "shape"), ("- **Export works.** Also with spaces.", "shape"),
+                      ("- **Export:**", "shape"), ("Export works.", "shape"), ("- **Export of names that hold spaces:** works.", "summary-words"),
+                      ("- **Export:** works better.", "says-nothing"), ("- **Export:** is much improved now.", "says-nothing"),
+                      (long.replace("word ", "word " * 2), "length"), ("- **Export:** works. It is there. It is on. So.", "sentences"),
+                      ("- **Export:** works; it is there; it is on. So.", "sentences"),
+                      ("- **Export:** works if you ask, unless it is open.", "conditions"), ("- **Export:** has various new forms.", "filler"), ("- **Bug fixes:** in the export.", "filler"),
+                      ("- **Improved sync:** is there too.", "twice"), (line + "\n  And more.", "one-line"), ("- **Also:** smaller fixes.\n" + line, "last-entry")):
+        want = at + 1 if rule == "one-line" else at
+        got = found(good.replace("- **Also:** smaller fixes.\n", "").replace(line, new))[0]
+        need(got == [(want, rule)], f"{new!r}: {got}, not {[(want, rule)]}")
+    for new in ("- **Improved export:** names can hold spaces.", "- **Faster start:** pages open at once.", "- **Export:** better names, e.g. The Hague, in 2.1 seconds.",
+                "- **Export:** says \"if you want, unless you want\" and *Various fixes*.", "- **Export:** works when you ask, while it is open, if you like.",
+                long, three.format("A") + "\n" + three.format("B")):
+        got = found(good.replace(line, new))[0]
+        need(got == [], f"{new!r} was refused: {got}")
+    got = found(good.replace(line, "\n".join(three.format(x) for x in "ABC")))[0]
+    need(got == [(at + 2, "sentences")], f"a third long entry: {got}")
+    after = "### After updating\nReload other open pages once.\n"
+    opening = "Shared folders, and a faster start. The menu moved.\n"
+    for text, rule in ((good.replace(after, ""), "missing"), (good.replace(after, "### After updating\n"), "empty"), (good.replace("once.\n", "once.\n\nOne.\n\nTwo.\n\nThree.\n", 1), "orders"),
+                       (good.replace("### Changed", "### Security"), "section"), (good.replace("### Changed", "### Added"), "section"),
+                       (good.replace("### Added", "### Removed"), "section"), (good.replace(opening, ""), "opening"), (good.replace(opening, opening + "More.\n"), "opening"),
+                       (good.replace("moved.\n", "moved. And more.\n"), "opening"), (good.replace("### Fixed\n", "### Fixed\n" + "".join(f"- **Part {i}:** is there.\n" for i in range(20))), "entries"),
+                       (good.replace("### Fixed\n", "### Fixed\n" + "".join(f"- **Part {i}:** {'word ' * 35}end.\n" for i in range(12))), "size"),
+                       (good.replace("- **Offline", "- **Also:** smaller fixes.\n- **Offline"), "last-entry filler twice")):
+        got = " ".join(dict.fromkeys(r for _, r in found(text)[0]))
+        need(got == rule, f"{rule}: {got}")
+    # words of the team, from the project's file and the option
+    team = good.replace(line, "- **Export:** the \"widgetizers\" work.")
+    need(found(team)[0] == [] and found(team, ["widgetizer"])[0] == [(at, "team-word")], "words of the team")
+    f = tmp / "C.md"
+    write(f, team)
+    need(notes_check(f, "--project", tmp)[0] == 0 and notes_check(f, "--project", tmp, "--words", "a,widgetizer")[0] == 1, "--words")
+    write(tmp / "agent" / "notes.json", json.dumps({"team_words": ["widgetizer"], "files": ["^x$"]}))
+    rc, out = notes_check(f)
+    need(rc == 1 and f"{f}:{at} team-word: " in out and "Instead: " in out and last_line(out).startswith("notes-check: FAIL — 1 finding;"), f"agent/notes.json: exit {rc}, {out}")
+    # an exception: for one rule, on one line, with a reason, printed; never for the whole text
+    allow, long = "<!-- notes-check: allow {}: {} -->\n", long.replace("word ", "word " * 2)
+    rc, out = notes_check("-", "--as", "N.md", "--project", tmp, text=good.replace(line, allow.format("length", "the warning needs both halves") + long))
+    need(rc == 0 and out.startswith(f"allowed: N.md:{at + 1} length: the warning needs both halves\n") and "notes-check: OK — 6 entries, notes " in out, f"an exception: {out}")
+    for rule, why, new, want in (("length", "", long, ["exception", "length"]), ("shape", "the warning needs both halves", long, ["exception", "length"]),
+                                 ("missing", "there is nothing to do", line, ["exception"]), ("length", "the warning needs both halves", line, ["exception"])):
+        got = sorted(r for _, r in found(good.replace(line, allow.format(rule, why) + new))[0])
+        need(got == want, f"an exception for {rule} ({why!r}): {got}")
+    got = [r for _, r in found(good.replace(after, allow.format("missing", "there is nothing to do")))[0]]
+    need("missing" in got, f"an exception lifted the missing section: {got}")
+    # which section, and what cannot be judged
+    write(f, good)
+    old = good.split("\n").index("## 1.0.0") + 1
+    rc, out = notes_check(f, "--section", "## 1.0.0")
+    need(rc == 1 and f"{f}:{old + 1} " in out, f"--section: exit {rc}, {tail(out)}")
+    write(tmp / "agent" / "notes.json", "{")
+    for args in ((f,), (tmp / "none.md",), (f, "--section", "9.9"), (f, "--nope"), (), ("--hash", "--judged", f)):
+        rc, out = notes_check(*args)
+        need(rc == 2 and out.startswith("notes-check: ERROR — ") and out.count("\n") == 1, f"{args}: exit {rc}, {out!r}")
+
+
+def check_notes_judged(tmp):
+    """--judged passes only on the record of a product helper that was started with this text's hash and passed it."""
+    r = Recorder(tmp)
+    r.task("demo", "Demo thing")
+    log, now = r.d / "CHANGELOG.md", 4102473600
+    write(log, GOOD_NOTES)
+    mark = notes_check("--hash", log)[1].strip()
+
+    def asks(why):
+        rc, out = notes_check("--judged", log)
+        need(rc == (1 if why else 0) and (why or ", passed by a judge") in out, f"exit {rc}, not {why!r}: {out}")
+
+    def judge(aid, at, prompt, said, role="product", ends=False):
+        r.start(aid, role, prompt, at=now + at)
+        r.works(aid, role, at=now + at + 1)
+        if said:
+            (r.ends if ends else r.hands_back)(aid, said, role, at=now + at + 10)
+    none, unnamed = "no judge was started on these notes", "none has ended with a verdict that names them"
+    asks(none)
+    brief, verdict = f"Task file: agent/tasks/demo.md\nJudge notes {mark}.", f"VERDICT: pass — notes {mark}: clear"
+    judge("j1", 0, "Task file: agent/tasks/demo.md\nJudge the notes.", verdict)   # it could have written them itself
+    asks(none)
+    judge("j2", 20, brief, verdict, "docs")
+    asks(none)
+    judge("j3", 40, brief, "")
+    asks(unnamed)
+    r.hands_back("j3", "VERDICT: pass — all fine", "product", at=now + 50)
+    asks(unnamed)
+    judge("j4", 60, brief, f"VERDICT: fail — notes {mark}: line 7 says nothing")
+    asks("the judge did not pass them")
+    judge("j5", 80, f"Judge notes {mark}.", verdict, ends=True)   # without a task, and with its last text alone
+    asks("")
+    judge("j6", 100, brief, f"VERDICT: fail — notes {mark}: line 7 says nothing")   # the newest verdict counts
+    asks("the judge did not pass them")
+    judge("j7", 120, brief, verdict)
+    asks("")
+    write(log, GOOD_NOTES.replace("## Next", "## 1.1.0").replace("\n", "\r\n"))
+    asks("")   # a number and other line ends change no word
+    write(log, GOOD_NOTES.replace("a space", "a blank"))
+    asks(none)
+    write(log, GOOD_NOTES.replace("- **Also:**", "- Also"))
+    rc, out = notes_check("--judged", log)
+    need(rc == 1 and " shape: " in out, f"--judged left the check out: {out}")
 
 
 def check_wait_guard(tmp):
@@ -4940,6 +5140,7 @@ CRASH_SITES = {
     "idle-check": ("verdict", ["user"], 1, "idle-check: ERROR — RuntimeError"),
     "lock": ("state", ["check", "x"], 2, "lock: ERROR — RuntimeError"),
     "lock hook": ("state", ["hook"], 0, ""),
+    "notes-check": ("main", [], 2, "notes-check: ERROR — RuntimeError"),
     "playbook-lint": ("main", [], 2, "playbook-lint: ERROR — RuntimeError"),
     "record": ("main", [], 2, "record: ERROR — RuntimeError"),
     "route-gate": ("main", [], 0, ""),
@@ -5668,6 +5869,9 @@ CHECKS = [
     ("lock", check_lock),
     ("lock-race", check_lock_race),
     ("route-gate", check_route_gate),
+    ("notes-route", check_notes_route),
+    ("notes-check", check_notes_check),
+    ("notes-judged", check_notes_judged),
     ("wait-guard", check_wait_guard),
     ("guard-rows", check_guard_rows),
     ("guard-project", check_guard_project),

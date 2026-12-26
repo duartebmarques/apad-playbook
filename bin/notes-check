@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+"""notes-check: judge the notes of a release by what a machine can see of agents/docs/skills/release-notes.md.
+
+usage: python3 bin/notes-check <file> [--section "<heading>"] [--project DIR] [--words a,b] [--json]
+       python3 bin/notes-check --hash <file> [--section ...]      print the 12 hex digits that name this text
+       python3 bin/notes-check --judged <file> [--section ...]    the same check, and a judge has to have passed this text
+<file>          a changelog, or a file with the notes of one release; `-`: standard input (named <file> in the output by --as)
+--section       the `## ` heading to judge, with or without the marks (default: the newest, the first one in the file); a
+                file without such a heading is judged as a whole
+--project DIR   the project whose agent/notes.json and record of stages count (default: that of the file, for `-` the
+                current folder)
+--words a,b     words of the team, beside those of agent/notes.json
+--as NAME       what the output calls the file
+One line per finding: `<file>:<line> <rule>: <what was seen>. Instead: <what to write>.`, one per exception
+(`allowed: <file>:<line> <rule>: <reason>`), then the verdict line:
+  notes-check: OK — <n> entries, notes <hash>          exit 0
+  notes-check: FAIL — <n> findings                     exit 1 (also: --judged and no judge passed this text)
+  notes-check: ERROR — <why>                           exit 2 (it cannot judge: no such file or section, bad usage)
+--json: one object instead: ok, file, section, line, hash, entries, findings, allowed (each with line, rule, seen, instead
+or reason), judged (null, or whether a judge passed it), error.
+
+What it asks for stands in RULES below and nowhere else: sections, limits and words, one line each. It finds what can be
+seen without understanding the text; whether a line is true, clear or missing is for the judge.
+Project words: agent/notes.json of the project, UTF-8 JSON, both keys optional:
+  {"team_words": ["<word users do not know>"], "files": ["<pattern of a path that holds release notes>"]}
+A word counts whole, in any case, also as a plural or joined by a hyphen. `files` is for bin/route-gate.
+An exception holds for one rule on the next line and says why, where a reader of the raw file sees it:
+  <!-- notes-check: allow length: the warning about costs needs both halves -->
+It is printed each time. One without a reason, for a rule of the whole text (a missing section, the opening, the number of
+entries) or with nothing to allow is itself a finding.
+The hash is that of the section's text without its heading (a release gives it its number afterwards), line ends and
+blank lines aside; exceptions count, so one that is added later needs a new judgement. It says nothing about the list of
+changes the judge compared the notes with: that list is part of the brief alone.
+--judged: the record of stages (bin/record, written by the hook bin/route-gate) has to show a helper of the role product
+that was started with `notes <hash>` in its prompt and ended with `VERDICT: pass — notes <hash>: …`. The hash was in the
+prompt, so the text was there before the judge and is not its own. The record lies in the clone where the judge worked.
+Standard library only; Linux, macOS and Windows.
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+
+PLAYBOOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+RULES = {
+    "sections": ["After updating", "Added", "Changed", "Removed", "Fixed"],   # the only ones, in this order
+    "required": {"After updating": "Nothing to do."},   # never left out; what to write when there is nothing to say
+    "orders": {"After updating": 3},   # sections of plain orders, without a bold summary and no entries: at most so many lines
+    "opening_sentences": 2,   # at most, above the first section
+    "summary_words": 5,       # at most, in the bold summary of an entry
+    "entry_chars": 200,       # at most, as the reader sees it: marks and link addresses aside
+    "entry_sentences": 2,     # at most, its summary aside; a semicolon ends one too
+    "long_entries": 2,        # so many entries of a release may be longer than that,
+    "long_chars": 300,        # up to these two
+    "long_sentences": 3,
+    "entries": 18,            # at most, in all sections
+    "all_chars": 2000,        # at most, in all, headings aside
+    "conditions": 1,          # at most, in one line
+    "reason_words": 3,        # at least, in an exception
+    "last_entry": {"Also": "Fixed"},   # a summary that may only close this section: "**Also:** smaller fixes."
+    "condition_words": ["if", "unless", "only when", "as long as"],
+    "fillers": ["various", "seamless", "seamlessly", "simply", "bug fixes", "minor fixes", "small fixes", "smaller fixes", "under the hood", "and much more"],
+    "says_nothing_alone": ["improved", "better", "faster", "simpler", "smarter", "enhanced", "optimized", "optimised", "nicer", "smoother"],
+    "beside_it": ["is", "are", "was", "were", "has", "have", "been", "now", "it", "this", "works", "work", "runs", "looks", "feels",
+                  "got", "made", "much", "even", "more", "a", "lot", "bit", "and", "than", "before", "ever", "overall", "in", "general"],
+    "abbreviations": ["e.g.", "i.e.", "etc.", "vs.", "approx.", "incl.", "no."],   # their dot ends no sentence
+}
+SHAPE = "- **<summary>:** <what is different>."
+LIFTED = ("one-line", "shape", "summary-words", "length", "sentences", "conditions", "filler", "says-nothing", "twice", "last-entry", "team-word")
+GUIDE = os.path.join("agents", "docs", "skills", "release-notes.md")
+JUDGING = os.path.join("agents", "product", "skills", "release-notes-judging.md")
+PROJECT_REL = "agent/notes.json"
+FILE_MAX = 4 * 1024 * 1024
+EXCEPTION = re.compile(r"\s*<!--\s*notes-check:\s*(.*?)\s*-->\s*$")
+
+
+class Unfit(Exception):
+    """What keeps this tool from judging."""
+
+
+def lines_of(text):
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
+def section_of(text, wanted=""):
+    """(the heading without its marks, its line, [(line, text)] of what stands below it); lines count from 1."""
+    rows = lines_of(text)
+    heads, fence = [], False
+    for i, row in enumerate(rows):
+        fence ^= row.lstrip().startswith("```")
+        if not fence and row.startswith("## "):
+            heads.append(i)
+    if not heads and not wanted:
+        return "", 1, list(enumerate(rows, 1))
+    name = re.sub(r"^##\s+", "", wanted).strip()
+    found = [i for i in heads if not name or rows[i][3:].strip() == name]
+    if not found:
+        raise Unfit(f"it has no section `## {name}`")
+    if name and len(found) > 1:
+        raise Unfit(f"it has the section `## {name}` {len(found)} times")
+    at = found[0]
+    end = next((i for i in heads if i > at), len(rows))
+    return rows[at][3:].strip(), at + 1, [(i + 1, rows[i]) for i in range(at + 1, end)]
+
+
+def hash_of(body):
+    """The name of this text: the first 12 hex digits of its SHA-256."""
+    kept = "\n".join(row.strip() for _, row in body if row.strip())
+    return hashlib.sha256(kept.encode("utf-8")).hexdigest()[:12]
+
+
+def shown(text):
+    """A line as its reader sees it."""
+    text = re.sub(r"!?\[([^\[\]]*)\]\([^()\s]*\)", r"\1", text)
+    return re.sub(r"\*\*|`|(?<!\w)\*(?=\S)|(?<=\S)\*(?!\w)", "", text).strip()
+
+
+def own_words(text):
+    """The writer's words in lower case: what stands in quotation marks, backticks or *slanted* is a name on the screen."""
+    text = re.sub(r"!?\[([^\[\]]*)\]\([^()\s]*\)", r"\1", text)
+    text = re.sub(r"`[^`]*`|\"[^\"]*\"|“[^”]*”|(?<![*\w])\*(?=[^*\s])[^*]*\*(?![*\w])", " _ ", text)
+    return text.replace("**", "").lower()
+
+
+def phrases(words):
+    """A pattern for whole words; of two that begin alike the longer one is found."""
+    return r"(?<![\w-])(" + "|".join(re.escape(w).replace(r"\ ", r"\s+") for w in sorted(words, key=len, reverse=True)) + r")(?![\w-])"
+
+
+def sentences(text):
+    """How many sentences a text holds: one more than the places where one ends and a next one begins."""
+    n = 1 + len(re.findall(r";\s+\S", text))
+    for m in re.finditer(r"[.!?…][\"”’')*_]*\s+[\"“‘'(*_]*(\w)", text):
+        before = text[:m.start() + 1].rsplit(None, 1)[-1].lower()
+        n += m.group(1).isupper() and before not in RULES["abbreviations"]
+    return n
+
+
+def one_of(names):
+    return ", ".join(names[:-1]) + (" or " if len(names) > 1 else "") + names[-1]
+
+
+class Notes:
+    """The findings of one section."""
+
+    def __init__(self, body, first, team):
+        self.found, self.allowed, self.entries, self.chars, self.long = [], [], 0, 0, 0
+        self.body, self.first, self.team, self.names, self.pending = body, first, team, {}, []
+        self.judge()
+
+    def add(self, line, rule, seen, instead):
+        for x in self.pending:
+            if x["rule"] == rule:
+                x["used"] = True
+                self.allowed.append({"line": line, "rule": rule, "reason": x["reason"]})
+                return
+        self.found.append({"line": line, "rule": rule, "seen": seen, "instead": instead})
+
+    def judge(self):
+        rows, hidden = [], False
+        for n, row in self.body:   # comments are not shown; the line numbers stay
+            if hidden or "<!--" in row and not EXCEPTION.match(row):
+                before, inside = ("", row) if hidden else row.split("<!--", 1)
+                hidden = "-->" not in inside
+                row = before + ("" if hidden else inside.split("-->", 1)[1])
+            rows.append((n, row.rstrip()))
+        seen, current, count, head_at, opening, last_entry = [], "", 0, self.first, False, 0
+        closing = None   # an entry that has to be the last of its section
+
+        def close():
+            most = RULES["orders"].get(current, count)
+            if count > most:
+                self.add(head_at, "orders", f"{count} lines under {current}, at most {most}", "keep what every reader has to do")
+            if current and not count:
+                why = RULES["required"].get(current)
+                self.add(head_at, "empty", f"the section {current} has no entry", f'write "{why}"' if why else "write its entries or remove the heading")
+        for n, row in rows:
+            note = EXCEPTION.match(row)
+            if note:
+                self.exception(n, note.group(1))
+                continue
+            text = row.strip()
+            if not text:
+                last_entry = 0
+                continue
+            head = re.match(r"#{1,6}\s+(.*?)\s*#*$", row)
+            if head:
+                close()
+                closing = None
+                current, count, head_at, last_entry = self.heading(n, row, head.group(1), seen), 0, n, 0
+            elif not current and not seen:
+                if opening:
+                    self.add(n, "opening", "a second line above the first section", "one line that says what is worth updating for, then the sections")
+                elif re.match(r"([-*+]|\d+[.)])\s", text):
+                    self.add(n, "opening", "the notes begin with an entry", "begin with the changes worth updating for, in one line")
+                elif not re.search(r"[.!][\"”*_]*$", shown(text)):
+                    self.add(n, "opening", "the opening does not end with a full stop", "write it in whole sentences")
+                elif sentences(shown(text)) > RULES["opening_sentences"]:
+                    self.add(n, "opening", f"the opening has {sentences(shown(text))} sentences, at most {RULES['opening_sentences']}", "keep the two or three changes worth updating for, and that something moved")
+                if not opening:
+                    self.words(n, text)
+                opening = True
+            elif last_entry and not re.match(r"[-*+]\s", row):   # goes on, or is a list of its own, below an entry
+                self.add(n, "one-line", "an entry goes on in a second line", "one entry, one line of text; merge or cut it")
+            else:
+                count += 1
+                last_entry = n
+                if closing:
+                    self.add(closing[0], "last-entry", f'"{closing[1]}" is not the last entry', f"put it at the end of {closing[2]}, or name the change")
+                closing = self.entry(n, text, current)
+            self.close_exceptions()
+        self.close_exceptions(True)
+        close()
+        if not opening:
+            self.add(self.first, "opening", "the notes have no opening", "begin with one line that says what is worth updating for")
+        for name, idle in RULES["required"].items():
+            if name not in seen:
+                self.add(rows[-1][0] if rows else self.first, "missing", f"there is no section {name}", f'add `### {name}`; when there is nothing to say, write "{idle}"')
+        if self.entries > RULES["entries"]:
+            self.add(self.first, "entries", f"{self.entries} entries, at most {RULES['entries']}", "merge what the reader meets as one thing, and cut from the end of each section")
+        if self.chars > RULES["all_chars"]:
+            self.add(self.first, "size", f"{self.chars} characters in all, at most {RULES['all_chars']}", "cut every half of a line that is clear without it")
+        self.found.sort(key=lambda f: f["line"])
+
+    def heading(self, n, row, name, seen):
+        known = RULES["sections"]
+        if not row.startswith("### ") or name not in known:
+            self.add(n, "section", f'"{row.strip()[:60]}" is no section of release notes', "use " + one_of([f"### {s}" for s in known]))
+        elif name in seen:
+            self.add(n, "section", f"the section {name} stands twice", "put its entries into the first one")
+        elif seen and seen[-1] in known and known.index(name) < known.index(seen[-1]):
+            self.add(n, "section", f"the section {name} stands after {seen[-1]}", "keep the order " + ", ".join(known))
+        seen.append(name)
+        return name
+
+    def entry(self, n, row, section):
+        """Judge one entry; (line, summary, section) when it has to be the last one of its section."""
+        plain, closing = section in RULES["orders"], None
+        self.entries += not plain
+        text = re.sub(r"^([-*+]|\d+[.)])\s+", "", row)
+        said = text
+        if not plain:
+            m = re.match(r"\*\*(?=\S)([^*]+?)(:?)\*\*(:?)\s*(.*)$", text)
+            if not text or text == row or not m or not (m.group(2) or m.group(3)):
+                self.add(n, "shape", "the entry does not begin with a bold summary and a colon", f"write it as `{SHAPE}`")
+            else:
+                name, said = m.group(1).strip(), m.group(4).strip()
+                words = len(name.split())
+                if words > RULES["summary_words"]:
+                    self.add(n, "summary-words", f"the summary has {words} words, at most {RULES['summary_words']}", "name the thing or the flow; the rest goes behind the colon")
+                if not re.search(r"\w", said):
+                    self.add(n, "shape", "nothing stands behind the summary", f"say what is different: `{SHAPE}`")
+                elif re.search(phrases(RULES["says_nothing_alone"]), own_words(said)) and not re.search(
+                        r"\w", re.sub(phrases(RULES["says_nothing_alone"] + RULES["beside_it"]), "", own_words(said))):
+                    self.add(n, "says-nothing", f'"{shown(said)[:60]}" does not say what is different', "say what the reader sees or does differently now")
+                key = " ".join(name.lower().split())
+                if key in self.names:
+                    self.add(n, "twice", f'"{name}" is also the summary of line {self.names[key]}', "one entry, in the section where the user would look")
+                self.names.setdefault(key, n)
+                home = {k.lower(): v for k, v in RULES["last_entry"].items()}.get(key)
+                if home == section:
+                    closing = (n, name, section)
+                elif home:
+                    self.add(n, "last-entry", f'"{name}" stands under {section}', f"put it at the end of {home}, or name the change")
+        size, count = len(shown(text)), sentences(shown(said))
+        chars, most = RULES["entry_chars"], RULES["entry_sentences"]
+        more = ""
+        if not plain and (size > chars or count > most) and size <= RULES["long_chars"] and count <= RULES["long_sentences"]:
+            self.long += 1
+            if self.long <= RULES["long_entries"]:
+                chars, most = RULES["long_chars"], RULES["long_sentences"]
+            else:
+                more = f"; {RULES['long_entries']} longer ones stand above"
+        if size > chars:
+            self.add(n, "length", f"the entry has {size} characters, at most {chars}{more}", "keep the one thing that is different; how it works belongs in the help")
+        if count > most:
+            self.add(n, "sentences", f"the entry has {count} sentences, at most {most}{more}", "one sentence; a second one only for a step to take or a warning")
+        self.words(n, text, filler=not closing)
+        return closing
+
+    def words(self, n, text, filler=True):
+        """What is asked of every line, the opening too; `filler`: look for fillers."""
+        self.chars += len(shown(re.sub(r"^([-*+]|\d+[.)])\s+", "", text)))
+        own = own_words(text)
+        conditions = re.findall(phrases(RULES["condition_words"]), own)
+        if len(conditions) > RULES["conditions"]:
+            self.add(n, "conditions", f"{len(conditions)} conditions in one line ({', '.join(conditions)}), at most {RULES['conditions']}", "tell the usual case; the rest belongs in the help")
+        empty = filler and re.search(phrases(RULES["fillers"]), own)
+        if empty:
+            self.add(n, "filler", f'"{empty.group(1)}" tells nobody what to expect', "say what is different, or leave the line out")
+        # not own_words(): a word of the team is unknown to the reader in quotation marks too
+        team = self.team and re.search(r"(?<![\w.])(" + "|".join(map(re.escape, self.team)) + r")(?:e?s)?(?!\w)", shown(text), re.I)
+        if team:
+            self.add(n, "team-word", f'"{team.group(1)}" is a word of the team', "use the word on the screen, or say what changed for the user")
+
+    def exception(self, n, said):
+        m = re.match(r"allow\s+([\w-]+)\s*:\s*(.*)$", said)
+        rule, reason = (m.group(1), m.group(2)) if m else ("", "")
+        if rule not in LIFTED:
+            self.found.append({"line": n, "rule": "exception", "seen": f"it allows {rule or 'no rule that can be read'}, which no exception can lift" if m else "it cannot be read",
+                               "instead": "`<!-- notes-check: allow <rule>: <reason> -->` with one of " + ", ".join(LIFTED)})
+        elif len(reason.split()) < RULES["reason_words"]:
+            self.found.append({"line": n, "rule": "exception", "seen": "it gives no reason", "instead": "say after the colon why this line needs it"})
+        else:
+            self.pending.append({"line": n, "rule": rule, "reason": reason, "used": False})
+
+    def close_exceptions(self, at_end=False):
+        """An exception holds for the line after it alone."""
+        self.found += [{"line": x["line"], "rule": "exception", "seen": f"it allows {x['rule']}, and the line after it needs no such exception",
+                        "instead": "remove it"} for x in self.pending if not x["used"]]
+        self.pending = []
+
+
+# ---- the project
+def project_of(path):
+    """The nearest folder at or above `path` with .git or agent/notes.json, '' without one."""
+    d = os.path.abspath(path)
+    while True:
+        if os.path.exists(os.path.join(d, ".git")) or os.path.exists(os.path.join(d, *PROJECT_REL.split("/"))):
+            return d
+        up = os.path.dirname(d)
+        if up == d:
+            return ""
+        d = up
+
+
+def team_words(root):
+    path = os.path.join(root, *PROJECT_REL.split("/"))
+    if not root or not os.path.lexists(path):
+        return []
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError, RecursionError) as e:
+        raise Unfit(f"{PROJECT_REL} cannot be read ({type(e).__name__})")
+    if not isinstance(data, dict) or set(data) - {"team_words", "files"} or not all(
+            isinstance(v, list) and all(isinstance(x, str) and x.strip() and len(x) <= 200 for x in v) for v in data.values()):
+        raise Unfit(f'{PROJECT_REL} must hold only the lists "team_words" and "files", of texts')
+    return data.get("team_words", [])
+
+
+def judged(root, mark):
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    sys.dont_write_bytecode = True
+    loader = SourceFileLoader("record", os.path.join(PLAYBOOK, "bin", "record"))
+    mod = module_from_spec(spec_from_loader("record", loader))
+    loader.exec_module(mod)
+    return mod.judged(root, mark)
+
+
+def options(argv):
+    got = {"--section": "", "--project": "", "--words": "", "--as": "", "--json": False, "--hash": False, "--judged": False, "file": None}
+    it = iter(argv)
+    for a in it:
+        if isinstance(got.get(a), bool):
+            got[a] = True
+        elif a in got and a != "file":
+            got[a] = next(it, "")
+            if not got[a]:
+                raise Unfit(f"{a} needs a value")
+        elif a.startswith("-") and a != "-" or got["file"] is not None:
+            raise Unfit(f"unknown argument {a}; usage: notes-check <file> [--section HEADING] [--hash | --judged] [--project DIR] [--words a,b] [--as NAME] [--json]")
+        else:
+            got["file"] = a
+    if got["file"] is None:
+        raise Unfit("it needs the file with the notes")
+    if got["--hash"] and got["--judged"]:
+        raise Unfit("--hash and --judged are two questions: ask one")
+    if got["--project"] and not os.path.isdir(got["--project"]):
+        raise Unfit(f"--project needs a folder, not {got['--project']!r}")
+    return got
+
+
+def text_of(path):
+    try:
+        if path == "-":
+            raw = sys.stdin.buffer.read(FILE_MAX + 1)
+        else:
+            with open(path, "rb") as f:
+                raw = f.read(FILE_MAX + 1)
+        if len(raw) > FILE_MAX:
+            raise Unfit(f"it is larger than {FILE_MAX // 1024 // 1024} MB")
+        return raw.decode("utf-8-sig")
+    except OSError as e:
+        raise Unfit(f"it cannot be read ({type(e).__name__})")
+    except UnicodeDecodeError:
+        raise Unfit("it is no UTF-8 text")
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    as_json, name = "--json" in argv, ""
+    try:
+        o = options(argv)
+        name = o["--as"] or o["file"]
+        heading, line, body = section_of(text_of(o["file"]), o["--section"])
+        mark = hash_of(body)
+        if o["--hash"] and not as_json:
+            print(mark)
+            return 0
+        root = o["--project"] or project_of(os.path.dirname(os.path.abspath(o["file"])) if o["file"] != "-" else ".")
+        notes = Notes(body, line, team_words(root) + [w.strip() for w in o["--words"].split(",") if w.strip()])
+        passed, why = judged(root, mark) if o["--judged"] else (None, "")
+    except Unfit as e:
+        why = f"{name}: {e}" if name else str(e)
+        print(json.dumps({"ok": False, "error": why}) if as_json else f"notes-check: ERROR — {why}")
+        return 2
+    if passed is False:
+        notes.found.append({"line": line, "rule": "judge", "seen": f"notes {mark}: {why}",
+                            "instead": f"start a new helper of the role product, which did not write them, with `notes {mark}` in its prompt ({JUDGING})"})
+    if as_json:
+        print(json.dumps({"ok": not notes.found, "file": name, "section": heading, "line": line, "hash": mark, "entries": notes.entries,
+                          "findings": notes.found, "allowed": notes.allowed, "judged": passed}))
+        return 1 if notes.found else 0
+    for x in notes.allowed:
+        print(f"allowed: {name}:{x['line']} {x['rule']}: {x['reason']}")
+    for f in notes.found:
+        print(f"{name}:{f['line']} {f['rule']}: {f['seen']}. Instead: {f['instead'].rstrip('.')}.")
+    if notes.found:
+        print(f"notes-check: FAIL — {len(notes.found)} finding{'s' * (len(notes.found) > 1)}; how to write them: {os.path.join(PLAYBOOK, GUIDE)}")
+        return 1
+    print(f"notes-check: OK — {notes.entries} entries, notes {mark}" + (", passed by a judge" if passed else ""))
+    return 0
+
+
+def fault_record(e):
+    """With $PLAYBOOK_FAULT_DIR set: one crash record there, written by bin/report-defect. Never raises."""
+    import os
+    if not os.environ.get("PLAYBOOK_FAULT_DIR"):
+        return
+    try:
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        sys.dont_write_bytecode = True
+        here = os.path.dirname(os.path.abspath(__file__))
+        loader = SourceFileLoader("report_defect", os.path.join(here, "report-defect"))
+        mod = module_from_spec(spec_from_loader("report_defect", loader))
+        loader.exec_module(mod)
+        mod.crash(e, os.path.basename(__file__))
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    try:
+        code = main(sys.argv[1:])
+    except KeyboardInterrupt:
+        print("notes-check: ERROR — interrupted")
+        code = 2
+    except BaseException as e:  # a crash must never look like a pass
+        fault_record(e)
+        print(f"notes-check: ERROR — {type(e).__name__}: {e}")
+        code = 2
+    sys.stdout.flush()
+    sys.exit(code)
