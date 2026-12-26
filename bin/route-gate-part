@@ -110,7 +110,8 @@ def written(lines, control, cwd):
 
 
 # ---- the value of a variable
-PLAIN_SETS = r"(?:[A-Za-z_]\w*=%s/[\w./-]*[ \t]*[;\n][ \t\n]*)+" % ("(?:[A-Za-z]:)?" if os.name == "nt" else "")
+SHORT_NAME = r"(?<=\w)~(?=\d)"  # the ~ of a name such as LONGNA~1, which Windows gives a long one: no shell expands it there
+PLAIN_SETS = r"(?:[A-Za-z_]\w*=%s/(?:[\w./-]|%s)*[ \t]*[;\n][ \t\n]*)+" % ("(?:[A-Za-z]:)?" if os.name == "nt" else "", SHORT_NAME)
 # the shell sets or uses these itself
 OWN_NAMES = (r"(?i)(_|IFS|(CD|F|MAN)?PATH|HOME|ENV|PWD|OLDPWD|S?RANDOM|SECONDS|LINENO|E?UID|PPID|SHLVL|SHELLOPTS|GROUPS|DIRSTACK|"
              r"HISTCMD|EPOCH\w*|BASH\w*|COMP_\w+|REPLY|OPT\w+|PIPESTATUS|STATUS|FUNCNAME|MAPFILE|COPROC|COLUMNS|LINES)$")
@@ -146,7 +147,7 @@ def filled(word, at, lines):
 GRANTING = re.compile(r"""[-*] allowed:|permissions[\\`]?["']""")
 # a test's own file: every program of the command is one of these, none of which connects two folders
 HARMLESS = ("cd", "echo", "printf", "cat", "tee", "mkdir", "ls", "grep", "true")
-LITERAL = r"[\w.+@=-][\w.+@=/-]*$"  # a path that no shell reads as anything but itself
+LITERAL = rf"[\w.+@=-](?:[\w.+@=/-]|{SHORT_NAME})*$"  # a path that no shell reads as anything but itself
 ROOTED = (r"[A-Za-z]:/" if os.name == "nt" else "/") + LITERAL
 
 

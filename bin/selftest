@@ -913,7 +913,7 @@ def gate_env(tmp, **more):
     return e
 
 
-PLAIN_PATH = r"([A-Za-z]:)?[\w./~+-]+$"
+PLAIN_PATH = r"([A-Za-z]:)?([\w./+-]|(?<=\w)~(?=\d))+$"  # `~1`: a short name of Windows
 
 
 def word(path):
@@ -1402,9 +1402,9 @@ def check_guard_permission(tmp):
     # the folder named with a variable: known in one narrow form, else asked
     up, own = os.path.realpath(tmp).replace("\\", "/"), f"{lease} origin topic"
     s, o, there, go = f"S={up}", f"S={other.as_posix()}", f"S={up}/proj", f"cd $S/proj && git rebase origin/main; {own}"
-    plain = re.match(r"([A-Za-z]:)?[\w./-]+$", up, re.A)   # a user's temp folder can have a blank in its name: then it is asked
+    plain = re.match(r"([A-Za-z]:)?([\w./-]|(?<=\w)~(?=\d))+$", up, re.A)   # a user's temp folder can have a blank in its name: then it is asked
     for cmd in (f"{s}; {go}", f"{s}\n{go}", f"{s} ;\n  S2=/x\n{go}", f"S2=/x; {s}; cd ${{S}}/proj && {own}", f"{s}; git -C $S/proj push --force-with-lease origin topic",
-                f"{s}; ls $S; git add . && git commit -m 'it was eval'; cd $S&&cd proj && {own}", f"{s}; export T=/x U; {go}"):
+                f"{s}; ls $S; git add . && git commit -m 'it was eval'; cd $S&&cd proj && {own}", f"{s}; export T=/x U; {go}", f"T=/x/LONGNA~1/y; {s}; {go}"):
         need(bool(verdict(cmd, cwd=other)) != bool(plain), f"a folder the command itself names was not known: {cmd!r}")
     for cmd in (
             # what the shell reads in another way than it looks
@@ -1414,7 +1414,7 @@ def check_guard_permission(tmp):
             f'S2={up}/proj; export S"2={other.as_posix()}"; cd $S2 && {own}', f'S2={up}/proj; export T S"2"={other.as_posix()}; cd $S2 && {own}', f'S2={up}/proj; export -- S"2={other.as_posix()}"; cd $S2 && {own}',
             f"{there}; export $(echo S)={other.as_posix()}; cd $S && {own}", f"{there}; export T=x $N={other.as_posix()}; cd $S && {own}", f"S2={up}/proj; export S{{2,3}}={other.as_posix()}; cd $S2 && {own}",
             # one condition broken in each: it begins with plain assignments, unquoted, each ended by `;` or a new line
-            go, f"true; {s}; {go}", f"export {s}; {go}", f"S='{up}'; {go}", f'S="{up}"; {go}', f"{s}/$X; {go}", f"{s}/pro?; cd $S; {own}", f"S=~; {go}", f"{s}\\\n; {go}",
+            go, f"T=/x~; {s}; {go}", f"T=/~1; {s}; {go}", f"true; {s}; {go}", f"export {s}; {go}", f"S='{up}'; {go}", f'S="{up}"; {go}', f"{s}/$X; {go}", f"{s}/pro?; cd $S; {own}", f"S=~; {go}", f"{s}\\\n; {go}",
             f"{s} && {go}", f"{s} & {go}", f"{s} | cat; {go}", f"{s} {go}", f"{s} T=x; {go}", f"{s} > x; {go}", f"({s}); {go}",
             # its name stands nowhere else
             f"{s}; {s}; {go}", f"{s}; read S; {go}", f"{s}; unset S; {go}", f"{s}; S+=x; {go}", f"{s}; (( S = 1 )); {go}", f"{s}; for S in x; do true; done; {go}", f"{s}; {go} # S", f"T=x; {go}",
@@ -1916,8 +1916,8 @@ def check_guard_grants(tmp):
 
 def check_guard_scratch(tmp):
     """A permission passes only in a test's own file, plainly one; nothing a command would do is followed."""
-    names = ("proj", "tree", "clone", "local", "scratch", "plain", "other", "inside")
-    proj, tree, clone, local, scratch, plain, other, inside = (tmp / n for n in names)
+    names = ("proj", "tree", "clone", "local", "scratch", "plain", "other", "inside", "LONGNA~1", "nodigit~x")
+    proj, tree, clone, local, scratch, plain, other, inside, short, tilde = (tmp / n for n in names)
     for d in (proj, clone, scratch, other):
         need(run(["git", "init", "-q", "-b", "main", d], env=GIT_ENV)[0] == 0, "git init failed")
         write(d / "agent" / "RULES.md", "# RULES\n# - allowed: x\n")
@@ -1934,6 +1934,8 @@ def check_guard_scratch(tmp):
     git(proj, "checkout", "-q", "-b", "wider")
     write(proj / "agent" / "RULES.md", "# RULES\n- allowed: x\n")
     commit_all(proj)
+    for d in (short, tilde):
+        write(d / "agent" / "RULES.md", "# RULES\n")
     git(proj, "checkout", "-q", "main")
     gate = load_module("route-gate")
 
@@ -1942,7 +1944,7 @@ def check_guard_scratch(tmp):
             return [r["name"] for r in gate.find_hits(tool, inp, str(cwd))[0]] == ["new permission"]
     text = "- allowed: x\n"
     bare = bool(re.match(PLAIN_PATH, tmp.as_posix(), re.A))  # else no shell command names a file by a literal path: it is asked
-    for d, want in ((proj, True), (tree, True), (clone, True), (local, True), (other, True), (scratch, False), (plain, False), (tmp / "none", True),
+    for d, want in ((proj, True), (tree, True), (clone, True), (local, True), (other, True), (scratch, False), (plain, False), (short, False), (tmp / "none", True),
                     (proj / "sub", True), (clone / "deep" / "test", True), (Path(os.path.expanduser("~")) / "no-such-project", True)):
         file = (d / "agent" / "RULES.md").as_posix()
         for tool, inp, cwd in (("Write", {"file_path": file, "content": text}, proj), ("Edit", {"file_path": file, "old_string": "", "new_string": text}, proj),
@@ -1956,6 +1958,9 @@ def check_guard_scratch(tmp):
     need(asked("Write", {"file_path": f"{scratch.as_posix()}/../proj/agent/RULES.md", "content": text}), "a path with .. was not asked")
     write(tmp / "more.md", "# RULES\n- allowed: x\n")
     at = {n[0]: word(tmp / n) for n in ("proj", "tree", "scratch", "new")}
+    # the short name Windows gives a long one is a name like any other; another `~` may mean something to a shell
+    file = f"{tilde.as_posix()}/agent/RULES.md"
+    need(asked("Bash", {"command": f"echo '- allowed: x' >> {file}"}) and not asked("Write", {"file_path": file, "content": text}), "a ~ that begins no number")
     at.update(f=word(plain), w=word(tmp), home="~" + "/no-such-project")
     line = "- allowed: x"
     put = f"echo '{line}' >> {{f}}/agent/RULES.md"  # by itself it passes
