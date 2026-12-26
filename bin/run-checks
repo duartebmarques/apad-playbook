@@ -14,7 +14,7 @@ NAME=COMMAND  a check: COMMAND runs in the system's shell at the top of the repo
 --repo DIR    a folder of the git repository (default: the current one). Uncommitted changes are refused, and a tracked
               file changed during the run voids it: the result belongs to a commit. Give a check that writes files a
               folder outside the repository, and work on in another checkout.
---task NAME   the task this run belongs to (its file in agent/tasks/); an unknown one is an error and nothing starts.
+--task NAME   the task this run belongs to (its file in tasks/, where bin/state says); an unknown one is an error and nothing starts.
               Default: the task the checkout belongs to, as bin/record tells it.
 While the machine is on hold (`lock check hold`) no further check starts; past --limit it fails, not started.
 Run it in the background and end your turn or your job: only a FAIL needs an agent. Printed as they end:
@@ -456,7 +456,7 @@ def main(argv):
         raise Error("--limit must be 1 or more")
     task = "" if a.task is None else tool(RECORD).named(a.repo, a.task)
     if a.task is not None and not task:
-        raise Error(f"--task {a.task}: no such file in agent/tasks/ and no record of it")
+        raise Error(f"--task {a.task}: {tool(RECORD).unknown(a.repo)}")
     repo = git(a.repo, "rev-parse", "--show-toplevel")
     sha, groups, names = git(repo, "rev-parse", "HEAD"), {}, []
     kept = Path(git(repo, "rev-parse", "--absolute-git-dir")) / "run-checks"

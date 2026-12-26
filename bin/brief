@@ -3,7 +3,8 @@
 
 usage: python3 brief <role> <task file> [--step N] [--range A..B] [--copy DIR] [--mockup]
 <role>       a folder of agents/ with a PROFILE.md, such as backend, reviewer or qa (not coordinator: nobody starts it).
-<task file>  the project's task file (agent/tasks/<name>.md). A value is the text of a line `Label: text` that begins at
+<task file>  the project's task file (agent/tasks/<name>.md). When the state lies in private notes (bin/state), that path and
+             agent/private/work/tasks/<name>.md, in any checkout, mean the file there. A value is the text of a line `Label: text` that begins at
              the start of the line, with the lines below it up to an empty line, the next such line or a heading (a list
              goes on after an empty line), or the section under a heading `Label`. An item of a list is never a label.
              Capitals, a hyphen and anything in brackets do not matter (`Done-when:`, `## Done when (draft)`). The first
@@ -220,6 +221,30 @@ def read_range(rng, folder):
             "head": ids[1][:12], "files": ", ".join(names[:FILES]) + more}
 
 
+def state():
+    """bin/state as a module."""
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    sys.dont_write_bytecode = True
+    loader = SourceFileLoader("state_tool", str(PB / "bin" / "state"))
+    mod = module_from_spec(spec_from_loader("state_tool", loader))
+    exec(loader.source_to_code(loader.get_data(loader.path), loader.path), mod.__dict__)   # a compiled copy may be damaged
+    return mod
+
+
+def kept_at(task):
+    """(the task file a path of the usual form stands for, what to add when there is none)"""
+    tool = state()
+    top = next((up.parent for up in task.parents if task.parent in (up / "tasks", up / "private" / "work" / "tasks") and up.name == "agent"), None)
+    if top is None or not tool.same(top, tool.checkout(str(top))):
+        return task, ""
+    lies, at = tool.look(str(top))
+    if lies != "private":
+        return task, f": {tool.NOT_HERE}" if lies == "absent" else ""
+    kept = Path(at) / "tasks" / task.name
+    return kept if kept.is_file() else task, f"; the tasks of this project lie in {kept.parent}"
+
+
 def project_of(task):
     """The folder whose agent/ holds the task file; else the git checkout around it; else its own folder."""
     for p in task.parents:
@@ -273,9 +298,10 @@ def main(argv):
     if role not in roles:
         raise Error(f"usage: no helper role {role} (roles: {' '.join(roles)})")
     task = Path(os.path.abspath(args[1]))
-    if not task.is_file():
-        raise Error(f"no task file {task}")
     project = project_of(task)
+    task, hint = kept_at(task)
+    if not task.is_file():
+        raise Error(f"no task file {task}{hint}")
     if copy is not None:
         copy = Path(os.path.abspath(copy))
         if not copy.is_dir():

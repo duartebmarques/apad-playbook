@@ -68,6 +68,9 @@ It works only in temporary folders, opens no window and changes nothing outside 
   ERROR on an unknown stage or a bad range; the stderr WARN line for changed work no pattern matches (not for
   text or licence files, submodules or files mapped to `gate`), with the stages and verdict unchanged; the one for a role's
   `Disagree:` line, from its report or the task file, until the file answers it;
+  bin/state: each case of tests/state-samples.json (checkouts, notes, links, wrong markers) has its answer, as a tool and
+  as a module; record, brief, stages, run-checks and adoption-check find a state in private notes from every checkout, and
+  say so when it is not on this computer;
   bin/idle-check: usage error, and the UNSUPPORTED line on systems without a probe;
   bin/adoption-check: a filled project passes (also with a review report present), and each planted defect
   flips its check (A12: CLAUDE.md without a working @-import of CORE.md; A13: no route-gate hook; A14: a top-level
@@ -4016,6 +4019,171 @@ def check_brief(tmp):
         need(rc == 2 and last.startswith("brief: ERROR — ") and why in last, f"{args[0]} {args[2:]}: exit {rc}, {last}")
 
 
+def state_samples():
+    return json.loads((PB / "tests" / "state-samples.json").read_text(encoding="utf-8"))
+
+
+def state_sample(root, all_of, make):
+    """Makes one sample of tests/state-samples.json in `root`; False when this system does not allow it."""
+    env = {**GIT_ENV, "GIT_CONFIG_GLOBAL": str(root.parent / "no-gitconfig"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "1",
+           "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT_CONFIG_VALUE_0": "false"}
+    root.mkdir()
+
+    def filled(text):
+        return text.replace("<root>", root.as_posix())
+    for part in make:
+        for step in all_of["parts"][part] if isinstance(part, str) else [part]:
+            what, at = next(iter(step.items()))
+            if what == "git":
+                rc, out, err = run(["git", *map(filled, at)], cwd=root, env=env)
+                need(rc == 0, f"git {at}: {tail(out + err)}")
+                continue
+            p = root / at
+            if what == "write":
+                write(p, filled(step["text"]))
+            elif what == "folder":
+                p.mkdir(parents=True)
+            elif what == "remove":
+                shutil.rmtree(p) if p.is_dir() else p.unlink()
+            elif what == "move":
+                p.rename(root / step["to"])
+            else:
+                need(what == "link", f"an unknown step {step}")
+                to = root / step["to"]
+                if os.name == "nt" and to.is_dir():
+                    import _winapi
+                    _winapi.CreateJunction(str(to), str(p))
+                    continue
+                try:
+                    os.symlink(to, p)
+                except OSError:
+                    need(os.name == "nt" and not to.is_dir(), f"no link at {p}")
+                    return False
+    return True
+
+
+def check_state(tmp):
+    """bin/state gives the answers of tests/state-samples.json, as a tool and as a module; wrong use is refused."""
+    all_of, mod, seen = state_samples(), load_module("state"), set()
+    need((mod.MARKER, mod.POINTER) == (all_of["marker"], all_of["pointer"]), "the two texts differ from the samples'")
+    for n, sample in enumerate(all_of["samples"]):
+        root = Path(os.path.realpath(tmp)) / str(n)
+        if not state_sample(root, all_of, sample["make"]):
+            need("needs" in sample, f"{sample['name']}: this system does not allow it and it does not say so")
+            print(f"state: UNTESTED here — {sample['name']}")
+            continue
+        for a in sample["answers"]:
+            at, what = root / a["from"], f"{sample['name']}, from {a['from']}"
+            seen.add(a["state"])
+            folder = str(root / a["folder"]) if "folder" in a else ""
+            rc, out, err = py("state", "--project", at)
+            lines = out.splitlines()
+            if a["state"] == "error":
+                need(rc == 2 and len(lines) == 1 and lines[0].startswith("state: ERROR — no folder "), f"{what}: exit {rc}, {out}{err}")
+                continue
+            need(mod.look(str(at)) == (a["state"], folder), f"{what}: {mod.look(str(at))}")
+            if a["state"] == "absent":
+                need(rc == 1 and len(lines) == 1 and lines[0].startswith("state: ABSENT — ") and "not on this computer" in lines[0], f"{what}: exit {rc}, {out}{err}")
+                continue
+            words = "private notes" if a["state"] == "private" else "project"
+            there = "" if os.path.isdir(folder) else ", the folder is not there yet"
+            need(rc == 0 and lines == [folder, f"state: OK — in the {words}{there}"], f"{what}: exit {rc}, {out}{err}")
+            need(run([sys.executable, "-B", BIN / "state"], cwd=at)[1] == out, f"{what}: another answer in the folder itself")
+    need(seen == {"private", "project", "absent", "error"}, f"the samples show only {seen}")
+    for args in (["--project"], ["x"], ["--project", tmp, "x"], ["--projekt", tmp], ["--project", ""]):
+        rc, out, err = py("state", *args)
+        need(rc == 2 and out.startswith("state: ERROR — ") and out.count("\n") == 1, f"{args}: exit {rc}, {out}{err}")
+
+
+def check_state_tools(tmp):
+    """The tools that read a project's state find it where bin/state says, the same from every checkout of the project."""
+    all_of = state_samples()
+    tmp = Path(os.path.realpath(tmp))
+
+    def made(name):
+        sample = next(s for s in all_of["samples"] if s["name"].startswith(name))
+        root = tmp / f"made{len(list(tmp.iterdir()))}"
+        need(state_sample(root, all_of, sample["make"]), f"{name}: not made")
+        return root
+    root = made("private notes: one place")
+    proj, tree, tasks = root / "proj", root / "tree", root / "proj" / "agent" / "private" / "work" / "tasks"
+    everywhere = (proj, tree, proj / "src", tree / "src")
+    good = "a=" + ("exit 0" if os.name != "nt" else "ver")
+    # the record: a private task file by its full path and by its usual one is that project's task, with its title
+    rec = load_module("record")
+    calls = json.loads((PB / "tests" / "record-calls.json").read_text(encoding="utf-8"))
+    home, n = proj / ".git" / "pipeline", 0
+    for at in (proj, tree):
+        for named in (tasks / "demo.md", Path("agent/private/work/tasks/demo.md"), Path("agent/tasks/demo.md")):
+            for prompt in (f"Task file: {named}, Step 1.", f"Task file: {named.as_posix()}", f"Look at `{named.as_posix()}` first."):
+                call = dict(calls["start"], tool_use_id=f"toolu_{n}", cwd=str(at), tool_input={"subagent_type": "backend", "prompt": prompt})
+                rec.hook(call, str(at), True, 4102473600 + n)
+                n += 1
+                events = rec.read(str(home / "t-demo.jsonl"))[0]
+                need(sum(e["e"] == "start" for e in events) == n and not (home / "none.jsonl").exists(), f"{prompt!r} from {at.name} is recorded under no task")
+    need([e["title"] for e in events if e["e"] == "title"] == ["in the notes"], f"the title: {events[:3]}")
+    write(tmp / "elsewhere" / "agent" / "private" / "work" / "tasks" / "demo.md", "# x\n")
+    for prompt in (f"Task file: {(tmp / 'elsewhere/agent/private/work/tasks/demo.md').as_posix()}", f"Task file: {(proj / 'agent/private/notes/demo.md').as_posix()}"):
+        need(rec.task_named(prompt, str(proj), "")[0] == "", f"another folder's file was taken for the task: {prompt!r}")
+    (tasks / "none.md").write_bytes(b"# never started\n")
+    lone = {"subagent_type": "qa", "prompt": "Look."}
+    for at in everywhere:
+        need(rec.named(str(at), "none.md") == "none" and rec.named(str(at), "gone") == "", f"--task from {at}")
+    for at in (proj, tree):
+        need("names no task file" in rec.taskless("Agent", lone, str(at), lambda: "python3"), f"no word of a missing task file in {at}")
+        need(rec.taskless("Agent", dict(lone, prompt="Task file: agent/private/work/tasks/demo.md"), str(at), lambda: "python3") == "", "a private task file named is not seen")
+    # stages and run-checks: the names they take, the answers to a role that disagreed, and what they say of an unknown name
+    write(tasks / "demo.md", "# Task: in the notes\nGoal: g\nDone-when: d\nLog:\n- Disagree: the brief — better: ask\n")
+    for at in everywhere:
+        rc, out, err = py("stages", "HEAD~1..HEAD", "--project", at, "--task", "demo")
+        need(rc == 0 and "holds 1 `Disagree:` and 0 `Answer:`" in err, f"stages from {at}: exit {rc}, {out}{err}")
+        rc, out, err = py("stages", "HEAD~1..HEAD", "--project", at)   # the worktree's branch is the task's, by its record
+        need(rc == 0 and ("no task known" if proj in (at, at.parent) else "the task demo holds 1") in err, f"stages without a task from {at}: exit {rc}, {out}{err}")
+        said = [py(*args)[1] for args in (("stages", "HEAD~1..HEAD", "--project", at, "--task", "gone"), ("run-checks", "--repo", at, "--task", "gone", good))]
+        need(all(f"no such file in {tasks} and no record of it" in x for x in said), f"an unknown task from {at}: {said}")
+        rc, out, err = py("run-checks", "--repo", at, "--task", "none", good)
+        need(rc == 0, f"run-checks from {at}: exit {rc}, {out}{err}")
+    # brief: each path of the usual form means the file in the notes, the report goes beside it, the work stays in the checkout
+    for at in (proj, tree):
+        for rel in ("agent/tasks/demo.md", "agent/private/work/tasks/demo.md"):
+            rc, out, err = py("brief", "architect", at / rel)
+            need(rc < 2 and f"\nTask file: {tasks / 'demo.md'}\nWork in: {at}\n" in out and f"Report: {tasks.parent / 'review' / 'demo-architect.md'}" in out,
+                 f"brief for {rel} in {at.name}: exit {rc}, {out}{err}")
+        rc, out, _ = py("brief", "architect", at / "agent" / "tasks" / "gone.md")
+        need(rc == 2 and f"the tasks of this project lie in {tasks}" in out, f"brief for a task that is not there: {out}")
+    # adoption-check reads STATUS.md and the plan in the notes and nothing else there
+    write(proj / "agent" / "private" / "other.md", "- <one line per rule or invariant> {{TODAY}}\n")
+    for at in (proj, tree):
+        out = py("adoption-check", at, "--list")[1]
+        need("PASS A7 " in out and "FAIL A2 " in out and "agent/private/work/tasks/adopt-playbook.md" in out and "PASS A6 " in out, f"adoption-check in {at.name}: {out}")
+    write(tasks / "adopt-playbook.md", "Approved: yes\n")
+    write(tasks.parent / "STATUS.md", "# STATUS\nGoal: <one sentence: what> {{TODAY}}\n")
+    for at in (proj, tree):
+        out = py("adoption-check", at, "--list")[1]
+        need("PASS A2 " in out and "FAIL A7 " in out and re.search(r"FAIL A6 .*private/work/STATUS\.md:2\)", out), f"adoption-check in {at.name}: {out}")
+    # a checkout that still has the older files: the notes' text counts
+    root = made("private notes that arrived")
+    for at in (root / "proj", root / "tree"):
+        got = rec.task_named("Task file: agent/tasks/demo.md", str(at), "")
+        need(got == ("demo", str(root / "proj" / "agent" / "private" / "work" / "tasks" / "demo.md")), f"an older copy of the task file was read: {got}")
+    # the pointer line without the notes: said, not taken for a project without tasks or with an unfinished STATUS.md
+    root = made("the pointer line")
+    for at in (root / "proj", root / "tree"):
+        rc, out, err = py("stages", "HEAD~1..HEAD", "--project", at)
+        need(rc == 0 and "disagreements not checked: the state of this project" in err and "not on this computer" in err, f"stages without the notes: exit {rc}, {out}{err}")
+        for args in (("stages", "HEAD~1..HEAD", "--project", at, "--task", "demo"), ("run-checks", "--repo", at, "--task", "demo", good), ("brief", "qa", at / "agent" / "tasks" / "demo.md")):
+            rc, out, err = py(*args)
+            need(rc == 2 and "not on this computer" in out, f"{args[0]} without the notes: exit {rc}, {out}{err}")
+        out = py("adoption-check", at, "--list")[1]
+        need(all(re.search(rf"SKIP {c} .*not on this computer", out) for c in ("A2", "A7")), f"adoption-check without the notes: {out}")
+        write(at / "agent" / "tasks" / "README.md", all_of["pointer"] + "\n")
+        need(rec.taskless("Agent", lone, str(at), lambda: "python3") == "", "a task file is asked for that this computer does not have")
+    # without the marker a path in private notes is no task of the project, as before
+    root = made("the marker of another")
+    for prompt in ("Look at agent/private/work/tasks/demo.md", f"Task file: {(root / 'proj/agent/private/work/tasks/demo.md').as_posix()}"):
+        need(rec.task_named(prompt, str(root / "proj"), "")[0] == "", f"without the marker: {prompt!r}")
+
+
 def check_stages(tmp):
     d = tmp / "proj"
     d.mkdir()
@@ -4768,6 +4936,7 @@ CRASH_SITES = {
     "run-checks": ("main", [], 2, "run-checks: ERROR — RuntimeError"),
     "selftest": ("main", [], 2, "selftest: ERROR — RuntimeError"),
     "stages": ("main", [], 2, "stages: ERROR — RuntimeError"),
+    "state": ("main", [], 2, "state: ERROR — RuntimeError"),
     "strays": ("main", [], 2, "strays: ERROR — RuntimeError"),
     "stamp-history": ("main", [], 2, "stamp-history: ERROR — RuntimeError"),
     "update-project": ("main", ["."], 2, "update-project: ERROR — internal: RuntimeError"),
@@ -5509,6 +5678,8 @@ CHECKS = [
     ("strays", check_strays),
     ("brief", check_brief),
     ("run-checks", check_run_checks),
+    ("state", check_state),
+    ("state-tools", check_state_tools),
     ("stages", check_stages),
     ("idle-check", check_idle_check),
     ("adoption-check", check_adoption),
