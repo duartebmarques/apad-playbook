@@ -17,7 +17,7 @@ A screenshot made for testing (error states, sample paths, stand-ins) is judged 
 2. Proof: every claim is something the product does today, shown or linked; no superlative without a number or an example; nothing announced that is not shipped.
 3. Audience's words: plain language (ISO 24495-1): the reader's vocabulary, not the team's; no internal id, code name or unexplained abbreviation; one name per thing on every surface and screen.
 4. First minute: count the steps from download to first success; a step that needs knowledge the audience lacks, a warning nobody explained, or a wait with no sign of progress is a finding.
-5. Release notes: lead with what a user can now do, most wanted first, in Keep a Changelog sections; a fix is named by the symptom as users met it; internal work is left out; what a user must do after updating is stated.
+5. Release notes: judged by docs/skills/release-notes.md, "Judging notes": each line says what the user can do now, what is different or what they must do, and is clear alone.
 6. Pictures: the current version in a true, plausible, favourable state (no error, debug text, outdated look or joke data); legible at the size shown; the same name, icon and colours everywhere.
 7. Trust: cost, what it touches (files, accounts, network), who makes it, how to remove it, licence and known limits are stated plainly before the reader has to ask; a limit is said once, without apology.
 8. Difference: one sentence on why this instead of the obvious alternative, without running the alternative down.
