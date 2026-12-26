@@ -417,7 +417,7 @@ def tag_way(ln, lines, control, cwd):
     d, still, lost = unheld(ln, lines, control, cwd) or ("", False, [])
     if not still or not lost:
         return ""
-    at = "" if os.path.realpath(d) == os.path.realpath(cwd) else f"-C {quoted(d)} "
+    at = "" if os.path.realpath(d) == os.path.realpath(cwd) else f"-C {gate.quoted(d)} "
     cmds = []
     for name in lost:
         taken = gate.git_out(d, "rev-parse", "-q", "--verify", f"refs/tags/archive/{name}")
@@ -434,12 +434,6 @@ def leased_deletion(ln, *facts):
     return ln.words[:2] == ["git", "push"] and "--force" in gate.push_words(ln.words)[0] and nothing_lost(ln, *facts)
 
 
-def quoted(path):
-    """A path for a command line that bash and PowerShell read alike."""
-    path = path.replace("\\", "/")
-    return path if re.match(r"[\w./:-]+$", path) else f'"{path}"'
-
-
 def leased_way(ln, lines, control, cwd, root, named):
     """What refuses a plain deletion that would pass alone and with a lease: it names that command. '' when it would not."""
     if ln.words[:2] != ["git", "push"] or ln.wrapped or "-c" in ln.words or any(re.search(r"\bGIT_\w+=", x.text) for x in lines):
@@ -453,7 +447,7 @@ def leased_way(ln, lines, control, cwd, root, named):
     tips = [gate.git_out(d, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{n}^{{commit}}") for n in names]
     if not all(tips):
         return ""
-    at = "" if os.path.realpath(d) == os.path.realpath(cwd) else f"-C {quoted(d)} "
+    at = "" if os.path.realpath(d) == os.path.realpath(cwd) else f"-C {gate.quoted(d)} "
     cmd = f"git {at}push {' '.join(f'--force-with-lease={n}:{t}' for n, t in zip(names, tips))} origin {' '.join(':' + n for n in names)}"
     alone, blocks = gate.read_command(cmd)
     if not nothing_lost(alone[0], alone, blocks, cwd, root, named):
@@ -485,7 +479,10 @@ def nothing_lost(ln, lines, control, cwd, root, named):
     only_deletes = len(gone[ln]) == len(refs)
     if "--force" in flags and (not only_deletes or any(re.match(r"--force(?!-with-lease=[^:]+:)|-\w*f", w) for w in ln.words)):
         return False
-    leases = {gate.plain(b): tip for b, tip in leases}
+    told = leases
+    leases = {re.sub(r"^heads/", "", gate.plain(b)): tip for b, tip in told}
+    if len(leases) < len(told):  # git takes the first lease that fits a branch
+        return False
     d = gate.folder_of(ln, lines, control, cwd)
     if not d or not re.match(r"\w[\w.-]*$", remote):
         return False
@@ -558,7 +555,7 @@ def unattended(root):
 
 def ending(root):
     """The whole command that ends it, to run from any folder."""
-    return f"python3 {quoted(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'route-gate'))} --attended {quoted(checkout(root) or os.path.realpath(root or '.'))}"
+    return f"{gate.interpreter()} {gate.quoted(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'route-gate'))} --attended {gate.quoted(checkout(root) or os.path.realpath(root or '.'))}"
 
 
 def set_unattended(args):
