@@ -36,9 +36,10 @@ It works only in temporary folders, opens no window and changes nothing outside 
   its one permission: a lease-protected push to an own topic branch passes; a bare force, `+`, --mirror, a tag, another's branch, another repository or address, an unresolved branch or folder (a variable is followed in one narrow form) still asks; a broad,
   unrecorded or unreadable entry loosens nothing and is told; the integration branch (main, master, the remote's default,
   one the project names) is refused for every form of force and deletion, with the permission too; a rule without its permission: the question says so;
-  --unattended <time>: until then each question is a refusal that says so, in every worktree, nothing asked passes, wrong
+  --unattended [<time>]: until then, else until --attended, each question is a refusal that says so, in every worktree, nothing asked passes, wrong
   times and folders change nothing, and its end, --attended or a broken file bring the questions back;
-  a remote branch is deleted unasked only when an integration branch of the remote holds its tip, as last fetched;
+  a remote branch is deleted unasked only when an integration branch of the remote holds its tip, as last fetched, or a
+  branch or tag here does and it was only ever pushed from here;
   a new permission is asked, except in a test's own file that is plainly one: a literal path under the temp folder, there
   already, no link, no checkout with a remote, not through /proc or /dev, and nothing else in the command that could carry
   it into a project; a copied folder or glob is judged by the RULES.md and guards.json in it, a file
@@ -2074,11 +2075,14 @@ def check_guard_unattended(tmp):
     with environ(XDG_STATE_HOME=env["XDG_STATE_HOME"], LOCALAPPDATA=env["LOCALAPPDATA"]):
         need(table.counts(str(proj))["CO6"]["deny"] == 4, f"the refusals are not counted as such: {table.counts(str(proj))}")
     # wrong use changes nothing
-    for args in (["--unattended"], ["--unattended", "tomorrow"], ["--unattended", at(7200, "%Y-%m-%d")], ["--unattended", "2030-13-01T08:00"], ["--unattended", at(-3600), proj],
+    for args in (["--unattended", "tomorrow"], ["--unattended", ""], ["--unattended", proj, end], ["--unattended", "tomorrow", proj], ["--unattended", at(7200, "%Y-%m-%d")], ["--unattended", "2030-13-01T08:00"], ["--unattended", at(-3600), proj],
                  ["--unattended", end, tmp / "gone"], ["--unattended", end, proj, "x"], ["--unattended", end, "--force"], ["--attended", proj, "x"], ["--attended", tmp / "gone"]):
         rc, out = mode(*args)
         need(rc == 2 and out.startswith(("route-gate: ", "usage: ")) and "Traceback" not in out, f"{args}: exit {rc}, {out!r}")
     holds(proj, True)
+    def line():
+        return py("breaches", "line", "--project", tree, env=env)[1]
+    need(f"unattended until {end.replace('T', ' ')}" in line(), f"the session line does not say it: {line()!r}")
     # ended by hand, from a worktree; by its time; by a file that cannot be read
     need(mode("--attended", tree)[0] == 0 and mode("--attended", proj)[0] == 0, "--attended failed")
     holds(proj, False)
@@ -2089,6 +2093,16 @@ def check_guard_unattended(tmp):
         write(file, text)
         holds(proj, False)
     file.unlink()
+    # without a time it holds until --attended, and says so everywhere
+    timed, end = end, "`route-gate --attended`"
+    for args, more in ((["--unattended"], {"CLAUDE_PROJECT_DIR": str(tree)}), (["--unattended", proj], {})):
+        rc, out = mode(*args, **more)
+        need(rc == 0 and f"unattended until {end}, questions are refused in " in out and out.count("\n") == 1, f"{args}: exit {rc}, {out!r}")
+        holds(proj, True)
+        need(f"unattended until {end}" in mode("--rows", tree)[1] and f"unattended until {end}" in line(), "--rows or the session line does not say how it ends")
+        need(mode("--attended", proj)[0] == 0 and "unattended" not in line(), "--attended does not end it")
+        holds(proj, False)
+    end = timed
     # a time zone is read, and a folder that is no repository has a mode of its own
     need(mode("--unattended", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200)), bare)[0] == 0, "a time in UTC was refused")
     need(said("git push --force origin topic", bare).startswith("deny Refused (CO6 force-push)"), "without a repository the mode does not hold")

@@ -18,8 +18,8 @@ Output without a command, most broken first, then the verdict line:
   guards: on (<n> rows); most broken: <id> <n>, ...; needs a mechanism: <id> <n>, ...
 "needs a mechanism" lists every rule with 2 or more breaches and no guard row (cut at the limit with `+<n> more`). It
 says `guards: OFF` when the settings of the project or of the user name no route-gate hook (a hook another program
-injects is not seen), `agent/guards.json broken` when that file has a fault, and `CO6 relaxed for ...` for a permission
-in force there.
+injects is not seen), `agent/guards.json broken` when that file has a fault, `CO6 relaxed for ...` for a permission
+in force there, and `unattended until <time or command>, ...` while bin/route-gate refuses what it would ask.
 
 The file: breaches/<repository>.tsv in the folder agentic-pipeline-playbook of the user's local data folder, as for
 bin/route-gate; on this machine only. One line per breach: time (UTC), rule id, agent type (`main` for the session the
@@ -218,6 +218,9 @@ def session_line(project):
     rows, allowed, fault, on = guards(project)
     guarded = {r["id"] for r in rows}
     head = [f"guards: {'on' if on else 'OFF (no route-gate hook in the settings)'} ({len(rows)} rows)"]
+    until = load("route-gate").unattended(project)
+    if until:
+        head.append(f"unattended until {until}: questions are refused")
     if fault:
         head.append("agent/guards.json broken (bin/route-gate --rows)")
     for p in allowed:

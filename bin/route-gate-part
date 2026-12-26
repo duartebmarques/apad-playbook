@@ -432,12 +432,16 @@ def unattended_file(root):
 
 
 def unattended(root):
-    """Until when nobody answers in this project, as local time in words, '' when somebody does; raises when it cannot be told."""
+    """Until when nobody answers in this project, in words: a local time, or the command that ends it; '' when
+    somebody does. Raises when it cannot be told."""
     path = unattended_file(root)
     if not os.path.exists(path):
         return ""
     with open(path, encoding="utf-8") as f:
-        end = float(json.load(f)["until"])
+        end = json.load(f)["until"]
+    if end is None:
+        return "`route-gate --attended`"
+    end = float(end)
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(end)) if time.time() < end else ""
 
 
@@ -445,10 +449,11 @@ def set_unattended(args):
     """The commands --unattended and --attended."""
     from datetime import datetime
     on = args[0] == "--unattended"
-    if not on + 1 <= len(args) <= on + 2 or any(a[:1] == "-" for a in args[1:]):
-        print("usage: route-gate --unattended <YYYY-MM-DDTHH:MM> [<project folder>] | --attended [<project folder>]", file=sys.stderr)
+    timed = on and len(args) > 1 and not (len(args) == 2 and os.path.isdir(args[1]))
+    if len(args) > timed + 2 or any(a[:1] == "-" or not a for a in args[1:]):
+        print("usage: route-gate --unattended [<YYYY-MM-DDTHH:MM>] [<project folder>] | --attended [<project folder>]", file=sys.stderr)
         return 2
-    folder = args[on + 1] if len(args) > on + 1 else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    folder = args[timed + 1] if len(args) > timed + 1 else os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     if not os.path.isdir(folder):
         print(f"route-gate: no folder {folder}", file=sys.stderr)
         return 2
@@ -458,19 +463,21 @@ def set_unattended(args):
             os.remove(path)
         print(f"route-gate: attended, questions are asked in {project}")
         return 0
+    end = None
     try:
-        if not re.match(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d", args[1]):
+        if timed and not re.match(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d", args[1]):
             raise ValueError
-        end = datetime.fromisoformat(re.sub(r"[zZ]$", "+00:00", args[1])).timestamp()
+        if timed:
+            end = datetime.fromisoformat(re.sub(r"[zZ]$", "+00:00", args[1])).timestamp()
     except (ValueError, OverflowError, OSError):
         print(f"route-gate: {args[1]!r} is no time of the form YYYY-MM-DDTHH:MM; nothing changed", file=sys.stderr)
         return 2
-    if end <= time.time():
+    if timed and end <= time.time():
         print(f"route-gate: {args[1]} is past; nothing changed", file=sys.stderr)
         return 2
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"until": end, "project": project}, f)
     os.replace(tmp, path)
-    print(f"route-gate: unattended until {unattended(folder)}, questions are refused in {project}")
+    print(f"route-gate: unattended until {unattended(folder)}, questions are refused in {project}" + ("; `route-gate --attended` ends it sooner" if timed else ""))
     return 0

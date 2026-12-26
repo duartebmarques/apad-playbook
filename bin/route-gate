@@ -5,7 +5,7 @@ usage: python3 route-gate          (the pending tool call as JSON on standard in
        python3 route-gate --list   (print the table: route file, what triggers it)
        python3 route-gate --rows [<project folder>]   (the guard rows in force there; exit 2: its agent/guards.json is broken)
        python3 route-gate --install <project folder>   (switch the hook on there; prints one line)
-       python3 route-gate --unattended <YYYY-MM-DDTHH:MM> [<project folder>]   (nobody answers until then, local time)
+       python3 route-gate --unattended [<YYYY-MM-DDTHH:MM>] [<project folder>]   (nobody answers until then, local time; else until --attended)
        python3 route-gate --attended [<project folder>]   (somebody answers again)
 
 An agent that has the core rules (CORE.md) often acts from the core rules alone and never opens the file its next step routes to.
@@ -48,12 +48,13 @@ there and the command holds no `cd`, `pushd`, `popd` or brackets); VC7 a change 
 a key pass, `gate.state`, `gate.main`) and its `remove` -> ask; SG8 and SG10 a `pgrep -f` or `pkill -f` (also
 `-af`, `--full`) whose pattern the calling shell's own command line holds, so that it always finds that shell -> deny
 (passed: a bracket expression `'[f]oo'`, an anchored or whole match, a variable, no `-f`).
-Unattended: a question nobody answers stops the whole session. `--unattended <end>` says that the user is away: until
-then what would be asked is refused at once, with a reason that tells the agent to leave the step, go on and report it.
+Unattended: a question nobody answers stops the whole session. `--unattended [<end>]` says that nobody answers: until
+then, or without an end until `--attended`, what would be asked is refused at once, with a reason that tells the agent to leave the step, go on and report it.
 It lets nothing through that is asked otherwise. After the end, or `--attended`, questions are questions again. It holds
 for the project (default: $CLAUDE_PROJECT_DIR, else that of the current folder) with all its worktrees, not its clones,
 and is kept outside git: one small file in the folder unattended beside the state folder below. Exit 0 with one line
-saying the end and the project; 2 = a time that is unreadable or past, or a bad folder. `--rows` says it too.
+saying the end and the project; 2 = a time that is unreadable or past, or a bad folder. `--rows` and the session line of
+bin/breaches say it too.
 Permissions written: an editor tool is judged by the text that is new in the file, a shell command that writes such a
 file by the words anywhere in it and by the files it reads with cat, head, tail or `git show <commit>:<file>`, a copy
 (also `git checkout <commit> -- <file>`) by the text of its source too. A
@@ -1298,7 +1299,7 @@ def part():
 
 
 def unattended(root):
-    """Until when nobody answers in this project, as local time in words, '' when somebody does or it cannot be told."""
+    """Until when nobody answers in this project, in words, '' when somebody does or it cannot be told."""
     try:
         return part().unattended(root)
     except Exception as e:  # the question stays a question
