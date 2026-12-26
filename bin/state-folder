@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""state-folder: print the folder in which the state files of a project lie: STATUS.md, ideas/, tasks/ and review/.
+
+usage: python3 state-folder [--project DIR]
+--project DIR   a folder of the project (default: the current folder)
+They lie in the project itself or in its private notes, a repository of their own at agent/private/, one place for every
+branch and worktree. In this order:
+1. The checkout is the nearest folder at or above DIR with a `.git`; the notes themselves are passed over, they belong to
+   the project they lie in. Without any `.git` it is DIR itself.
+2. The main checkout: of a worktree the folder its repository's `.git` lies in, if that repository knows the worktree; of
+   any other (also a submodule, or a worktree of a bare repository) the checkout itself.
+3. <main checkout>/agent/private/work/, if the first line of the README.md there is `agent-work: 1`: a regular file, with no
+   link on the way from the main checkout.
+4. Else <checkout>/agent/. When the first line of the STATUS.md there is POINTER (below), the state lies in private notes
+   that this computer does not have: that is told, never an empty state.
+RULES.md, TOOLS.md, LEARNINGS.md, KNOWN_ISSUES.md, PIPELINE.md and the JSON files of agent/ always stay in the project.
+Printed: the folder, then one verdict line:
+  state-folder: OK — in the project | in the private notes[, the folder is not there yet]     exit 0
+  state-folder: ABSENT — <why>                       exit 1: no folder is printed; the state is not on this computer
+  state-folder: ERROR — <why>                        exit 2 (bad usage, no such folder)
+Other tools load this file and call look(). Another program that needs the answer without Python reads
+tests/state-samples.json, which holds the cases and the two texts. It reads files alone and writes nothing.
+Standard library only; Linux, macOS and Windows.
+"""
+import os
+import re
+import stat
+import sys
+
+MARKER = "agent-work: 1"
+POINTER = ("The plan and state of this project are kept in its maintainers' private notes "
+           "(agent/private/work/, same file names).")
+NOT_HERE = "the state of this project lies in its maintainers' private notes, which are not on this computer"
+
+
+class Error(Exception):
+    pass
+
+
+def real(path):
+    return os.path.realpath(path)
+
+
+def same(a, b):
+    return os.path.normcase(real(a)) == os.path.normcase(real(b))
+
+
+def text_of(path, most=64 * 1024):
+    """The beginning of a file, '' when it cannot be read."""
+    try:
+        if not os.path.isfile(path):   # a pipe would hang the call
+            return ""
+        with open(path, "rb") as f:
+            return f.read(most).decode("utf-8-sig", "replace")
+    except OSError:
+        return ""
+
+
+def first_line(path):
+    return (text_of(path).splitlines() or [""])[0].strip()
+
+
+def itself(path, kind):
+    """True when `path` is of this kind (stat.S_ISDIR, stat.S_ISREG) and no link or junction."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    junction = getattr(st, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+    return kind(st.st_mode) and not junction
+
+
+def checkout(path):
+    """The top of the checkout that `path` is in, `path` itself when it is in none."""
+    path = d = real(path)
+    while True:
+        g = os.path.join(d, ".git")
+        if os.path.isfile(g) or os.path.isfile(os.path.join(g, "HEAD")):
+            agent, name = os.path.split(d)
+            if os.path.normcase(os.path.join(os.path.basename(agent), name)) != os.path.join("agent", "private"):
+                return d
+            path = d = os.path.dirname(agent)   # these were the notes
+            continue
+        up = os.path.dirname(d)
+        if up == d:
+            return path
+        d = up
+
+
+def main_checkout(top):
+    """The checkout whose private notes count for the checkout `top`."""
+    m = re.match(r"gitdir: (.+)", text_of(os.path.join(top, ".git")))   # the file of a worktree or a submodule
+    if not m:
+        return top
+    own = os.path.join(top, m.group(1).strip())
+    common, back = (text_of(os.path.join(own, name)).strip() for name in ("commondir", "gitdir"))
+    # a `.git` file that came with somebody's folder may name any repository
+    if not common or not back or not same(os.path.join(own, back), os.path.join(top, ".git")):
+        return top
+    common = real(os.path.join(own, common))
+    # nor does a folder that came along speak for that repository: it keeps its worktrees in a place of its own
+    known = os.path.basename(common) == ".git" and same(os.path.dirname(real(own)), os.path.join(common, "worktrees"))
+    return os.path.dirname(common) if known else top
+
+
+def look(path):
+    """("private" or "project", the folder of the state), or ("absent", "") when it is not on this computer."""
+    top = checkout(path)
+    at = main_checkout(top)
+    for name in ("agent", "private", "work"):
+        at = os.path.join(at, name)
+        if not itself(at, stat.S_ISDIR):
+            break
+    else:
+        marker = os.path.join(at, "README.md")
+        if itself(marker, stat.S_ISREG) and first_line(marker) == MARKER:
+            return "private", at
+    at = os.path.join(top, "agent")
+    return ("absent", "") if first_line(os.path.join(at, "STATUS.md")) == POINTER else ("project", at)
+
+
+def main(argv):
+    if argv in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    project = "."
+    if argv:
+        if argv[0] != "--project" or len(argv) != 2:
+            raise Error("usage: state-folder [--project DIR] (see --help)")
+        project = argv[1]
+    if not os.path.isdir(project):
+        raise Error(f"no folder {project!r}")
+    kind, folder = look(project)
+    if kind == "absent":
+        print(f"state-folder: ABSENT — {NOT_HERE}")
+        return 1
+    print(folder)
+    print("state-folder: OK — in the "+ ("private notes" if kind == "private" else "project") +
+          ("" if os.path.isdir(folder) else ", the folder is not there yet"))
+    return 0
+
+
+def fault_record(e):
+    """With $PLAYBOOK_FAULT_DIR set: one crash record there, written by bin/report-defect. Never raises."""
+    import os
+    if not os.environ.get("PLAYBOOK_FAULT_DIR"):
+        return
+    try:
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        sys.dont_write_bytecode = True
+        here = os.path.dirname(os.path.abspath(__file__))
+        loader = SourceFileLoader("report_defect", os.path.join(here, "report-defect"))
+        mod = module_from_spec(spec_from_loader("report_defect", loader))
+        loader.exec_module(mod)
+        mod.crash(e, os.path.basename(__file__))
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    try:
+        code = main(sys.argv[1:])
+    except Error as e:
+        print(f"state-folder: ERROR — {e}")
+        code = 2
+    except KeyboardInterrupt:
+        print("state-folder: ERROR — interrupted")
+        code = 2
+    except BaseException as e:  # a crash must never look like a pass
+        fault_record(e)
+        print(f"state-folder: ERROR — {type(e).__name__}: {e}")
+        code = 2
+    sys.stdout.flush()
+    sys.exit(code)

@@ -7,7 +7,7 @@ This file is for people. Agents get their rules from CORE.md, which each project
 - patterns/: rule files, each read only when its route matches the next step.
 - agents/: role profiles (coordinator, builders, reviewers, testers) and the pipeline they run.
 - templates/project/: the state files and CLAUDE.md stamped into each project.
-- bin/: tools (new-project, gate, adoption-check, route-gate, breaches, record, brief, run-checks, lock, strays, stages, report-defect, playbook-lint, selftest).
+- bin/: tools (new-project, gate, adoption-check, route-gate, breaches, record, brief, state-folder, run-checks, lock, strays, stages, report-defect, playbook-lint, selftest).
 - tests/scenarios.md: scenarios that prove each rule is needed.
 
 ## Use
