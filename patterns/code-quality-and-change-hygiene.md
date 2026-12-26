@@ -18,4 +18,4 @@
 - CQ15 WHEN a process shows a window while it runs -> keep one window for its life: no action re-shows it, it opens nothing by itself, it ends with the process. Why: re-shown in front with focus, each Enter repeats it.
 - CQ16 WHEN the same lines need a third fix -> stop patching: list every state and order of steps they must handle, restructure so that each has one place, and test by walking the whole list. Why: each patch breaks a case nobody listed.
 - CQ17 WHEN code acts on a stored process id -> check that the process is still the one meant (start time, command line, folder), and treat "cannot tell" as a third answer beside yes and no. Why: ids are reused, so a live one may be another program.
-- CQ18 WHEN another process picks up a file you write, in a test too -> write it whole under a temporary name in the same folder, then rename it into place. Why: a reader between two writes takes half a file for all of it.
+- CQ18 WHEN another process picks up a file you write, in a test too -> write it whole under a name the reader skips, in the same folder, then rename it into place. Why: a reader between two writes takes half a file for all of it.
