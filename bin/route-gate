@@ -39,10 +39,11 @@ Passed too: a push that only deletes branches of origin, each with a lease on th
 `git push --force-with-lease=<branch>:<commit> origin :<branch>`, so that git refuses it when the branch has moved; a
 local branch or tag must hold that tip, git's record here must begin with the push that made the branch (else it may be
 a colleague's), and the command may hold beside it only pushes to origin, `git branch -d` of other branches, `cd` and
-programs that print. A deletion without the lease is asked, and told this command where it would pass);
-CO6 a forced `git branch -d` of a local branch whose tip nothing else is known to hold -> ask (passed: another local
-branch, a tag or a remote branch as last fetched holds it, and stays; beside a git command that may move or prune these,
-such as a fetch, only a remote's main, master or integration branch counts);
+programs that print. A plain deletion without the lease is refused with this command where it would pass, else asked);
+CO6 a forced `git branch -d` of a local branch whose tip nothing else is known to hold -> refused with the `git tag` that
+would hold it, asked where that cannot be told or no tag would count (passed: another local branch, a tag or a remote
+branch as last fetched holds it, and stays; beside a git command that may move or prune these, such as a fetch, only a
+remote's main, master or integration branch counts);
 AU3 an edit that adds a permission (an `- allowed:` line of agent/RULES.md, an entry of "permissions" in
 agent/guards.json, of any repository) by an editor tool or a shell command -> ask, any other edit of these files passes
 (see "Permissions written" below);
@@ -272,6 +273,7 @@ ROWS = [
      "pattern": r"^git branch\b(?=.*\s(-\w*[dD]\w*|--delete)(\s|$))(?=.*\s(-\w*[Df]\w*|--force)(\s|$))",
      "except": r"\s(-\w*r\w*|--remotes)(\s|$)",
      "lifted_by": "held-elsewhere",
+     "seen_by": "tag-way",
      "seen": "this command deletes a local branch, and no other branch or tag is known to hold its commits", "why": "They would be lost",
      "instead": "keep the branch and name it in your report, or let the user approve the deletion (run alone, with the "
                 "branch by its name, it is not asked when another branch or a tag holds the commits)"},
@@ -1229,6 +1231,8 @@ def find_hits(tool, inp, cwd):
                 return part().leased_way(ln, lines, control, cwd, root, named)
             if question == "held-elsewhere":
                 return part().held_elsewhere(ln, lines, control, cwd)
+            if question == "tag-way":
+                return part().tag_way(ln, lines, control, cwd)
             return own_topic_lease(ln, lines, control, cwd, root, named) or part().leased_deletion(ln, lines, control, cwd, root, named)
         except Exception as e:  # unsure: a refusal stands, and so do the rows that ask, also without bin/route-gate-part
             if not isinstance(e, NoAnswer):
@@ -1339,7 +1343,7 @@ def guard(call, hits, root):
     until = unattended(root) if hits[0]["action"] == "ask" else ""
     if until:
         hits = [dict(r, action="deny", why=f"{r['why'].rstrip('.')}, and nobody is there to answer until {until}",
-                     instead=r["instead"] if r.get("way") else "leave this step, do not reach the same effect another way, go on with the "
+                     instead="leave this step, do not reach the same effect another way, go on with the "
                              f"rest and name it in your report; only when the user is here and asks for it now, run `{part().ending(root)}` first")
                 if r["action"] == "ask" else r for r in hits]
     row = hits[0]

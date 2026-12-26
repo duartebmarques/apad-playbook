@@ -125,6 +125,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1563,7 +1564,9 @@ def check_guard_deletion(tmp):
                 "git push --prune origin merged", "git push origin --delete $b", "for b in merged; do git push origin --delete $b; done", "echo merged | xargs git push origin --delete",
                 "git remote set-url origin x; git push origin --delete merged", "git -c remote.origin.pushurl=x push origin --delete merged", "GIT_DIR=x git push origin --delete merged",
                 "cd $x; git push origin --delete merged", "gh api -X DELETE repos/o/r/git/refs/heads/merged"):
-        need(verdict(cmd) == "ask remote deletion", f"a deletion to ask about: {cmd!r}: {verdict(cmd)!r}")
+        # beside a command that may move refs, the deletion run alone would pass: that is told instead of a question
+        want = "deny" if cmd.startswith(("git fetch -p &&", "git pull;", "git remote update;", "git remote set-url")) else "ask"
+        need(verdict(cmd) == f"{want} remote deletion", f"a deletion to {want}: {cmd!r}: {verdict(cmd)!r}")
     for cmd in ("git push origin --delete main", "git push origin :stable", "git push origin --delete merged next"):
         need("deny integration branch" in verdict(cmd), f"{cmd!r}: {verdict(cmd)!r}")
     # held here: by a branch or a tag, for branches that this repository itself pushed (a real push, for git's own record)
@@ -1610,16 +1613,18 @@ def check_guard_deletion(tmp):
                 f"{mine} 2>&1 | tee log.txt", f"{mine} > out/push.log"):
         need(verdict(cmd) == "", f"a deletion of an own branch held here: {cmd!r}: {verdict(cmd)!r}")
     need(verdict(f"{mine} 2>$null", tool="PowerShell") == "", "PowerShell's silenced output is asked about")
-    for cmd in ("git push origin --delete mine", "git push origin :mine", "git push origin --delete mine kept", "git push origin --delete lost", "git push origin --delete mine lost", "git push origin --delete theirs",
-                "git push origin --delete unmerged", "git push origin --delete trunk"):
-        need(verdict(cmd) == "ask remote deletion", f"a deletion without a lease: {cmd!r}: {verdict(cmd)!r}")
+    for cmd in ("git push origin --delete mine", "git push origin :mine", "git push origin --delete mine kept"):
+        need(verdict(cmd) == "deny remote deletion", f"a plain deletion that has a leased command: {cmd!r}: {verdict(cmd)!r}")
+    for cmd in ("git push origin --delete lost", "git push origin --delete mine lost", "git push origin --delete theirs", "git push origin --delete unmerged", "git push origin --delete trunk",
+                "git push -f origin :mine", "echo x | xargs git push origin --delete mine", "GIT_DIR=x git push origin --delete mine", "git -c remote.origin.url=x push origin --delete mine"):
+        need("ask remote deletion" in verdict(cmd) and "deny" not in verdict(cmd), f"a deletion without a lease: {cmd!r}: {verdict(cmd)!r}")
     for cmd in (leased("lost"), leased("mine", "lost"), leased("theirs"), leased("fetched"), leased("unmerged"), leased("trunk"), leased("mine", at=tip_of(proj, "origin/kept")), f"{mine} :kept",
                 "git push --force-with-lease=mine origin :mine", "git push --force-with-lease origin :mine", mine.replace("push ", "push --force "), mine.replace("push ", "push -f "), f"{mine} HEAD:other", f"{mine} +HEAD:other",
                 f"git branch -d mine; {mine}", f"{mine}; git branch -d Mine", f"git branch -d $b; {mine}", f"git push . :mine; {mine}", f"git commit --amend -m x; {mine}", f"git tag -d backup; {kept}",
                 f"gh pr merge --delete-branch; {mine}", f"echo x > .git/refs/heads/mine; {mine}", f"cd .git/refs/heads; echo x > a.txt; {mine}", f"echo x | tee refs/heads/mine; {mine}", f"echo x > $f; {mine}"):
-        need("ask remote deletion" in verdict(cmd), f"a deletion to ask about, held here or not: {cmd!r}: {verdict(cmd)!r}")
+        need(re.search(r"(ask|deny) remote deletion", verdict(cmd)), f"a deletion that does not pass, held here or not: {cmd!r}: {verdict(cmd)!r}")
     need("ask force-push" in verdict(f"{leased('merged')} +HEAD:other"), "a forced push beside a deletion that loses nothing was not asked")
-    # the question names the command that is not asked: it passes, git refuses it when the branch moved, else it deletes
+    # the refusal names the command that is not asked: it passes, git refuses it when the branch moved, else it deletes
 
     def told(cmd, cwd=proj):
         with environ(CLAUDE_PROJECT_DIR=str(proj)):
@@ -1640,14 +1645,30 @@ def check_guard_deletion(tmp):
     git(proj, "branch", "only", "backup")
     need(verdict("git branch -D only") == "", "a tip that a tag holds")
     git(proj, "tag", "-d", "backup")
-    for cmd in ("git branch -D only", "git branch -df only", f"cd {word(proj)} && git branch -D only", "git branch -D $b", "cd $x; git branch -D gone-already", "git branch -D mine; git push origin --delete mine", "git push origin :mine; git branch -D mine",
-                "git branch -D mine held; git push origin :mine", "git fetch -p; git branch -D mine", "GIT_DIR=x git branch -D mine", "echo mine | xargs git branch -D"):
+    for cmd in ("git branch -D only", "git branch -df only", f"cd {word(proj)} && git branch -D only", "git branch -D mine; git push origin --delete mine", "git push origin :mine; git branch -D mine",
+                "git branch -D mine held; git push origin :mine"):
+        need("deny local branch" in verdict(cmd), f"a local branch that a tag would keep: {cmd!r}: {verdict(cmd)!r}")
+    for cmd in ("git branch -D $b", "cd $x; git branch -D gone-already", "git fetch -p; git branch -D mine", "GIT_DIR=x git branch -D mine", "echo mine | xargs git branch -D"):
         need("ask local branch" in verdict(cmd), f"a local branch to ask about: {cmd!r}: {verdict(cmd)!r}")
+
+    def tags(cmd, cwd=proj):
+        with environ(CLAUDE_PROJECT_DIR=str(proj)):
+            return re.findall(r"`(git [^`]*tag [^`]*)`", " ".join(r["instead"] for r in gate.find_hits("Bash", {"command": cmd}, str(cwd))[0]))
+    # the named command passes, and after it the deletion does; a name that is taken is left alone
+    for cwd, name in ((proj, "archive/only"), (tmp, f"archive/only-{tip_of(proj, 'only')[:7]}")):
+        cmd = "git branch -D only" if cwd == proj else f"cd {word(proj)} && git branch -D only"
+        named = tags(cmd, cwd)
+        need(len(named) == 1 and f"tag {name} only" in named[0] and verdict(named[0], cwd) == "", f"the tag told: {named}")
+        need(run(["git", *shlex.split(named[0])[1:]], cwd=cwd, env=GIT_ENV)[0] == 0 and verdict(cmd, cwd) == "", f"after {named[0]!r} the deletion is held back: {verdict(cmd, cwd)!r}")
+        git(proj, "tag", "-d", name)
+        if cwd == proj:
+            git(proj, "tag", "archive/only", "origin/merged")
+    git(proj, "tag", "-d", "archive/only")
     git(proj, "branch", "done", "origin/merged")
     for cmd in ("git branch -D mine", "git branch -D gone-already", "git branch -D done", "git fetch -p; git branch -D done", "git checkout main && git pull && git branch -D done", "git push origin :merged; git branch -D done", "git branch -d only"):
         need("local branch" not in verdict(cmd), f"a local branch that something else holds: {cmd!r}: {verdict(cmd)!r}")
     git(proj, "branch", "twin", "only")
-    need(verdict("git branch -D only") == "" and "ask local branch" in verdict("git branch -D only twin") and "ask local branch" in verdict("git branch -D twin; git branch -D only"), "two that hold each other")
+    need(verdict("git branch -D only") == "" and "deny local branch" in verdict("git branch -D only twin") and "deny local branch" in verdict("git branch -D twin; git branch -D only"), "two that hold each other")
     # pushes that git sends elsewhere
     git(proj, "config", f"url.{tmp.as_posix()}/else/.pushInsteadOf", f"{tmp.as_posix()}/")
     need("ask remote deletion" in verdict(mine) and "ask remote deletion" in verdict("git push origin --delete merged"), "a push that git sends to another address")

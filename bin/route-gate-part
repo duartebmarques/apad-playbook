@@ -374,14 +374,15 @@ def pushed_from_here(d, ref):
     return bool(re.match(r"0{40,64} [0-9a-f]{40,64} .*\tupdate by push$", first))
 
 
-def held_elsewhere(ln, lines, control, cwd):
-    """True when each local branch this `git branch -D` deletes is not there, or has its tip held by a branch or tag that the
-    command leaves alone: a local one, or one of a remote as last fetched. Beside a git command that may move or
-    prune them only main, master and the integration branches named there count, on a remote. Unsure is False."""
+def unheld(ln, lines, control, cwd):
+    """(the folder, whether a tag made now would count as a holder, the branches this `git branch -D` deletes whose tip no
+    branch or tag that the command leaves alone holds: a local one, or one of a remote as last fetched); None when unsure.
+    Beside a git command that may move or prune these only main, master and the integration branches named there count,
+    on a remote."""
     names, d = deleted_here(ln), gate.folder_of(ln, lines, control, cwd)
     if ln.wrapped or not names or not d or any(re.search(r"\bGIT_\w+=", x.text) for x in lines):
-        return False
-    gone, still = set(), True
+        return None
+    gone, still, lost = set(), True, []
     for x in lines:
         if re.match(DELETES_HERE, x.text):
             more = deleted_here(x)
@@ -401,8 +402,31 @@ def held_elsewhere(ln, lines, control, cwd):
         holders = (gate.git_out(d, "for-each-ref", "--format=%(refname)", "--contains", tip, "refs/heads/", "refs/tags/", "refs/remotes/") or "").split("\n")
         if not any(h and h.lower() not in gone and not re.match(r"refs/remotes/[^/]+/HEAD$", h) and
                    (still or re.match(rf"refs/remotes/[^/]+/({shared})$", h)) for h in holders):
-            return False
-    return True
+            lost.append(name)
+    return d, still, lost
+
+
+def held_elsewhere(ln, lines, control, cwd):
+    """True when each branch this `git branch -D` deletes is not there or has its tip held, see unheld(). Unsure is False."""
+    found = unheld(ln, lines, control, cwd)
+    return bool(found) and not found[2]
+
+
+def tag_way(ln, lines, control, cwd):
+    """What a refused `git branch -D` says when tags would hold the tips: the commands that make them. '' when unsure."""
+    d, still, lost = unheld(ln, lines, control, cwd) or ("", False, [])
+    if not still or not lost:
+        return ""
+    at = "" if os.path.realpath(d) == os.path.realpath(cwd) else f"-C {quoted(d)} "
+    cmds = []
+    for name in lost:
+        taken = gate.git_out(d, "rev-parse", "-q", "--verify", f"refs/tags/archive/{name}")
+        short = "-" + gate.git_out(d, "rev-parse", "--short", f"refs/heads/{name}") if taken else ""
+        # git reads a bare name as the tag of that name first
+        ref = f"refs/heads/{name}" if gate.git_out(d, "rev-parse", "-q", "--verify", f"refs/tags/{name}") else name
+        cmds.append(f"`git {at}tag archive/{name}{short} {ref}`")
+    return {"action": "deny",
+            "instead": f"run {' and '.join(cmds)} first, as a command before this one; the tag keeps the commits and the deletion passes"}
 
 
 def leased_deletion(ln, *facts):
@@ -417,11 +441,13 @@ def quoted(path):
 
 
 def leased_way(ln, lines, control, cwd, root, named):
-    """What a refused deletion says when it would pass alone and with a lease: that command. '' when it would not."""
-    d = ln.words[:2] == ["git", "push"] and gate.folder_of(ln, lines, control, cwd)
+    """What refuses a plain deletion that would pass alone and with a lease: it names that command. '' when it would not."""
+    if ln.words[:2] != ["git", "push"] or ln.wrapped or "-c" in ln.words or any(re.search(r"\bGIT_\w+=", x.text) for x in lines):
+        return ""  # the command told would leave out what decides which branch or repository is meant
+    d = gate.folder_of(ln, lines, control, cwd)
     flags, remote, refs, _ = gate.push_words(ln.words) if d else ((), "", [], [])
     names = [gate.plain(re.sub(r"^:?(heads/)?", "", r)) for r in refs if "--delete" in flags or r[:1] == ":"]
-    if remote != "origin" or not names or len(names) != len(refs) or not all(re.match(PLAIN_NAME, n) for n in names) or \
+    if "--force" in flags or remote != "origin" or not names or len(names) != len(refs) or not all(re.match(PLAIN_NAME, n) for n in names) or \
             {*gate.INTEGRATION, *named} & set(names):  # these are refused without asking git
         return ""
     tips = [gate.git_out(d, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{n}^{{commit}}") for n in names]
@@ -432,8 +458,8 @@ def leased_way(ln, lines, control, cwd, root, named):
     alone, blocks = gate.read_command(cmd)
     if not nothing_lost(alone[0], alone, blocks, cwd, root, named):
         return ""
-    return {"seen": "this command deletes a branch on the remote whose commits are held here, without saying which commit it may delete",
-            "why": "A commit added there since the last fetch would be lost", "way": True,
+    return {"action": "deny", "seen": "this command deletes a branch on the remote whose commits are held here, without saying which commit it may delete",
+            "why": "A commit added there since the last fetch would be lost",
             "instead": f"run `{cmd}` alone, which is not asked: git refuses it when the branch has moved"}
 
 
