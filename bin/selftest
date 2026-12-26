@@ -4768,6 +4768,7 @@ def check_update_edges(tmp):
 def load_update_project():
     from importlib.machinery import SourceFileLoader
     from importlib.util import module_from_spec, spec_from_loader
+    sys.dont_write_bytecode = True
     loader = SourceFileLoader("update_project_t", str(BIN / "update-project"))
     mod = module_from_spec(spec_from_loader("update_project_t", loader))
     loader.exec_module(mod)
