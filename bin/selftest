@@ -157,6 +157,11 @@ def tail(text, n=300):
     return " ".join(text.split())[-n:]
 
 
+def printed(raw):
+    """What a program printed, with the line ends of every system as \\n: Python prints \\r\\n on Windows."""
+    return raw.decode("utf-8", "replace").replace("\r\n", "\n")
+
+
 def run(cmd, cwd=None, env=None, timeout=TIMEOUT):
     e = dict(os.environ)
     e.setdefault("PYTHON", sys.executable)  # bin/new-project's Python where none is on PATH
@@ -168,7 +173,7 @@ def run(cmd, cwd=None, env=None, timeout=TIMEOUT):
         raise Failed(f"program not found: {cmd[0]}")
     except subprocess.TimeoutExpired:
         raise Failed(f"timed out after {timeout}s: {Path(str(cmd[1] if len(cmd) > 1 else cmd[0])).name}")
-    return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+    return r.returncode, printed(r.stdout), printed(r.stderr)
 
 
 def py(tool, *args, **kw):
@@ -539,8 +544,8 @@ def check_lock_race(tmp, tool=BIN / "lock", takers=8, rounds=40, turns=6, folder
     try:
         for p in procs:
             out, err = p.communicate(timeout=TIMEOUT)
-            need(p.returncode == 0, f"a taker stopped (two inside the lock?): {tail(err.decode('utf-8', 'replace'))}")
-            for ln in out.decode().splitlines():
+            need(p.returncode == 0, f"a taker stopped (two inside the lock?): {tail(printed(err))}")
+            for ln in printed(out).splitlines():
                 won.setdefault(int(ln.split()[1]), []).append(p.pid)
     finally:
         for p in procs:
@@ -563,7 +568,7 @@ def check_lock(tmp):
         e = dict(os.environ, **env)
         r = subprocess.run([sys.executable, "-B", str(BIN / "lock"), *map(str, args)], capture_output=True,
                            env=e, timeout=TIMEOUT, input=(stdin or "").encode("utf-8"))
-        return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+        return r.returncode, printed(r.stdout), printed(r.stderr)
     need((BIN / "lock").is_file(), "bin/lock is missing")
     rc, out, _ = lock("check", "hold")
     need(rc == 0 and last_line(out).startswith("lock: OK"), f"free check: exit {rc}, {tail(out)}")
@@ -664,7 +669,7 @@ def check_route_gate(tmp):
         e = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"), LOCALAPPDATA=str(tmp / "state"), CLAUDE_PROJECT_DIR="")
         r = subprocess.run([sys.executable, "-B", str(BIN / "route-gate"), *args], capture_output=True, env=e,
                            timeout=TIMEOUT, input=(call if isinstance(call, str) else json.dumps(call)).encode("utf-8"))
-        return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+        return r.returncode, printed(r.stdout), printed(r.stderr)
     need((BIN / "route-gate").is_file(), "bin/route-gate is missing")
 
     def call(sid, tool, **inp):
@@ -846,7 +851,7 @@ def check_wait_guard(tmp):
         call = dict({"session_id": sid, "tool_name": tool, "tool_input": inp}, **extra)
         r = subprocess.run([sys.executable, "-B", str(BIN / "route-gate")], capture_output=True, env=env,
                            timeout=TIMEOUT, input=json.dumps(call).encode("utf-8"))
-        return r.returncode, r.stderr.decode("utf-8", "replace")
+        return r.returncode, printed(r.stderr)
     # every route file counts as opened in this session, so only the wait guard can hold a call back
     routes = " ".join(f"patterns/{p.stem}.md" for p in (PB / "patterns").glob("*.md"))
     gate("wg", {"command": f"cat {routes}"})
@@ -927,14 +932,14 @@ def gate_call(tmp, cmd, sid="g", tool="Bash", cwd=None, gate=None, env=None, **e
     call = dict({"session_id": sid, "tool_name": tool, "tool_input": inp, "cwd": str(cwd or tmp)}, **extra)
     r = subprocess.run([sys.executable, "-B", str(gate or BIN / "route-gate")], capture_output=True, timeout=TIMEOUT,
                        env=env or gate_env(tmp), input=json.dumps(call, ensure_ascii=False).encode("utf-8"))
-    out = r.stdout.decode("utf-8", "replace").strip()
+    out = printed(r.stdout).strip()
     said = ""
     if out:
         h = json.loads(out)["hookSpecificOutput"]
         need(h["hookEventName"] == "PreToolUse", f"wrong event name: {h}")
         said = (h["permissionDecision"] + " " + h["permissionDecisionReason"] if "permissionDecision" in h
                 else "note " + h["additionalContext"])
-    return r.returncode, said, r.stderr.decode("utf-8", "replace")
+    return r.returncode, said, printed(r.stderr)
 
 
 GUARD_CASES = [  # (row name, commands that hit it, near misses that hit no row at all)
@@ -1929,6 +1934,8 @@ def check_guard_scratch(tmp):
     need(run(["git", "clone", "-q", proj, local], env=GIT_ENV)[0] == 0, "git clone failed")
     write(plain / "agent" / "RULES.md", "# RULES\n")
     write(plain / "new.md", "- allowed: x\n")
+    for d in (short, tilde):
+        write(d / "agent" / "RULES.md", "# RULES\n")
     (proj / "sub").mkdir()
     (clone / "deep" / "test").mkdir(parents=True)
     git(proj, "checkout", "-q", "-b", "wider")
@@ -1953,6 +1960,9 @@ def check_guard_scratch(tmp):
                                ("Write", {"file_path": (d / "agent" / "guards.json").as_posix(), "content": '{"permissions": [1]}'}, proj)):
             due = want or tool == "Bash" and not bare
             need(asked(tool, inp, cwd) == due, f"{d.name}, {tool} {inp}: asked is {not due}, want {due}")
+    # the short name Windows gives a long one is a name like any other; another `~` may mean something to a shell
+    file = f"{tilde.as_posix()}/agent/RULES.md"
+    need(asked("Bash", {"command": f"echo '- allowed: x' >> {file}"}) and not asked("Write", {"file_path": file, "content": text}), "a ~ that begins no number")
     file = (plain / "agent" / "RULES.md").as_posix()
     need(asked("Write", {"file_path": file, "content": text}, root=plain), "the session's own project under the temp folder was not asked")
     need(asked("Write", {"file_path": f"{scratch.as_posix()}/../proj/agent/RULES.md", "content": text}), "a path with .. was not asked")
@@ -2873,7 +2883,7 @@ def check_record_hook(tmp):
     def gate(call, code=0, says="", tool=None, **more):
         x = subprocess.run([sys.executable, "-B", str(tool or BIN / "route-gate")], capture_output=True, timeout=TIMEOUT,
                            env=dict(env, **more), input=json.dumps(call).encode("utf-8"))
-        err = x.stderr.decode("utf-8", "replace")
+        err = printed(x.stderr)
         need(x.returncode == code and says in err and not x.stdout and (says or not err), f"exit {x.returncode}: {tail(err)}")
         return err
     # a role without a task: held back once, naming bin/brief; what is held back is not recorded
@@ -2977,7 +2987,7 @@ def record_compiled(tmp):
 
     def gate(call, tool=BIN / "route-gate"):
         x = subprocess.run([sys.executable, "-B", str(tool)], capture_output=True, timeout=TIMEOUT, env=env, input=json.dumps(call).encode("utf-8"))
-        return x.returncode, x.stderr.decode("utf-8", "replace")
+        return x.returncode, printed(x.stderr)
     gate(r.call("call", "z1"))
     made = [p for p in tmp.rglob("record*.pyc")]
     need(len(made) == 1, f"compiled copies: {made}")
@@ -3022,7 +3032,7 @@ def record_long_texts(tmp):
         x = subprocess.run([sys.executable, "-B", str(tmp / "long.py"), str(BIN / "record")], capture_output=True, timeout=90)
     except subprocess.TimeoutExpired:
         need(False, "the search of a long text does not end")
-    need(x.returncode == 0, f"long texts: {tail(x.stderr.decode('utf-8', 'replace'))}")
+    need(x.returncode == 0, f"long texts: {tail(printed(x.stderr))}")
     r = Recorder(tmp)
     r.task("demo", "Demo thing")
     r.start("a1", prompt="Task file: agent/tasks/demo.md, Step 1.\n" + "-" * 400000, at=4102473600)
@@ -3321,7 +3331,7 @@ def record_plain_files(tmp):
                     x = subprocess.run([sys.executable, "-B", *args], capture_output=True, timeout=90)
                 except subprocess.TimeoutExpired:
                     need(False, f"a {kind} at {name} hangs")
-                need(x.returncode == 0, f"a {kind} at {name}: {tail((x.stdout + x.stderr).decode('utf-8', 'replace'))}")
+                need(x.returncode == 0, f"a {kind} at {name}: {tail(printed(x.stdout + x.stderr))}")
             need(aim.read_text(encoding="utf-8") == "# Task: elsewhere\n", f"written through the link {name}")
             if name == "task":   # else r.story() would itself open the link or the pipe
                 need(r.story() == ["start build 1"], f"a title read from a {kind}: {r.story()}")
@@ -3358,7 +3368,7 @@ def check_record_scripts(tmp):
     write(task, "# Task: Demo thing\nGoal: g\nDone-when: d\nPaths: a.py\nBase: x\n## Step 1: one\n## Step 2: two\nmore\n")
     rc, brief, err = py("brief", "backend", task, "--step", 2, "--copy", tree)
     need(rc == 0 and f"\nTask file: {task}, Step 2\nWork in: {tree}\n" in brief, f"the brief: exit {rc}, {brief}{tail(err)}")
-    r.start("a1", prompt=brief)
+    r.start("a1", prompt=brief.replace("\n", "\r\n"))   # as Windows prints it
     r.hands_back("a1", "VERDICT: pass")
     need(r.lines()[-1]["step"] == 2 and [e["branch"] for e in r.lines() if e["e"] == "place"] == ["feat/demo"], f"from a brief: {r.lines()}")
     one = tmp / "one.md"
@@ -3552,7 +3562,7 @@ def check_record_scripts(tmp):
         made.write_bytes(made.read_bytes()[:200])
     for args in (("run-checks", "--repo", tree, good), ("stages", "main..HEAD", "--project", tree)):
         x = subprocess.run([sys.executable, str(pb / "bin" / args[0]), *map(str, args[1:])], capture_output=True, env={**os.environ, **env}, timeout=TIMEOUT)
-        need(x.returncode == 0, f"{args[0]} beside damaged copies: {tail((x.stdout + x.stderr).decode('utf-8', 'replace'))}")
+        need(x.returncode == 0, f"{args[0]} beside damaged copies: {tail(printed(x.stdout + x.stderr))}")
     need([e["e"] for e in new(n)] == ["start", "end", "due"] and not records(tmp / "faults"), f"beside damaged copies: {new(n)}")
     # the name of a failed check can hold a key: its reason is left out
     n = len(r.lines())
@@ -3715,7 +3725,6 @@ def check_run_checks(tmp):
 
     def checks(*args, **more):
         rc, text, err = py("run-checks", "--repo", d, *args, env={**env, **more})
-        text = text.replace("\r\n", "\n")   # Windows
         return rc, text, last_line(text) or tail(err)
 
     def when(name):
@@ -4972,7 +4981,7 @@ class GateRepo:
 
     def git(self, *args, cwd=None, **env):
         rc, out, err = run(["git", *args], cwd=cwd or self.d, env={**self.env, **env})
-        return rc, (out + err).replace("\r\n", "\n").strip()
+        return rc, (out + err).strip()
 
     def ok(self, *args, **kw):
         rc, said = self.git(*args, **kw)
@@ -5481,7 +5490,7 @@ def check_gate_setup(tmp):
     with environ(**env):
         rc, out, err = stamper(new)
         need("new  .gitignore" in out and (new / ".gitignore").read_bytes() == (PB / "templates" / "gitignore").read_bytes(), f"no .gitignore in a new project: {tail(out)}")
-        need(rc == 0 and "\ngit init (new project)\ngate: on\n" in out.replace("\r\n", "\n"), f"new-project: {rc}, {out}{err}")
+        need(rc == 0 and "\ngit init (new project)\ngate: on\n" in out, f"new-project: {rc}, {out}{err}")
         n = GateRepo.__new__(GateRepo)
         n.d, n.env = new, r.env
         need(n.ok("symbolic-ref", "HEAD") == "refs/heads/main" and not n.git("config", "gate.main")[1], "a new project does not start on main")
