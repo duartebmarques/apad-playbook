@@ -799,6 +799,39 @@ def check_route_gate(tmp):
          "a new session did not remove the state files (session and helper) older than 14 days")
 
 
+# run a tool and end its process the moment it has put a settings file in place
+STOP_AT_SETTINGS = """import os, runpy, sys
+real = os.replace
+def stopping(src, dst, *args, **kw):
+    real(src, dst, *args, **kw)
+    if str(dst).endswith("settings.local.json"):
+        os._exit(9)
+os.replace = stopping
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def check_route_gate_install(tmp):
+    """bin/route-gate --install lists its settings file in the repository's info/exclude before it writes it, so a
+    stopped run leaves nothing in git's status; a hook on already without that line gets it."""
+    d, stopper = tmp / "install-stopped", tmp / "stop_at_settings.py"
+    d.mkdir()
+    git(d, "init", "-q")
+    git(d, "config", "core.excludesFile", str(tmp / "none"))  # the user's own ignore file must not hide the fault
+    write(stopper, STOP_AT_SETTINGS)
+    rc, out, err = run([sys.executable, "-B", stopper, BIN / "route-gate", "--install", d])
+    need(rc == 9 and (d / ".claude" / "settings.local.json").is_file(),
+         f"install: the run was not stopped after the settings file: exit {rc} {tail(out)} {tail(err)}")
+    seen = lambda: run(["git", "-C", d, "status", "--porcelain", "--untracked-files=all"])[1]
+    need(seen() == "", f"install: after a run stopped at the settings file git shows: {tail(seen())}")
+    ex = d / ".git" / "info" / "exclude"
+    ex.write_bytes(b"")
+    rc, out, err = py("route-gate", "--install", d)
+    need(rc == 0 and out.startswith("route-gate: already on") and seen() == "",
+         f"install: on already, the line missing: exit {rc} {tail(out)}; git shows {tail(seen())}")
+
+
 def check_wait_guard(tmp):
     """bin/route-gate refuses every self-matching `pgrep -f` wait (SG8), for the coordinator and helpers alike."""
     env = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"), LOCALAPPDATA=str(tmp / "state"), CLAUDE_PROJECT_DIR="")
@@ -5365,6 +5398,7 @@ CHECKS = [
     ("update-edges", check_update_edges),
     ("update-guards", check_update_guards),
     ("update-ignore", check_update_ignore),
+    ("route-gate-install", check_route_gate_install),
     ("gate-commits", check_gate_commits),
     ("gate-places", check_gate_places),
     ("gate-keys", check_gate_keys),

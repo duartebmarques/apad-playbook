@@ -1489,11 +1489,25 @@ def install(folder):
                         if isinstance(h, dict) and "route-gate" in str(h.get("command", ""))), None) for event in EVENTS}
     odd = next((f'"hooks" of entry {n} in "{event}" is not a list' for event in EVENTS for n, e in enumerate(hooks.get(event, []), 1)
                 if isinstance(e, dict) and not isinstance(e.get("hooks", []), list)), "")
-    if all(own.values()):
-        print(f"route-gate: already on in {rel}")
-    elif odd:
+    on = all(own.values())
+    if not on and odd:
         print(f'route-gate: {path} is not usable: {odd}: fix it first; nothing written', file=sys.stderr)
         return 2
+    # before the settings file, so a run stopped between the two leaves nothing in git's status; also where on already
+    git = lambda *a: subprocess.run(["git", "-C", folder, *a], capture_output=True, text=True)
+    try:
+        top = git("rev-parse", "--show-toplevel").stdout.strip()
+        mine = top and os.path.realpath(top) == os.path.realpath(folder)  # never a parent repository's exclude
+        if mine and git("check-ignore", "-q", rel).returncode != 0:
+            ex = git("rev-parse", "--git-path", "info/exclude").stdout.strip()
+            ex = ex if os.path.isabs(ex) else os.path.join(folder, ex)
+            os.makedirs(os.path.dirname(ex), exist_ok=True)
+            with open(ex, "a", encoding="utf-8") as f:
+                f.write("\n.claude/settings.local.json\n")
+    except OSError:
+        pass  # no git: nothing to ignore
+    if on:
+        print(f"route-gate: already on in {rel}")
     else:
         script = os.path.abspath(__file__).replace("\\", "/")
         new = {"type": "command", "command": f'"{sys.executable}" "{script}"'.replace("\\", "/")}
@@ -1513,18 +1527,6 @@ def install(folder):
             os.chmod(tmp, mode)
         os.replace(tmp, path)
         print(f"route-gate: switched on in {rel}")
-    git = lambda *a: subprocess.run(["git", "-C", folder, *a], capture_output=True, text=True)
-    try:
-        top = git("rev-parse", "--show-toplevel").stdout.strip()
-        own = top and os.path.realpath(top) == os.path.realpath(folder)  # never a parent repository's exclude
-        if own and git("check-ignore", "-q", rel).returncode != 0:
-            ex = git("rev-parse", "--git-path", "info/exclude").stdout.strip()
-            ex = ex if os.path.isabs(ex) else os.path.join(folder, ex)
-            os.makedirs(os.path.dirname(ex), exist_ok=True)
-            with open(ex, "a", encoding="utf-8") as f:
-                f.write("\n.claude/settings.local.json\n")
-    except OSError:
-        pass  # no git: nothing to ignore
     return 0
 
 
