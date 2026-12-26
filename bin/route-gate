@@ -34,7 +34,10 @@ other force-push, deletion of a remote branch or tag, rewriting of history, and 
 to read -> ask (passed: a `git push` that deletes branches of a named remote, when main, master or a branch named by
 "integration" in the agent/guards.json committed on one of these holds each one's tip there, as last fetched, none is
 an integration branch, looks like a release or has a tag's name, and every other git command beside it keeps the refs;
-no such branch known here, or a fetch in the same command: ask. What the remote got since the last fetch is not seen);
+no such branch known here, or a fetch in the same command: ask. What the remote got since the last fetch is not seen.
+Passed too: a push that only deletes branches of origin whose tips a local branch or tag holds, when git's record here
+shows only pushes for each, not a fetch (which may be a colleague's work), and the command holds beside it only pushes to
+origin, `git branch -d` of other branches, `cd` and programs that print);
 AU3 an edit that adds a permission (an `- allowed:` line of agent/RULES.md, an entry of "permissions" in
 agent/guards.json, of any repository) by an editor tool or a shell command -> ask, any other edit of these files passes
 (see "Permissions written" below);
@@ -255,8 +258,9 @@ ROWS = [
      "except": r"^git push\b.*\s(--dry-run|-[46dfquv]*n\w*)(\s|$)",
      "lifted_by": "nothing-lost",
      "seen": "this command deletes a branch or tag on the remote", "why": _REWRITE_WHY,
-     "instead": "leave it there and name it in your report, or let the user approve the deletion (a branch whose commits the "
-                "integration branch holds, as last fetched, is deleted unasked by a `git push <remote> --delete <branch>` of its own)"},
+     "instead": "leave it there and name it in your report, or let the user approve the deletion (run alone, `git push origin --delete "
+                "<branch>` is not asked when the integration branch holds its commits, as last fetched, or a local branch or tag "
+                "does and the branch was only ever pushed from this clone)"},
     {"id": "CO6", "name": "history rewrite", "action": "ask",
      "pattern": r"^git(-| )filter-(branch|repo)\b", "except": r"\s(--analyze|--dry-run|--help|--version|-h)(\s|$)",
      "seen": "this command rewrites the history", "why": _REWRITE_WHY,

@@ -1471,7 +1471,8 @@ def check_guard_permission(tmp):
 
 
 def check_guard_deletion(tmp):
-    """Deleting a remote branch passes only when nothing is lost: an integration branch of the remote holds its tip."""
+    """Deleting a remote branch passes only when nothing is lost: an integration branch of the remote holds its tip, or
+    a branch or tag here does and the branch was only ever pushed from here."""
     proj = tmp / "proj"
     need(run(["git", "init", "-q", "-b", "main", proj], env=GIT_ENV)[0] == 0, "git init failed")
     write(proj / "agent" / "guards.json", json.dumps({"integration": ["next"]}))
@@ -1520,6 +1521,52 @@ def check_guard_deletion(tmp):
         need(verdict(cmd) == "ask remote deletion", f"a deletion to ask about: {cmd!r}: {verdict(cmd)!r}")
     for cmd in ("git push origin --delete main", "git push origin :stable", "git push origin --delete merged next"):
         need("deny integration branch" in verdict(cmd), f"{cmd!r}: {verdict(cmd)!r}")
+    # held here: by a branch or a tag, for branches that this repository itself pushed (a real push, for git's own record)
+    hub = tmp / "hub.git"
+    need(run(["git", "init", "-q", "--bare", hub], env=GIT_ENV)[0] == 0, "git init --bare failed")
+    git(proj, "remote", "set-url", "origin", str(hub))
+
+    def own(name, base="origin/merged", new=True):
+        git(proj, "checkout", "-q", "--detach", base)
+        if new:
+            need(run(["git", "-C", proj, "commit", "-q", "--allow-empty", "-m", name], env=GIT_ENV)[0] == 0, "git commit failed")
+        git(proj, "push", "-q", "origin", f"HEAD:refs/heads/{name}")
+    own("mine")
+    git(proj, "branch", "mine", "origin/mine")
+    own("kept")
+    git(proj, "tag", "backup", "origin/kept")
+    own("lost")
+    own("trunk")
+    git(proj, "branch", "held-trunk", "origin/trunk")
+    own("shared")
+    git(proj, "branch", "shared", "origin/shared")
+    git(proj, "checkout", "-q", "shared")
+    need(run(["git", "-C", proj, "commit", "-q", "--allow-empty", "-m", "a colleague's"], env=GIT_ENV)[0] == 0, "git commit failed")
+    git(proj, "update-ref", "-m", "fetch origin: fast-forward", "refs/remotes/origin/shared", "HEAD")
+    git(proj, "checkout", "-q", "--detach", "origin/merged")
+    for cmd in ("git push origin --delete mine", "git push origin :mine", "git push origin --delete kept", "git push origin --delete mine kept merged",
+                f"cd {word(proj)} && git push origin --delete mine 2>&1 | tail -1", "git push origin main && git push origin --delete mine; git status",
+                "git branch -D shared; git push origin --delete mine", "git branch -D mine; git push origin --delete kept"):
+        need(verdict(cmd) == "", f"a deletion of an own branch held here: {cmd!r}: {verdict(cmd)!r}")
+    for cmd in ("git push origin --delete lost", "git push origin --delete mine lost", "git push origin --delete shared", "git push origin --delete unmerged", "git push origin --delete trunk",
+                "git push origin HEAD:other :mine", "git branch -D mine; git push origin --delete mine", "git push origin --delete mine; git branch -D Mine", "git branch -D $b; git push origin --delete mine",
+                "git push . :mine; git push origin --delete mine", "git commit --amend -m x; git push origin --delete mine", "git tag -d backup; git push origin --delete kept",
+                "gh pr merge --delete-branch; git push origin --delete mine", "echo x > .git/refs/heads/mine; git push origin --delete mine"):
+        need(verdict(cmd) == "ask remote deletion", f"a deletion to ask about, held here or not: {cmd!r}: {verdict(cmd)!r}")
+    git(proj, "remote", "add", "other", str(hub))
+    git(proj, "push", "-q", "other", "mine:mine")
+    need(verdict("git push other --delete mine") == "ask remote deletion", "another remote than the own one was not asked")
+    # the push goes to another repository than the session's, whose own file names an integration branch
+    nested = tmp / "nested"
+    need(run(["git", "clone", "-q", "-c", "core.autocrlf=false", hub, nested], env=GIT_ENV)[0] == 0, "git clone failed")
+    git(nested, "checkout", "-q", "-B", "main", "origin/mine")
+    write(nested / "agent" / "guards.json", json.dumps({"integration": ["line"]}))
+    commit_all(nested)
+    git(nested, "push", "-q", "origin", "HEAD:main")
+    need(run(["git", "-C", nested, "commit", "-q", "--allow-empty", "-m", "ahead"], env=GIT_ENV)[0] == 0, "git commit failed")
+    git(nested, "push", "-q", "origin", "HEAD:refs/heads/line", "HEAD:refs/heads/topic2")
+    need(verdict("git push origin --delete topic2", nested) == "" and verdict("git push origin --delete line", nested) == "ask remote deletion", "another repository's integration branch")
+    git(proj, "remote", "set-url", "origin", "https://example.test/o/r.git")
     # what a command can write here makes no branch a holder: the file in the working tree and origin/HEAD
     guards = proj / "agent" / "guards.json"
     kept = guards.read_text(encoding="utf-8")

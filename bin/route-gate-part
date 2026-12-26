@@ -327,11 +327,41 @@ def adds_permission(path, inp, cmd, lines, control, cwd, root):
 
 
 # ---- a deletion that loses nothing
+# beside these no local branch or tag moves; `git branch -d` is looked at by name
+KEEPS_REFS = r"(cd|echo|printf|true|:|cat|head|tail|grep|ls|pwd|sleep)( |$)|git (status|log|diff|show|rev-parse|rev-list|ls-remote|ls-files|merge-base|push)\b"
+
+
+def left_here(lines):
+    """The names of local branches the command deletes, in small letters; None when it may move or delete others."""
+    names = set()
+    for x in lines:
+        if x.wrapped or any(t != "/dev/null" for t in x.targets):
+            return None
+        if x.words[:2] == ["git", "push"]:
+            if gate.push_words(x.words)[1] != "origin":  # `git push . :topic` deletes the branch here
+                return None
+        elif re.match(r"git branch -[dD] ", x.text):
+            if not all(re.match(r"\w[\w./@+-]*$", w) for w in x.words[3:]):
+                return None
+            names.update(w.lower() for w in x.words[3:])
+        elif not re.match(KEEPS_REFS, x.text):
+            return None
+    return names
+
+
+def pushed_from_here(d, ref):
+    """True when each step of this remote branch that git recorded here is a push of this repository. A fetched one is
+    somebody else's work, or was changed elsewhere."""
+    steps = (gate.git_out(d, "log", "-g", "--format=%gs", ref, "--") or "").split("\n")
+    return all(s == "update by push" for s in steps)
+
+
 def nothing_lost(ln, lines, control, cwd, root, named):
-    """True when this push only deletes branches whose tip, as last fetched, an integration branch holds: main, master
-    or one the project names in the file committed there. What the working tree or origin/HEAD says only adds to what may
-    not be deleted, since a command can write both; unsure is False. Another holder does not count: it may be
-    gone there since the last fetch."""
+    """True when this push only deletes branches whose tip, as last fetched, is held by an integration branch (main, master
+    or one the project names in the file committed there), or, on origin, for a branch only ever pushed from here, by a
+    local branch or tag that the command leaves alone. What the working tree or origin/HEAD says only adds to what may
+    not be deleted, since a command can write both; unsure is False. Another branch of the remote does not count: it may
+    be gone there since the last fetch."""
     pushes = [x for x in lines if x.words[:2] == ["git", "push"]]
     if ln not in pushes or ln.wrapped or any(re.search(r"\bGIT_\w+=", x.text) or x.words[:1] == ["git"] and not re.match(gate.SAME_BRANCH + r"|git branch -[dD] ", x.text) for x in lines):
         return False
@@ -344,7 +374,8 @@ def nothing_lost(ln, lines, control, cwd, root, named):
     deleted = {b for x in pushes for b in gone[x]}
     if not gone[ln] or {*gate.INTEGRATION, *named} & deleted or not all(re.match(r"\w[\w./@#+-]*$", b) and not re.match(r"(refs|tags)/", b) for b in deleted):
         return False
-    remote = gate.push_words(ln.words)[1]
+    _, remote, refs, _ = gate.push_words(ln.words)
+    only_deletes = len(gone[ln]) == len(refs)
     d = gate.folder_of(ln, lines, control, cwd)
     if not d or not re.match(r"\w[\w.-]*$", remote):
         return False
@@ -362,11 +393,16 @@ def nothing_lost(ln, lines, control, cwd, root, named):
         return False
     refs = [r.split(" ") for r in (gate.git_out(d, "for-each-ref", "--format=%(refname) %(objectname)", base, "refs/tags/") or "").split("\n")]
     tips = dict(r for r in refs if len(r) == 2)
+    left = left_here(lines) if only_deletes and any(base + b in tips for b in shared) else None
     for b in gone[ln]:
         if base + b not in tips or "refs/tags/" + b in tips:
             return False
-        holders = (gate.git_out(d, "for-each-ref", "--format=%(refname)", "--contains", tips[base + b], base) or "").split("\n")
-        if not {base + x for x in holding} & set(holders):
+        holders = (gate.git_out(d, "for-each-ref", "--format=%(refname)", "--contains", tips[base + b], base, "refs/heads/", "refs/tags/") or "").split("\n")
+        if {base + x for x in holding} & set(holders):
+            continue
+        here = [h for h in holders if re.match(r"refs/(heads|tags)/", h) and h.replace("refs/heads/", "", 1).lower() not in (left or ())]
+        # the repository pushed to may be another than the session's, with integration branches of its own
+        if left is None or not here or not pushed_from_here(d, base + b) or b in gate.committed_guards(checkout(d))[2]:
             return False
     return True
 
