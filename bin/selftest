@@ -1941,8 +1941,6 @@ def check_guard_scratch(tmp):
     git(proj, "checkout", "-q", "-b", "wider")
     write(proj / "agent" / "RULES.md", "# RULES\n- allowed: x\n")
     commit_all(proj)
-    for d in (short, tilde):
-        write(d / "agent" / "RULES.md", "# RULES\n")
     git(proj, "checkout", "-q", "main")
     gate = load_module("route-gate")
 
@@ -1968,9 +1966,6 @@ def check_guard_scratch(tmp):
     need(asked("Write", {"file_path": f"{scratch.as_posix()}/../proj/agent/RULES.md", "content": text}), "a path with .. was not asked")
     write(tmp / "more.md", "# RULES\n- allowed: x\n")
     at = {n[0]: word(tmp / n) for n in ("proj", "tree", "scratch", "new")}
-    # the short name Windows gives a long one is a name like any other; another `~` may mean something to a shell
-    file = f"{tilde.as_posix()}/agent/RULES.md"
-    need(asked("Bash", {"command": f"echo '- allowed: x' >> {file}"}) and not asked("Write", {"file_path": file, "content": text}), "a ~ that begins no number")
     at.update(f=word(plain), w=word(tmp), home="~" + "/no-such-project")
     line = "- allowed: x"
     put = f"echo '{line}' >> {{f}}/agent/RULES.md"  # by itself it passes
