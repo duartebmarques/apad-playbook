@@ -11,15 +11,16 @@ The reader uses the product, did not follow its making, and gives it one minute 
 6. Read each line alone, as someone who missed the last three months. Unclear what to expect or where: rewrite. Clear without its second half: cut that half.
 
 ## Frames
-| Kind | Frame |
-|---|---|
-| Added | **<name on the screen>:** <what you can do or see now>. |
-| Changed | **<name>** now <new behaviour>. Add "before: <old>" only if the user must unlearn it. |
-| Renamed | *<old>* is now *<new>*. All renames in one line. |
-| Fixed | <the thing> <works as it should>, in the words of who met the fault: the result, since a fault read alone looks like one of this version. |
-| Removed | <name> is gone. Use <what instead>. |
-| After updating | <Do this>, as an order, with where to click. |
-A line is one sentence. A second one is only for a step the user must take, or a warning.
+Every entry has one shape: `**<summary>:** <description>.` The summary, two to five words, tells someone who reads nothing else what the entry is about. The description says in one short sentence what is different for them.
+| Kind | Summary | Example |
+|---|---|---|
+| Added | the new thing | **Entry menu:** rename, open the folder or close, behind the dots. |
+| Changed | Improved, simpler or faster <thing or flow> | **Improved sync:** your other open devices get a change within about a minute. |
+| Renamed | New names | **New names:** *<old>* is now *<new>*. All in one entry. |
+| Fixed | the thing or flow | **Export:** works with spaces in names. Say the result: a fault read alone looks like one of this version. |
+| Removed | <name> removed | **<Name> removed:** use <what instead>. |
+| After updating | none: an order | Reload other open pages once. |
+Add "before: <old>" only if the user must unlearn it. A second sentence is only for a step the user must take, or a warning.
 
 ## Always say, even if it makes a line longer
 What leaves the user's computer or becomes visible to others, what costs money, what is deleted or cannot be undone, and how to say no. Name a protection's limit.
@@ -29,8 +30,8 @@ What leaves the user's computer or becomes visible to others, what costs money, 
 |---|---|---|
 | how it works inside, timings, limits | the user cannot act on it | the effect |
 | "if", "unless", "while", more than one in a line | nobody holds two conditions | the usual case; the rest in the help |
-| a slogan as the name ("A place to come back to") | says nothing, cannot be found | the name on the screen |
-| "improved", "better", "smarter", "various fixes" | nothing to expect | what is different, or no line |
+| a slogan as the summary ("A place to come back to") | says nothing, cannot be found | the thing or flow, by its name on the screen |
+| "improved" or "better" with nothing after it, "various fixes" | nothing to expect | Improved <thing>: and what is different |
 | the team's words, ids, file names | unknown to the reader | the word on the screen |
 | the story of the fault or of the work | past, not theirs | the result |
 | a tour of every button | that is the manual | the one thing it is for |
@@ -38,11 +39,11 @@ What leaves the user's computer or becomes visible to others, what costs money, 
 
 ## Before and after
 - "**What you can do with an entry is one press away**, on the dots beside it: rename it, open its folder, or close it. An entry you close moves to the history, where you can open it again."
-  -> "**Entry menu**, behind the dots: rename, open the folder, or close."
+  -> "**Entry menu:** rename, open the folder or close, behind the dots."
 - "**Your devices keep up with each other.** With sync on, a note is on the others within about a minute while the app is open there, and a new window waits up to 5 seconds for the latest."
-  -> "**Sync** now reaches your other open devices within about a minute."
+  -> "**Improved sync:** your other open devices get a change within about a minute."
 - "Fixed a bug where the export failed when a name had a space."
-  -> "Export works with spaces in names."
+  -> "**Export:** works with spaces in names."
 
 ## Size
 Ten to fifteen lines, read in a minute. More: merge, or cut from the end of each section. A tool's limit on length is the last net, no goal: a short line can still be unclear, so step 6 decides.
