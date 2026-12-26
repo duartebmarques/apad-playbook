@@ -328,62 +328,147 @@ def adds_permission(path, inp, cmd, lines, control, cwd, root):
 
 # ---- a deletion that loses nothing
 # beside these no local branch or tag moves; `git branch -d` is looked at by name
-KEEPS_REFS = r"(cd|echo|printf|true|:|cat|head|tail|grep|ls|pwd|sleep)( |$)|git (status|log|diff|show|rev-parse|rev-list|ls-remote|ls-files|merge-base|push)\b"
+KEEPS_REFS = r"(cd|echo|printf|true|:|cat|head|tail|tee|grep|ls|pwd|sleep)( |$)|git (status|log|diff|show|rev-parse|rev-list|ls-remote|ls-files|merge-base|push)\b"
+MOVES_FORWARD = r"git (add|worktree|merge|commit(?!.* --amend)|(checkout|switch)(?!.* -\w*[BC]))\b"  # no branch loses a commit
+DELETES_HERE = r"git branch\b(?=.* (-\w*[dD]\w*|--delete)( |$))"
+PLAIN_NAME = r"(?!_$)\w[\w./@+-]*$"
+
+
+def harmless_file(name, lines):
+    """True when writing this file surely moves no branch: nowhere, or a .log or .txt in a command that names no .git."""
+    return name.lower() in ("/dev/null", "$null", "nul") or \
+        bool(re.match(r"[\w./-]+\.(log|txt)$", name)) and not any(".git" in w for x in lines for w in (x.text, *x.before))
+
+
+def deleted_here(x):
+    """The names after a `git branch -d`, None when the text does not tell them."""
+    names = [w for w in x.words[2:] if w[:1] != "-"]
+    return names if all(re.match(PLAIN_NAME, w) for w in names) else None
 
 
 def left_here(lines):
     """The names of local branches the command deletes, in small letters; None when it may move or delete others."""
     names = set()
     for x in lines:
-        if x.wrapped or any(t != "/dev/null" for t in x.targets):
+        files = x.targets + [w for w in x.words[1:] if x.words[0] == "tee" and w[:1] != "-"]
+        if x.wrapped or not all(harmless_file(f, lines) for f in files):
             return None
         if x.words[:2] == ["git", "push"]:
             if gate.push_words(x.words)[1] != "origin":  # `git push . :topic` deletes the branch here
                 return None
-        elif re.match(r"git branch -[dD] ", x.text):
-            if not all(re.match(r"\w[\w./@+-]*$", w) for w in x.words[3:]):
+        elif re.match(DELETES_HERE, x.text):
+            if deleted_here(x) is None:
                 return None
-            names.update(w.lower() for w in x.words[3:])
+            names.update(w.lower() for w in deleted_here(x))
         elif not re.match(KEEPS_REFS, x.text):
             return None
     return names
 
 
 def pushed_from_here(d, ref):
-    """True when each step of this remote branch that git recorded here is a push of this repository. A fetched one is
-    somebody else's work, or was changed elsewhere."""
-    steps = (gate.git_out(d, "log", "-g", "--format=%gs", ref, "--") or "").split("\n")
-    return all(s == "update by push" for s in steps)
+    """True when git's record here of this remote branch begins with the push that made it. One that was there before is
+    somebody else's: a fetch begins the record, or a push over a commit that a clone brought. git shows that older commit
+    only in the file; a record that is not there or has lost its beginning is False."""
+    path = gate.git_out(d, "rev-parse", "--git-path", "logs/" + ref)
+    first = gate.text_of(os.path.join(d, path)).split("\n")[0] if path else ""
+    return bool(re.match(r"0{40,64} [0-9a-f]{40,64} .*\tupdate by push$", first))
+
+
+def held_elsewhere(ln, lines, control, cwd):
+    """True when each local branch this `git branch -D` deletes is not there, or has its tip held by a branch or tag that the
+    command leaves alone: a local one, or one of a remote as last fetched. Beside a git command that may move or
+    prune them only main, master and the integration branches named there count, on a remote. Unsure is False."""
+    names, d = deleted_here(ln), gate.folder_of(ln, lines, control, cwd)
+    if ln.wrapped or not names or not d or any(re.search(r"\bGIT_\w+=", x.text) for x in lines):
+        return False
+    gone, still = set(), True
+    for x in lines:
+        if re.match(DELETES_HERE, x.text):
+            more = deleted_here(x)
+            still &= more is not None
+            gone.update("refs/heads/" + n.lower() for n in more or ())
+        elif x.words[:2] == ["git", "push"]:
+            flags, remote, refs, _ = gate.push_words(x.words)
+            still &= "--prune" not in flags and "--mirror" not in flags and remote != "."
+            gone.update(f"refs/remotes/{remote}/{gate.plain(r.lstrip('+:'))}".lower() for r in refs if "--delete" in flags or r[:1] == ":")
+        elif x.words[:1] in (["git"], ["gh"]):
+            still &= bool(re.match(KEEPS_REFS + "|" + MOVES_FORWARD, x.text))
+    shared = "|".join(map(re.escape, {"main", "master", *gate.committed_guards(checkout(d), ("main", "master"))[2]}))
+    for name in names:
+        tip = gate.git_out(d, "rev-parse", "-q", "--verify", f"refs/heads/{name}^{{commit}}")
+        if not tip:
+            continue
+        holders = (gate.git_out(d, "for-each-ref", "--format=%(refname)", "--contains", tip, "refs/heads/", "refs/tags/", "refs/remotes/") or "").split("\n")
+        if not any(h and h.lower() not in gone and not re.match(r"refs/remotes/[^/]+/HEAD$", h) and
+                   (still or re.match(rf"refs/remotes/[^/]+/({shared})$", h)) for h in holders):
+            return False
+    return True
+
+
+def leased_deletion(ln, *facts):
+    """nothing_lost() for a push that is also a force-push, by its lease."""
+    return ln.words[:2] == ["git", "push"] and "--force" in gate.push_words(ln.words)[0] and nothing_lost(ln, *facts)
+
+
+def quoted(path):
+    """A path for a command line that bash and PowerShell read alike."""
+    path = path.replace("\\", "/")
+    return path if re.match(r"[\w./:-]+$", path) else f'"{path}"'
+
+
+def leased_way(ln, lines, control, cwd, root, named):
+    """What a refused deletion says when it would pass alone and with a lease: that command. '' when it would not."""
+    d = ln.words[:2] == ["git", "push"] and gate.folder_of(ln, lines, control, cwd)
+    flags, remote, refs, _ = gate.push_words(ln.words) if d else ((), "", [], [])
+    names = [gate.plain(re.sub(r"^:?(heads/)?", "", r)) for r in refs if "--delete" in flags or r[:1] == ":"]
+    if remote != "origin" or not names or len(names) != len(refs) or not all(re.match(PLAIN_NAME, n) for n in names) or \
+            {*gate.INTEGRATION, *named} & set(names):  # these are refused without asking git
+        return ""
+    tips = [gate.git_out(d, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{n}^{{commit}}") for n in names]
+    if not all(tips):
+        return ""
+    at = "" if os.path.realpath(d) == os.path.realpath(cwd) else f"-C {quoted(d)} "
+    cmd = f"git {at}push {' '.join(f'--force-with-lease={n}:{t}' for n, t in zip(names, tips))} origin {' '.join(':' + n for n in names)}"
+    alone, blocks = gate.read_command(cmd)
+    if not nothing_lost(alone[0], alone, blocks, cwd, root, named):
+        return ""
+    return {"seen": "this command deletes a branch on the remote whose commits are held here, without saying which commit it may delete",
+            "why": "A commit added there since the last fetch would be lost", "way": True,
+            "instead": f"run `{cmd}` alone, which is not asked: git refuses it when the branch has moved"}
 
 
 def nothing_lost(ln, lines, control, cwd, root, named):
     """True when this push only deletes branches whose tip, as last fetched, is held by an integration branch (main, master
-    or one the project names in the file committed there), or, on origin, for a branch only ever pushed from here, by a
-    local branch or tag that the command leaves alone. What the working tree or origin/HEAD says only adds to what may
+    or one the project names in the file committed there), or, on origin, for a branch first pushed from here, by a
+    local branch or tag that the command leaves alone, and the push has a lease on that very tip. What the working tree or origin/HEAD says only adds to what may
     not be deleted, since a command can write both; unsure is False. Another branch of the remote does not count: it may
     be gone there since the last fetch."""
     pushes = [x for x in lines if x.words[:2] == ["git", "push"]]
-    if ln not in pushes or ln.wrapped or any(re.search(r"\bGIT_\w+=", x.text) or x.words[:1] == ["git"] and not re.match(gate.SAME_BRANCH + r"|git branch -[dD] ", x.text) for x in lines):
+    if ln not in pushes or ln.wrapped or any(re.search(r"\bGIT_\w+=", x.text) or x.words[:1] == ["git"] and not re.match(gate.SAME_BRANCH + "|" + DELETES_HERE, x.text) for x in lines):
         return False
     gone = {}
     for x in pushes:  # what any push of the command deletes does not stay
         flags, remote, refs, _ = gate.push_words(x.words)
         gone[x] = [gate.plain(re.sub(r"^:?(heads/)?", "", r)) for r in refs if "--delete" in flags or r[:1] == ":"]
-        if x is ln and (flags - {"--delete", "--quiet", "--verbose", "--progress", "--no-progress", "--porcelain", "--atomic"} or "-c" in x.words):
+        if x is ln and (flags - {"--delete", "--force", "--quiet", "--verbose", "--progress", "--no-progress", "--porcelain", "--atomic"} or "-c" in x.words):
             return False
     deleted = {b for x in pushes for b in gone[x]}
     if not gone[ln] or {*gate.INTEGRATION, *named} & deleted or not all(re.match(r"\w[\w./@#+-]*$", b) and not re.match(r"(refs|tags)/", b) for b in deleted):
         return False
-    _, remote, refs, _ = gate.push_words(ln.words)
+    flags, remote, refs, leases = gate.push_words(ln.words)
     only_deletes = len(gone[ln]) == len(refs)
+    if "--force" in flags and (not only_deletes or any(re.match(r"--force(?!-with-lease=[^:]+:)|-\w*f", w) for w in ln.words)):
+        return False
+    leases = {gate.plain(b): tip for b, tip in leases}
     d = gate.folder_of(ln, lines, control, cwd)
     if not d or not re.match(r"\w[\w.-]*$", remote):
         return False
     base = f"refs/remotes/{remote}/"
     settings = [x.split(" ", 1) for x in (gate.git_out(d, "config", "--get-regexp", rf"^remote\.{re.escape(remote)}\.") or "").split("\n")]
     values = {k.rsplit(".", 1)[-1]: [v for n, *v in settings if n == k] for k, *_ in settings}
-    # the branches known here must be those of the one address it pushes to
-    if len(values.get("url", [])) != 1 or values.get("pushurl", values["url"]) != values["url"] or \
+    # the branches known here must be those of the one address it pushes to; git tells it with its url.<base>.pushInsteadOf
+    to, url = (gate.git_out(d, "remote", "get-url", *push, "--all", remote) for push in (["--push"], []))
+    if not url or "\n" in url or to != url or \
             not all(re.match(rf"\+?refs/heads/(\S+):{re.escape(base)}\1$", "".join(v)) for v in values.get("fetch", [[]])):
         return False
     default = (gate.git_out(d, "symbolic-ref", "-q", base + "HEAD") or "").replace(base, "", 1)
@@ -402,7 +487,7 @@ def nothing_lost(ln, lines, control, cwd, root, named):
             continue
         here = [h for h in holders if re.match(r"refs/(heads|tags)/", h) and h.replace("refs/heads/", "", 1).lower() not in (left or ())]
         # the repository pushed to may be another than the session's, with integration branches of its own
-        if left is None or not here or not pushed_from_here(d, base + b) or b in gate.committed_guards(checkout(d))[2]:
+        if left is None or not here or leases.get(b) != tips[base + b] or not pushed_from_here(d, base + b) or b in gate.committed_guards(checkout(d))[2]:
             return False
     return True
 
@@ -432,17 +517,22 @@ def unattended_file(root):
 
 
 def unattended(root):
-    """Until when nobody answers in this project, in words: a local time, or the command that ends it; '' when
-    somebody does. Raises when it cannot be told."""
+    """Until when nobody answers in this project, in words: a local time, or "it is ended"; '' when somebody does.
+    Raises when it cannot be told."""
     path = unattended_file(root)
     if not os.path.exists(path):
         return ""
     with open(path, encoding="utf-8") as f:
         end = json.load(f)["until"]
     if end is None:
-        return "`route-gate --attended`"
+        return "it is ended"
     end = float(end)
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(end)) if time.time() < end else ""
+
+
+def ending(root):
+    """The whole command that ends it, to run from any folder."""
+    return f"python3 {quoted(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'route-gate'))} --attended {quoted(checkout(root) or os.path.realpath(root or '.'))}"
 
 
 def set_unattended(args):
@@ -479,5 +569,5 @@ def set_unattended(args):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"until": end, "project": project}, f)
     os.replace(tmp, path)
-    print(f"route-gate: unattended until {unattended(folder)}, questions are refused in {project}" + ("; `route-gate --attended` ends it sooner" if timed else ""))
+    print(f"route-gate: unattended until {unattended(folder)}, questions are refused in {project}; `{ending(folder)}` ends it")
     return 0

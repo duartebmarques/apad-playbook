@@ -39,7 +39,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   --unattended [<time>]: until then, else until --attended, each question is a refusal that says so, in every worktree, nothing asked passes, wrong
   times and folders change nothing, and its end, --attended or a broken file bring the questions back;
   a remote branch is deleted unasked only when an integration branch of the remote holds its tip, as last fetched, or a
-  branch or tag here does and it was only ever pushed from here;
+  branch or tag here does, it was first pushed from here and the push has a lease on that tip, a command the question names;
+  a local branch is force-deleted unasked only when something else holds its tip;
   a new permission is asked, except in a test's own file that is plainly one: a literal path under the temp folder, there
   already, no link, no checkout with a remote, not through /proc or /dev, and nothing else in the command that could carry
   it into a project; a copied folder or glob is judged by the RULES.md and guards.json in it, a file
@@ -826,8 +827,9 @@ def check_route_gate_install(tmp):
     seen = lambda: run(["git", "-C", d, "status", "--porcelain", "--untracked-files=all"])[1]
     need(seen() == "", f"install: after a run stopped at the settings file git shows: {tail(seen())}")
     ex = d / ".git" / "info" / "exclude"
-    ex.write_bytes(b"")
+    ex.write_bytes(b"own-line")
     rc, out, err = py("route-gate", "--install", d)
+    need(ex.read_bytes() == b"own-line\n.claude/settings.local.json\n" and os.listdir(ex.parent).count("exclude") == 1 and not list(ex.parent.glob("exclude.*")), f"install: the exclude file: {ex.read_bytes()!r}")
     need(rc == 0 and out.startswith("route-gate: already on") and seen() == "",
          f"install: on already, the line missing: exit {rc} {tail(out)}; git shows {tail(seen())}")
 
@@ -947,9 +949,12 @@ GUARD_CASES = [  # (row name, commands that hit it, near misses that hit no row 
      ["git push origin --delete topic", "git push -d origin topic", "git push origin :topic", "git push --prune origin",
       "git branch -r | xargs -n 1 git push origin --delete", "gh release delete v1 --cleanup-tag --yes",
       "gh api -X DELETE repos/o/r/git/refs/heads/topic"],
-     ["git branch -D topic", "git tag -d v1", "git push origin HEAD:topic", "gh release delete v1 --yes",
+     ["git branch -d topic", "git tag -d v1", "git push origin HEAD:topic", "gh release delete v1 --yes",
       "git push --dry-run origin --delete topic", 'git commit -m "explain git push origin --delete topic"',
       "cat <<'EOF'\ngit push origin :topic\nEOF", "gh api repos/o/r/git/refs/heads/topic"]),
+    ("local branch",
+     ["git branch -D topic", "git branch -df topic", "git branch --delete --force topic", "git -C x branch -q -D a b", "git branch | xargs git branch -D"],
+     ["git branch -d topic", "git branch -f topic main", "git branch -Dr origin/topic", "git branch -M new", 'git commit -m "git branch -D topic"']),
     ("history rewrite",
      ["git filter-branch --all", "git -C x filter-repo --path a", "git-filter-repo --path a", "sudo git filter-branch -f"],
      ["git filter-repo --analyze", "grep -rn 'git filter-branch' .", "cat <<'EOF'\ngit filter-branch --all\nEOF",
@@ -1508,7 +1513,8 @@ def check_guard_permission(tmp):
 
 def check_guard_deletion(tmp):
     """Deleting a remote branch passes only when nothing is lost: an integration branch of the remote holds its tip, or
-    a branch or tag here does and the branch was only ever pushed from here."""
+    a branch or tag here does, the branch was first pushed from here and the push has a lease on that tip. A local branch
+    that alone holds its tip is asked about too."""
     proj = tmp / "proj"
     need(run(["git", "init", "-q", "-b", "main", proj], env=GIT_ENV)[0] == 0, "git init failed")
     write(proj / "agent" / "guards.json", json.dumps({"integration": ["next"]}))
@@ -1539,9 +1545,12 @@ def check_guard_deletion(tmp):
     git(proj, "branch", "unmerged", "origin/unmerged")  # held here, but by no other branch of the remote
     gate = load_module("route-gate")
 
-    def verdict(cmd, cwd=proj):
+    def tip_of(d, ref):
+        return run(["git", "-C", d, "rev-parse", "-q", "--verify", ref], env=GIT_ENV)[1].strip()
+
+    def verdict(cmd, cwd=proj, tool="Bash"):
         with environ(CLAUDE_PROJECT_DIR=str(proj)):
-            return ",".join(sorted({f"{r['action']} {r['name']}" for r in gate.find_hits("Bash", {"command": cmd}, str(cwd))[0]}))
+            return ",".join(sorted({f"{r['action']} {r['name']}" for r in gate.find_hits(tool, {"command": cmd}, str(cwd))[0]}))
     for cmd in ("git push origin --delete merged", "git push origin :merged", "git push -d origin merged", "git push -q origin :refs/heads/merged", "git push origin --delete merged feat/one", f"cd {word(proj)} && git push origin --delete merged",
                 "git branch -D merged; git push origin --delete merged 2>&1 | tail -1", "git push origin HEAD:other :merged",
                 "git push origin --delete onnext"):  # held by a branch that main's own file names
@@ -1560,7 +1569,7 @@ def check_guard_deletion(tmp):
     # held here: by a branch or a tag, for branches that this repository itself pushed (a real push, for git's own record)
     hub = tmp / "hub.git"
     need(run(["git", "init", "-q", "--bare", hub], env=GIT_ENV)[0] == 0, "git init --bare failed")
-    git(proj, "remote", "set-url", "origin", str(hub))
+    git(proj, "remote", "set-url", "origin", hub.as_posix())  # as the setting below names it
 
     def own(name, base="origin/merged", new=True):
         git(proj, "checkout", "-q", "--detach", base)
@@ -1574,24 +1583,79 @@ def check_guard_deletion(tmp):
     own("lost")
     own("trunk")
     git(proj, "branch", "held-trunk", "origin/trunk")
+    # a clone brings a colleague's branch without a record of it; a push from here then stands first in the record
+    for name in ("theirs", "fetched"):
+        git(proj, "push", "-q", "origin", f"origin/merged:refs/heads/{name}")
+        git(proj, "update-ref", "-d", f"refs/remotes/origin/{name}")
+    records = proj / ".git" / "logs" / "refs" / "remotes" / "origin" / "theirs"
+    git(proj, "update-ref", "refs/remotes/origin/theirs", "origin/merged")
+    records.unlink()
+    git(proj, "fetch", "-q", "origin", "fetched:refs/remotes/origin/fetched")
+    for name in ("theirs", "fetched"):
+        own(name, f"origin/{name}")
+        git(proj, "branch", name, f"origin/{name}")
+    need(records.read_text(encoding="utf-8").count("\n") == 1 and "update by push" in records.read_text(encoding="utf-8"), "the record of a cloned branch is not the one meant")
+    # an own branch that got a commit elsewhere, fetched and held here
     own("shared")
-    git(proj, "branch", "shared", "origin/shared")
-    git(proj, "checkout", "-q", "shared")
+    git(proj, "checkout", "-q", "-b", "shared", "origin/shared")
     need(run(["git", "-C", proj, "commit", "-q", "--allow-empty", "-m", "a colleague's"], env=GIT_ENV)[0] == 0, "git commit failed")
     git(proj, "update-ref", "-m", "fetch origin: fast-forward", "refs/remotes/origin/shared", "HEAD")
     git(proj, "checkout", "-q", "--detach", "origin/merged")
-    for cmd in ("git push origin --delete mine", "git push origin :mine", "git push origin --delete kept", "git push origin --delete mine kept merged",
-                f"cd {word(proj)} && git push origin --delete mine 2>&1 | tail -1", "git push origin main && git push origin --delete mine; git status",
-                "git branch -D shared; git push origin --delete mine", "git branch -D mine; git push origin --delete kept"):
+
+    def leased(*names, more="", at=None):
+        return f"git push {more}" + " ".join(f"--force-with-lease={n}:{at or tip_of(proj, 'origin/' + n)}" for n in names) + " origin " + " ".join(f":{n}" for n in names)
+    mine, kept = leased("mine"), leased("kept")
+    for cmd in (mine, kept, leased("shared"), leased("mine", "kept", "merged"), leased("mine", more="-q "), leased("mine", more="--delete ").replace(" :", " "),
+                f"cd {word(proj)} && {mine} 2>&1 | tail -1", f"git push origin main && {mine}; git status", f"git branch -d shared; {mine}", f"git branch -d mine; {kept}",
+                f"{mine} 2>&1 | tee log.txt", f"{mine} > out/push.log"):
         need(verdict(cmd) == "", f"a deletion of an own branch held here: {cmd!r}: {verdict(cmd)!r}")
-    for cmd in ("git push origin --delete lost", "git push origin --delete mine lost", "git push origin --delete shared", "git push origin --delete unmerged", "git push origin --delete trunk",
-                "git push origin HEAD:other :mine", "git branch -D mine; git push origin --delete mine", "git push origin --delete mine; git branch -D Mine", "git branch -D $b; git push origin --delete mine",
-                "git push . :mine; git push origin --delete mine", "git commit --amend -m x; git push origin --delete mine", "git tag -d backup; git push origin --delete kept",
-                "gh pr merge --delete-branch; git push origin --delete mine", "echo x > .git/refs/heads/mine; git push origin --delete mine"):
-        need(verdict(cmd) == "ask remote deletion", f"a deletion to ask about, held here or not: {cmd!r}: {verdict(cmd)!r}")
+    need(verdict(f"{mine} 2>$null", tool="PowerShell") == "", "PowerShell's silenced output is asked about")
+    for cmd in ("git push origin --delete mine", "git push origin :mine", "git push origin --delete mine kept", "git push origin --delete lost", "git push origin --delete mine lost", "git push origin --delete theirs",
+                "git push origin --delete unmerged", "git push origin --delete trunk"):
+        need(verdict(cmd) == "ask remote deletion", f"a deletion without a lease: {cmd!r}: {verdict(cmd)!r}")
+    for cmd in (leased("lost"), leased("mine", "lost"), leased("theirs"), leased("fetched"), leased("unmerged"), leased("trunk"), leased("mine", at=tip_of(proj, "origin/kept")), f"{mine} :kept",
+                "git push --force-with-lease=mine origin :mine", "git push --force-with-lease origin :mine", mine.replace("push ", "push --force "), mine.replace("push ", "push -f "), f"{mine} HEAD:other", f"{mine} +HEAD:other",
+                f"git branch -d mine; {mine}", f"{mine}; git branch -d Mine", f"git branch -d $b; {mine}", f"git push . :mine; {mine}", f"git commit --amend -m x; {mine}", f"git tag -d backup; {kept}",
+                f"gh pr merge --delete-branch; {mine}", f"echo x > .git/refs/heads/mine; {mine}", f"cd .git/refs/heads; echo x > a.txt; {mine}", f"echo x | tee refs/heads/mine; {mine}", f"echo x > $f; {mine}"):
+        need("ask remote deletion" in verdict(cmd), f"a deletion to ask about, held here or not: {cmd!r}: {verdict(cmd)!r}")
+    need("ask force-push" in verdict(f"{leased('merged')} +HEAD:other"), "a forced push beside a deletion that loses nothing was not asked")
+    # the question names the command that is not asked: it passes, git refuses it when the branch moved, else it deletes
+
+    def told(cmd, cwd=proj):
+        with environ(CLAUDE_PROJECT_DIR=str(proj)):
+            return "".join(re.findall(r"`(git [^`]*--force-with-lease=[^`]*)`", " ".join(r["instead"] for r in gate.find_hits("Bash", {"command": cmd}, str(cwd))[0])))
+    need(told("git push origin --delete mine") == mine and told("git worktree remove x; git push origin :mine :kept") == leased("mine", "kept"), f"the command told: {told('git push origin --delete mine')!r}")
+    need(not any(told(f"git push origin --delete {n}") for n in ("lost", "theirs", "fetched", "trunk", "unmerged", "v9", "$b")), "a command is told that would be asked")
+    far = told(f"cd {word(proj)}; git push origin --delete mine", tmp)
+    need("-C " in far and verdict(far, tmp) == "", f"the command told from another folder: {far!r}")
+    second = tmp / "second"
+    need(run(["git", "clone", "-q", hub, second], env=GIT_ENV)[0] == 0, "git clone failed")
+    git(second, "checkout", "-q", "-B", "mine", "origin/mine")
+    need(run(["git", "-C", second, "commit", "-q", "--allow-empty", "-m", "added elsewhere"], env=GIT_ENV)[0] == 0, "git commit failed")
+    git(second, "push", "-q", "origin", "mine")
+    rc, _, err = run(["git", "-C", proj, *mine.split()[1:]], env=GIT_ENV)
+    need(rc != 0 and tip_of(hub, "refs/heads/mine") == tip_of(second, "mine"), f"git deleted a branch that moved: exit {rc}, {tail(err)}")
+    need(run(["git", "-C", proj, *kept.split()[1:]], env=GIT_ENV)[0] == 0 and not tip_of(hub, "refs/heads/kept"), "git did not delete the branch")
+    # then the local holder is all there is: deleting it is asked, unless something else holds the commit
+    git(proj, "branch", "only", "backup")
+    need(verdict("git branch -D only") == "", "a tip that a tag holds")
+    git(proj, "tag", "-d", "backup")
+    for cmd in ("git branch -D only", "git branch -df only", f"cd {word(proj)} && git branch -D only", "git branch -D $b", "cd $x; git branch -D gone-already", "git branch -D mine; git push origin --delete mine", "git push origin :mine; git branch -D mine",
+                "git branch -D mine held; git push origin :mine", "git fetch -p; git branch -D mine", "GIT_DIR=x git branch -D mine", "echo mine | xargs git branch -D"):
+        need("ask local branch" in verdict(cmd), f"a local branch to ask about: {cmd!r}: {verdict(cmd)!r}")
+    git(proj, "branch", "done", "origin/merged")
+    for cmd in ("git branch -D mine", "git branch -D gone-already", "git branch -D done", "git fetch -p; git branch -D done", "git checkout main && git pull && git branch -D done", "git push origin :merged; git branch -D done", "git branch -d only"):
+        need("local branch" not in verdict(cmd), f"a local branch that something else holds: {cmd!r}: {verdict(cmd)!r}")
+    git(proj, "branch", "twin", "only")
+    need(verdict("git branch -D only") == "" and "ask local branch" in verdict("git branch -D only twin") and "ask local branch" in verdict("git branch -D twin; git branch -D only"), "two that hold each other")
+    # pushes that git sends elsewhere
+    git(proj, "config", f"url.{tmp.as_posix()}/else/.pushInsteadOf", f"{tmp.as_posix()}/")
+    need("ask remote deletion" in verdict(mine) and "ask remote deletion" in verdict("git push origin --delete merged"), "a push that git sends to another address")
+    git(proj, "config", "--remove-section", f"url.{tmp.as_posix()}/else/")
+    need(verdict(mine) == "", "the restored address is asked about")
     git(proj, "remote", "add", "other", str(hub))
-    git(proj, "push", "-q", "other", "mine:mine")
-    need(verdict("git push other --delete mine") == "ask remote deletion", "another remote than the own one was not asked")
+    git(proj, "push", "-q", "other", "mine:refs/heads/mine2")
+    need("ask remote deletion" in verdict(f"git push --force-with-lease=mine2:{tip_of(proj, 'other/mine2')} other :mine2"), "another remote than the own one was not asked")
     # the push goes to another repository than the session's, whose own file names an integration branch
     nested = tmp / "nested"
     need(run(["git", "clone", "-q", "-c", "core.autocrlf=false", hub, nested], env=GIT_ENV)[0] == 0, "git clone failed")
@@ -1601,7 +1665,8 @@ def check_guard_deletion(tmp):
     git(nested, "push", "-q", "origin", "HEAD:main")
     need(run(["git", "-C", nested, "commit", "-q", "--allow-empty", "-m", "ahead"], env=GIT_ENV)[0] == 0, "git commit failed")
     git(nested, "push", "-q", "origin", "HEAD:refs/heads/line", "HEAD:refs/heads/topic2")
-    need(verdict("git push origin --delete topic2", nested) == "" and verdict("git push origin --delete line", nested) == "ask remote deletion", "another repository's integration branch")
+    at = tip_of(nested, "HEAD")
+    need(verdict(f"git push --force-with-lease=topic2:{at} origin :topic2", nested) == "" and "ask remote deletion" in verdict(f"git push --force-with-lease=line:{at} origin :line", nested), "another repository's integration branch")
     git(proj, "remote", "set-url", "origin", "https://example.test/o/r.git")
     # what a command can write here makes no branch a holder: the file in the working tree and origin/HEAD
     guards = proj / "agent" / "guards.json"
@@ -2085,6 +2150,7 @@ def check_guard_unattended(tmp):
     def said(cmd, d):
         rc, out, err = gate_call(tmp, cmd, cwd=d, env=env)
         return "deny " + err if rc == 2 else out if rc == 0 else f"exit {rc}"
+    ending = "run `python3 "
     asking = ("git push --force origin topic", "run-ask", "echo '- allowed: x' >> agent/RULES.md", "git push -f origin topic; run-ask")
     others = (("git commit --no-verify", "deny "), ("run-deny", "deny "), ("run-note", "note "), ("git status", ""))
 
@@ -2093,7 +2159,7 @@ def check_guard_unattended(tmp):
             got = said(cmd, d)
             need(got.startswith("deny Refused (" if refused else "ask Ask the user ("), f"{cmd!r} in {d.name}, refused {refused}: {got!r}")
             if refused:
-                need(all(x in got for x in (f"until {end.replace('T', ' ')}", "leave this step", "go on", "report")), f"the reason lacks a part: {got!r}")
+                need(all(x in got for x in (f"until {end.replace('T', ' ')}", "leave this step", "go on", "report", "when the user is here", ending)), f"the reason lacks a part: {got!r}")
         for cmd, want in others:
             got = said(cmd, d)
             need(got.startswith(want) and (want or not got) and "nobody is there" not in got, f"{cmd!r} in {d.name}: {got!r}")
@@ -2129,12 +2195,18 @@ def check_guard_unattended(tmp):
         holds(proj, False)
     file.unlink()
     # without a time it holds until --attended, and says so everywhere
-    timed, end = end, "`route-gate --attended`"
+    timed, end = end, "it is ended"
     for args, more in ((["--unattended"], {"CLAUDE_PROJECT_DIR": str(tree)}), (["--unattended", proj], {})):
         rc, out = mode(*args, **more)
         need(rc == 0 and f"unattended until {end}, questions are refused in " in out and out.count("\n") == 1, f"{args}: exit {rc}, {out!r}")
         holds(proj, True)
-        need(f"unattended until {end}" in mode("--rows", tree)[1] and f"unattended until {end}" in line(), "--rows or the session line does not say how it ends")
+        need(all(f"unattended until {end}" in x and "--attended" in x for x in (mode("--rows", tree)[1], line())), "--rows or the session line does not say how it ends")
+        reason = said("run-ask", tree)
+        command = re.search(r"run `python3 ([^`]*)` first", reason)
+        need(command, f"the refusal does not name the command that ends it: {reason!r}")
+        rc, out, err = run([sys.executable, *[w.strip('"') for w in re.findall(r'"[^"]*"|\S+', command.group(1))]], cwd=tmp, env=env)
+        need(rc == 0 and "unattended" not in line(), f"the command told does not end it: exit {rc}, {tail(out + err)}")
+        need(mode(*args, **more)[0] == 0, "it cannot be switched on again")
         need(mode("--attended", proj)[0] == 0 and "unattended" not in line(), "--attended does not end it")
         holds(proj, False)
     end = timed
@@ -2152,7 +2224,7 @@ def check_guard_stateless(tmp):
     commit_all(proj)
     git(proj, "update-ref", "refs/remotes/origin/main", "HEAD")
     write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(name=a, pattern=f"^run-{a}$", action=a) for a in ("deny", "ask", "note")]}))
-    commands = {"integration branch": "git push -f origin main", "force-push": "git push -f origin topic", "remote deletion": "git push origin :topic",
+    commands = {"integration branch": "git push -f origin main", "force-push": "git push -f origin topic", "remote deletion": "git push origin :topic", "local branch": "git branch -D $b",
                 "history rewrite": "git filter-branch --all", "unread push": "$(" * 99 + "git push", "new permission": "echo '- allowed: x' >> agent/RULES.md",
                 "git hooks": "git commit --no-verify", "git hooks path": "git config core.hooksPath /dev/null", "commit gate": "git config gate.allow x", "self-matching wait": "pgrep -f foo",
                 "stop by name": "pkill -f foo", "Committed": "git bisect start", **{a: f"run-{a}" for a in ("deny", "ask", "note")}}
@@ -2219,7 +2291,7 @@ def check_breaches(tmp):
     need(py("route-gate", "--install", proj, env=env)[0] == 0, "--install failed")
     write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(id="P7")]}))
     rc, out, _ = py("breaches", "line", cwd=proj, env=env)
-    need(out.startswith("guards: on (13 rows);") and "needs a mechanism" not in out, f"line with the hook and a row for P7: {out!r}")
+    need(out.startswith("guards: on (14 rows);") and "needs a mechanism" not in out, f"line with the hook and a row for P7: {out!r}")
     write(proj / "agent" / "guards.json", "{")
     rc, out, _ = py("breaches", "line", cwd=proj, env=env)
     need("agent/guards.json broken" in out and "needs a mechanism: P7 2" in out, f"line with a broken file: {out!r}")
