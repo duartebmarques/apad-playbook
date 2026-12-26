@@ -90,6 +90,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   through (untested where symlinks need a privilege), a backup inside the project ignored, a tampered undo manifest
   refused before any restore, a pointer with nothing known giving the age none without a traceback, a block in
   AGENTS.md updated there with no CLAUDE.md added;
+  a run stopped while it made the backup folder's .gitignore leaving nothing in git's status after the next run, an
+  empty or cut one written again and one with other text kept;
   its guards: a run stopped between two writes (a test switch) holding its lock until stale, then undone by bytes;
   a stale path fixed after an extended line's template part, the user's text after it unchanged, and only in the
   template's positions of an edited line; an unfinished merge in a worktree, a fresh lock and a backup folder linked
@@ -4453,6 +4455,39 @@ def load_update_project():
     return mod
 
 
+# run a tool and end its process the moment it has created a .gitignore, or the temporary file for one, to write into
+STOP_AT_IGNORE = """import builtins, os, runpy, sys
+real = builtins.open
+def stopping(file, mode="r", *args, **kw):
+    fh = real(file, mode, *args, **kw)
+    if "w" in mode and os.path.basename(str(file)).startswith(".gitignore"):
+        os._exit(9)
+    return fh
+builtins.open = stopping
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def check_update_ignore(tmp):
+    """The .gitignore that keeps agent/.update-backup out of git survives a run killed while making it, and one left
+    empty or cut is written again; one with other text is the user's and stays."""
+    d = age_copy("v4", tmp / "ignore")
+    stopper, ign = tmp / "stop_at_ignore.py", d / "agent" / ".update-backup" / ".gitignore"
+    write(stopper, STOP_AT_IGNORE)
+    rc, out, err = run([sys.executable, "-B", stopper, BIN / "update-project", d, "--apply", "--safe", "--backup",
+                        tmp / "bk-ignore-1"])
+    need(rc == 9, f"ignore: the run was not stopped at the .gitignore: exit {rc} {tail(out)} {tail(err)}")
+    rc, out, last = up_run(d, "--apply", "--safe", "--backup", tmp / "bk-ignore-2")
+    need(rc == 0, f"ignore: the run after the stopped one: exit {rc}: {last}")
+    seen = run(["git", "-C", d, "status", "--porcelain", "--untracked-files=all"])[1]
+    need(".update-backup" not in seen, f"ignore: after a run stopped at the .gitignore git shows: {tail(seen)}")
+    for left, want in ((b"", b"*\n"), (b"*", b"*\n"), (b"*\n# mine\n", b"*\n# mine\n")):
+        ign.write_bytes(left)
+        rc, out, last = up_run(d, "--apply", "--safe")
+        need(rc == 0 and ign.read_bytes() == want, f"ignore: {left!r} became {ign.read_bytes()!r}: {last}")
+
+
 def check_update_guards(tmp):
     """bin/update-project's preconditions and crash safety: a killed apply undone, a stale path fixed only where the
     template puts it, an unfinished merge or another run refused and reported by --check, bytes changed after the plan
@@ -5329,6 +5364,7 @@ CHECKS = [
     ("update-project", check_update_project),
     ("update-edges", check_update_edges),
     ("update-guards", check_update_guards),
+    ("update-ignore", check_update_ignore),
     ("gate-commits", check_gate_commits),
     ("gate-places", check_gate_places),
     ("gate-keys", check_gate_keys),
