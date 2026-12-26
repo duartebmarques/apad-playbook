@@ -643,13 +643,14 @@ def exchange(path, task):
     return max([sum(n for n in told if isinstance(n, int)), *map(disagreements, texts)]), max(map(answers, texts))
 
 
-def taskless(tool, inp, root):
-    """What to say once when a role's helper is about to start without a task, '' for nothing."""
+def taskless(tool, inp, root, python):
+    """What to say once when a role's helper is about to start without a task, '' for nothing. `python()`: how the command
+    it names starts Python here."""
     if tool not in STARTS or not role_of(inp) or not folder(root) or not os.path.isdir(os.path.join(root, "agent", "tasks")) \
             or any(task_named(prompt_of(inp), root, "")):
         return ""
     return (f"This {role_of(inp)}'s prompt names no task file, so its work would show on no task's path. "
-            f"python3 {os.path.join(PLAYBOOK, 'bin', 'brief')} {role_of(inp)} <task file> prints a prompt that does. Told "
+            f"{python()} {os.path.join(PLAYBOOK, 'bin', 'brief')} {role_of(inp)} <task file> prints a prompt that does. Told "
             "once per session: repeat the step to start it as it is.")
 
 

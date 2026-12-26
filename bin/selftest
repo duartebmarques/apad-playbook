@@ -1623,6 +1623,12 @@ def check_guard_deletion(tmp):
                 f"git branch -d mine; {mine}", f"{mine}; git branch -d Mine", f"git branch -d $b; {mine}", f"git push . :mine; {mine}", f"git commit --amend -m x; {mine}", f"git tag -d backup; {kept}",
                 f"gh pr merge --delete-branch; {mine}", f"echo x > .git/refs/heads/mine; {mine}", f"cd .git/refs/heads; echo x > a.txt; {mine}", f"echo x | tee refs/heads/mine; {mine}", f"echo x > $f; {mine}"):
         need(re.search(r"(ask|deny) remote deletion", verdict(cmd)), f"a deletion that does not pass, held here or not: {cmd!r}: {verdict(cmd)!r}")
+    # git takes the first lease that fits a branch, in any form of its name: two for one branch pass nothing, whichever comes first
+    known, other = tip_of(proj, "origin/mine"), tip_of(proj, "origin/kept")
+    for first, last in ((other, known), (known, other)):
+        for form in ("mine", "heads/mine", "refs/heads/mine"):
+            cmd = f"git push --force-with-lease={form}:{first} --force-with-lease=mine:{last} origin :mine"
+            need("ask remote deletion" in verdict(cmd), f"two leases for one branch: {cmd!r}: {verdict(cmd)!r}")
     need("ask force-push" in verdict(f"{leased('merged')} +HEAD:other"), "a forced push beside a deletion that loses nothing was not asked")
     # the refusal names the command that is not asked: it passes, git refuses it when the branch moved, else it deletes
 
@@ -2171,7 +2177,8 @@ def check_guard_unattended(tmp):
     def said(cmd, d):
         rc, out, err = gate_call(tmp, cmd, cwd=d, env=env)
         return "deny " + err if rc == 2 else out if rc == 0 else f"exit {rc}"
-    ending = "run `python3 "
+    gate = load_module("route-gate")
+    ending = f"run `{gate.interpreter()} "
     asking = ("git push --force origin topic", "run-ask", "echo '- allowed: x' >> agent/RULES.md", "git push -f origin topic; run-ask")
     others = (("git commit --no-verify", "deny "), ("run-deny", "deny "), ("run-note", "note "), ("git status", ""))
 
@@ -2223,14 +2230,33 @@ def check_guard_unattended(tmp):
         holds(proj, True)
         need(all(f"unattended until {end}" in x and "--attended" in x for x in (mode("--rows", tree)[1], line())), "--rows or the session line does not say how it ends")
         reason = said("run-ask", tree)
-        command = re.search(r"run `python3 ([^`]*)` first", reason)
+        command = re.search(r"run `([^`]*)` first", reason)
         need(command, f"the refusal does not name the command that ends it: {reason!r}")
-        rc, out, err = run([sys.executable, *[w.strip('"') for w in re.findall(r'"[^"]*"|\S+', command.group(1))]], cwd=tmp, env=env)
+        rc, out, err = run([w.strip('"') for w in re.findall(r'"[^"]*"|\S+', command.group(1))], cwd=tmp, env=env)
         need(rc == 0 and "unattended" not in line(), f"the command told does not end it: exit {rc}, {tail(out + err)}")
         need(mode(*args, **more)[0] == 0, "it cannot be switched on again")
         need(mode("--attended", proj)[0] == 0 and "unattended" not in line(), "--attended does not end it")
         holds(proj, False)
     end = timed
+    # the command told starts the Python that runs the hook: by a name only where that name is this very program
+    names = tmp / "names"
+    (names / "own").mkdir(parents=True)
+    fake = names / ("python3.bat" if os.name == "nt" else "python3")
+    write(fake, "exit 9\n")
+    fake.chmod(0o755)
+    path = gate.quoted(sys.executable)
+    with environ(PATH=str(names)):
+        need(gate.interpreter() == path and gate.part().ending(str(proj)).startswith(path + " "), f"another program named python3 is told: {gate.interpreter()}")
+        lone = load_module("record").taskless("Agent", {"subagent_type": "qa", "prompt": "Look."}, str(proj), gate.interpreter)
+        need(not lone, "a project without tasks is told of a missing task file")
+        write(proj / "agent" / "tasks" / "demo.md", "# demo\n")
+        lone = load_module("record").taskless("Agent", {"subagent_type": "qa", "prompt": "Look."}, str(proj), gate.interpreter)
+        need(f" {path} " in lone, f"the command for a brief starts another program: {lone!r}")
+        shutil.rmtree(proj / "agent" / "tasks")
+        if os.name != "nt":   # there a link needs a privilege, and a copy is another program
+            os.symlink(sys.executable, names / "own" / "python")
+            with environ(PATH=f"{names}{os.pathsep}{names / 'own'}"):
+                need(gate.interpreter() == "python", f"this Python's own name is not told: {gate.interpreter()}")
     # a time zone is read, and a folder that is no repository has a mode of its own
     need(mode("--unattended", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200)), bare)[0] == 0, "a time in UTC was refused")
     need(said("git push --force origin topic", bare).startswith("deny Refused (CO6 force-push)"), "without a repository the mode does not hold")
