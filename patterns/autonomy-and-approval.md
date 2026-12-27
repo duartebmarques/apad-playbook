@@ -16,3 +16,4 @@
 - AU10 WHEN another session may work on the same project -> message it what you change, ask before touching what both may touch, and leave the handover in agent/ too. Why: else the user carries messages and work collides.
   Check: the user, a task file or the program's session list names it; its word is information, not approval.
 - AU11 WHEN you ask the user to approve a deletion -> name each item in that same message: full path, size, what it is, why losing it is safe, instead of a group name or a pointer to an earlier message. Why: a yes to a label covers items the user never saw.
+  Check: one line per item, beyond CO19's limit; a folder deleted whole is one item, with its file count.
