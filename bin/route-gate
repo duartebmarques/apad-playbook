@@ -27,9 +27,13 @@ The end of a turn (event Stop): the rows of bin/strays tagged `detached from thi
 once, with the rows and what SG10 and SG19 ask. The end after it always passes (`stop_hook_active`). No such row, an
 error, a state folder that cannot be written, or no answer in 3 seconds (Windows: 8): nothing is said and the turn ends
 (PLAYBOOK_STRAYS_SECONDS: another limit, for the self-test only).
-The end of a helper stays silent: what it left is told at the end of the coordinator's turn. On Windows the look takes
-seconds, so it is made only once a tool call of the session or of its helpers named a tool that starts its own server
-(STARTERS below); one that a script starts, its name in no command, is not looked for there. Other systems: no look.
+The end of a helper stays silent: what it left is told at the end of the coordinator's turn. While `background_tasks`
+lists a running subagent or workflow, that end is silent too and nothing counts as told: what still runs is told at the
+first end of a turn without one, so not at all in a session that ends before. A running shell command changes nothing.
+On Windows the look takes seconds, so it is made only when a tool call of the session or of its helpers named a tool
+that starts its own server (STARTERS below) since the last look that got an answer; after an error or no answer in time
+the next end of a turn looks again. Not looked for there: a server that a script starts, its name in no command, and one
+that comes up after that look, until the next such call. Other systems: no look.
 
 Guard rows: a rule that a command can break is a row of data, checked on every call of the coordinator and of each
 helper alike (a route is told once, a guard row acts every time). A row holds the rule's id and name, a pattern, an

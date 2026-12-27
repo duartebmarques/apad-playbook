@@ -920,7 +920,13 @@ def check_turn_end(tmp):
     end("held", [mine], delay=30, env={"PLAYBOOK_STRAYS_SECONDS": "0.5"})
     write(tmp / "file", "")
     end("held", [mine], env={"XDG_STATE_HOME": str(tmp / "file"), "LOCALAPPDATA": str(tmp / "file")})
+    def task(kind, status="running"):
+        return {"id": "t1", "type": kind, "status": status, "description": "x"}
+    for kind in ("subagent", "workflow"):  # what a helper at work started may be needed until it ends
+        end("held", [mine], background_tasks=[task("shell"), task(kind)])
     end("held", [mine], rows=[30])  # none of these counted as told
+    for i, tasks in enumerate(([task("shell")], [task("subagent", "completed")], None, "x", ["x"])):
+        end(f"tasks {i}", [mine], rows=[30], background_tasks=tasks)
     # Windows, where the look takes seconds: only once a call named a tool that starts its own server
     env = gate_env(tmp, PLAYBOOK_STRAYS_TABLE=str(table))
     end("w", [unknown], system="nt")
@@ -932,6 +938,19 @@ def check_turn_end(tmp):
         said = end(sid, [unknown], system="nt", rows=[33])
         need("session unknown" in said and "recommend" in said, f"Windows: {said}")
         end(sid, [unknown], system="nt")
+    # a look that got an answer, an empty one too, is the last until the next such call; any other is made again
+    later = [35] + unknown[1:]
+    end("w1", [later], system="nt")
+    gate_call(tmp, "adb devices", sid="w1", env=env)
+    end("w1", [later], system="nt", background_tasks=[task("subagent")])
+    end("w1", [later], system="nt", rows=[35])
+    gate_call(tmp, "adb devices", sid="w4", env=env)
+    end("w4", [], system="nt")
+    end("w4", [unknown], system="nt")
+    gate_call(tmp, "adb devices", sid="w4", env=env)
+    end("w4", [unknown], system="nt", delay=30, env={"PLAYBOOK_STRAYS_SECONDS": "0.5"})
+    end("w4", [unknown[:4]], system="nt")  # a broken row: an error
+    end("w4", [unknown], system="nt", rows=[33])
     if not sys.platform.startswith("linux"):
         return
     os.symlink(sys.executable, tmp / "harness")

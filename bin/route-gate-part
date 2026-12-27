@@ -598,6 +598,7 @@ def set_unattended(args):
 
 
 LOOK_SECONDS = float(os.environ.get("PLAYBOOK_STRAYS_SECONDS") or (8 if os.name == "nt" else 3))  # no longer wait for bin/strays
+AT_WORK = ("subagent", "workflow")  # types of `background_tasks` whose own servers may still be needed
 SAME_START = 5  # seconds by which one process's start time may differ between two looks: it is computed from the clock
 ROWS_SHOWN = 10
 
@@ -623,14 +624,27 @@ def in_time(work, seconds):
 
 def end_of_turn(call):
     """What the session is told once, when its turn ends, about servers still running (SG10, SG19), '' for nothing."""
+    tasks = call.get("background_tasks")  # older harnesses send none
+    if any(isinstance(t, dict) and t.get("type") in AT_WORK and t.get("status") == "running" for t in (tasks if isinstance(tasks, list) else [])):
+        return ""  # nothing is kept as told: a later end of a turn, without them, tells it
     strays = gate.load_kept("strays")
-    system = strays.system_name()
-    if not system or system == "nt" and not os.path.exists(gate.state_file(call, "starter")):
+    system, starter = strays.system_name(), gate.state_file(call, "starter")
+    if not system or system == "nt" and not os.path.exists(starter):
         return ""
     seen = in_time(lambda: strays.look(limit=LOOK_SECONDS), LOOK_SECONDS + (system == "nt"))  # there the query ends itself first
     if not seen:
         return ""
-    procs, rows = seen[1], [r for r in seen[3] if r[2].startswith(strays.SERVERS)]
+    said = tell_rows(call, strays, seen[1], [r for r in seen[3] if r[2].startswith(strays.SERVERS)])
+    if system == "nt":
+        try:
+            os.remove(starter)  # last: after an error or a timeout the next end of a turn looks again
+        except OSError:
+            pass  # it stays: one look more, and what is told now is not lost
+    return said
+
+
+def tell_rows(call, strays, procs, rows):
+    """The text on those of `rows` that this session was not told of, which are kept as told; '' for none."""
     path = gate.state_file(call)
     st = gate.read_state(path)
     told = st.get("strays", [])
