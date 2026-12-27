@@ -2,7 +2,7 @@
 - SG1 WHEN an operation must not run twice at once -> start it only through one guard script that refuses while a pending-restore marker exists and runs it under `python3 <playbook>/bin/lock take <name> --limit <seconds> -- <command>`. Why: double launches corrupt shared state.
   Check: `grep -rn '<launch command>' .` finds only the guard.
 - SG2 WHEN you temporarily swap live files or settings -> first write a pending-restore marker and provide `status` and `restore` commands; restore in a cleanup block too; delete the marker once the restore worked. Why: kills and reboots skip cleanup blocks.
-- SG3 WHEN you are about to change live user data -> back it up to a persistent folder, list it, write the marker, then change it; try an edited tool that moves or deletes data on throwaway folders first. Why: unchecked backups and typos destroy live data.
+- SG3 WHEN you are about to change live user data -> back it up to a persistent folder, list it, write the marker, then change it; try a new or edited tool, its undo too, on a copy of that data first. Why: typos destroy live data; sample data hides faults.
 - SG4 WHEN you restore user data -> compare the restored files with the backup (`diff -r <backup> <live>`) and keep the backup if they differ. Why: a broken restore destroys the only copy.
 - SG6 WHEN a project handles user data -> give it a one-line data integrity check in agent/TOOLS.md, run at session start (CO1) and end. Why: damage is caught while fixable.
 - SG7 WHEN you take a lock or the hold -> use `<playbook>/bin/lock` with `--owner <label>` (stale only past its limit with its PID dead); release only a lock you took. Why: a bare `flock` file names no owner; a delete-then-create takeover lets two in.
