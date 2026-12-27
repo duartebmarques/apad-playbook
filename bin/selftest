@@ -57,7 +57,9 @@ It works only in temporary folders, opens no window and changes nothing outside 
   bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
   OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
   a program left behind (its parent ended, its profile or state folder in the temp folder) is listed, one of the user's,
-  of a live parent or of another live session is not;
+  of a live parent or of another live session is not; a server that detached itself is listed as this session's at any
+  age, as an ended session's (also when the harness's process id was reused), not as another live session's; on Windows
+  a known tool's server is listed as of an unknown session;
   bin/brief: each profile's `Gets` fields known to it, filled in from labels, sections and a git range, each missing one
   named, one of several steps with its own done-when, the report beside the tasks and never an existing file, wrong usage refused;
   bin/run-checks: checks side by side and a group one by one, also across two runs; exit code, time limit (with what the
@@ -3597,7 +3599,9 @@ def check_strays(tmp):
         need(len(mine) == 1 and mine[0].split()[0] == str(old.pid) and 'until [ "$n" = never ]' in mine[0],
              f"want only the old stand-in loop {old.pid} with its condition, got {mine}")
         rc, out, err = py("strays", "--root", os.getpid(), "--min-age", 30, timeout=150)
-        need(rc == 0 and last_line(out) == f"strays: OK — none (session {os.getpid()})", f"exit {rc}, {tail(out + err)}")
+        # the machine may hold what an ended session left, so only our own stand-ins count here; the OK line is below
+        need(rc in (0, 1) and last_line(out).startswith("strays: ") and last_line(out).endswith(f"(session {os.getpid()})")
+             and not {str(old.pid), str(young.pid)} & {x.split()[0] for x in out.splitlines()}, f"exit {rc}, {tail(out + err)}")
         rc, out, _ = py("strays", "--min-age", "soon")
         need(rc == 2 and last_line(out).startswith("strays: ERROR — "), f"usage error: exit {rc}, {tail(out)}")
         # the Windows branch, from a stand-in table: no visible shell gives BLIND, never OK; a seen loop is listed
@@ -3658,6 +3662,42 @@ def check_strays(tmp):
             rows = out.strip().splitlines()[:-1]
             need(rc == listed and len(rows) == listed and all(x.startswith("30  15m") and "  orphan --" in x for x in rows),
                  f"{what}: want {listed} listed, got exit {rc}, {tail(out)}")
+            need(listed or last_line(out) == "strays: OK — none (session 10)", f"{what}: want the OK line, got {tail(out)}")
+        # a server that detached itself: whose it is comes from its environment on Linux, from a list of tools on Windows
+        mine, ended, unknown = "detached from this session", "left by an ended session", "detached server, session unknown"
+        adb = ["adb", "-L", "tcp:5037", "fork-server", "server", "--reply-fd", "4"]
+        other = [40, 5, "harness", now - 9000, ["harness"]]
+        wadb = "adb -L tcp:5037 fork-server server --reply-fd 600"
+        for what, want, system, procs in (
+                ("this session's daemon", [("30", mine)], "linux", [[30, 5, "adb", now - 900, adb, 10], [31, 30, "adb", now - 900, adb, 10]]),
+                ("this session's, just started", [("30", mine)], "linux", [[30, 1, "adb", now - 5, adb, 10]]),
+                ("this session's loop", [("30", mine + "  orphan until")], "linux",
+                 [[30, 5, "bash", now - 5, ["bash", "-c", "until [ -f x ]; do sleep 5; done"], 10]]),
+                ("an ended session's daemon", [("30", ended)], "linux", [[30, 5, "adb", now - 900, adb, 77], [31, 30, "adb", now - 900, adb, 77]]),
+                ("an ended session's, just started", [], "linux", [[30, 5, "adb", now - 5, adb, 77]]),
+                ("a harness id given to a later process", [("30", ended)], "linux",
+                 [[30, 5, "adb", now - 900, adb, 40], [40, 5, "x", now - 50, ["x"]]]),
+                ("this session's own id used before it", [("30", ended)], "linux", [[30, 5, "adb", now - 9900, adb, 10]]),
+                ("another live session's daemon", [], "linux", [other, [30, 5, "adb", now - 900, adb, 40]]),
+                ("another live session's loop", [], "linux",
+                 [other, [30, 5, "bash", now - 900, ["bash", "-c", "until [ -f x ]; do sleep 5; done"], 40]]),
+                ("a daemon that names no session", [], "linux", [[30, 5, "adb", now - 900, adb]]),
+                ("a live parent", [], "linux", [other, [30, 40, "adb", now - 900, adb, 10]]),
+                ("the session itself, started from an ended one", [], "linux", [[10, 5, "harness", now - 9000, ["harness"], 77]]),
+                ("Windows, a known tool's server", [("30", unknown)], "nt", W + [[30, 99, "adb.exe", now - 900, wadb]]),
+                ("Windows, just started", [("30", unknown)], "nt", W + [[30, 99, "adb.exe", now - 5, wadb]]),
+                ("Windows, its parent's id reused", [("30", unknown)], "nt",
+                 W + [[30, 99, "adb.exe", now - 900, wadb], [99, 4, "x.exe", now - 50, "x"]]),
+                ("Windows, a live parent", [], "nt", W + [[30, 10, "adb.exe", now - 900, wadb]]),
+                ("Windows, the tool's client", [], "nt", W + [[30, 99, "adb.exe", now - 900, "adb logcat"]]),
+                ("Windows, an unknown program", [], "nt", W + [[30, 99, "x.exe", now - 900, "x fork-server"]])):
+            write(tmp / "table.json", json.dumps({"system": system, "temp": [], "procs": [q for q in (
+                [] if system == "nt" else [reaper, session]) if q[0] not in [r[0] for r in procs]] + procs}))
+            rc, out, _ = py("strays", "--root", 10, env={"PLAYBOOK_STRAYS_TABLE": str(tmp / "table.json")})
+            rows = [x.split("  ", 2) for x in out.strip().splitlines()[:-1]]
+            need(rc == (1 if want else 0) and len(rows) == len(want)
+                 and all(row[0] == pid and row[2].startswith(tag) for row, (pid, tag) in zip(rows, want)),
+                 f"{what}: want {want}, got exit {rc}, {tail(out)}")
         # the same with real processes; what a live program says it belongs to is read on Linux only
         start = ("import subprocess, sys; q = subprocess.DEVNULL; print(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)', "
                  "*sys.argv[1:]], stdin=q, stdout=q, stderr=q).pid)")
@@ -3668,6 +3708,19 @@ def check_strays(tmp):
         rc, out, err = py("strays", "--root", os.getpid(), "--min-age", 0, timeout=150)
         seen = {int(x.split()[0]) for x in out.splitlines() if "  orphan --" in x}
         need(rc == 1 and seen & set(left) == set(left if os.name == "nt" else left[:2]), f"left {left}, exit {rc}, {tail(out + err, 900)}")
+        if os.name != "nt":  # a real detached server in a session of its own, far younger than the limit; one of an ended session
+            detach = start.replace("stderr=q)", "stderr=q, start_new_session=True)")
+            gone = subprocess.Popen([sys.executable, "-c", ""], **quiet)
+            gone.wait(timeout=30)
+            for owner in (os.getpid(), gone.pid):
+                rc, out, err = run([sys.executable, "-c", detach, "standin-server"], env={"CLAUDE_PID": str(owner)})
+                need(rc == 0, f"the stand-in did not start: {tail(err)}")
+                left.append(int(out))
+            for limit, want in ((30, {left[-2]: mine}), (0, {left[-2]: mine, left[-1]: ended})):
+                rc, out, err = py("strays", "--root", os.getpid(), "--min-age", limit, timeout=150)
+                seen = {int(x.split()[0]): x.split("  ")[2] for x in out.splitlines()[:-1]}
+                need(rc == 1 and {p: seen[p] for p in left[-2:] if p in seen} == want,
+                     f"detached servers {left[-2:]}, limit {limit}: exit {rc}, {tail(out + err, 900)}")
     finally:
         for pid in left:
             with contextlib.suppress(OSError):

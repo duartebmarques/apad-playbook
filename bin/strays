@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""strays — list the loops, background commands and test programs a session left running, before anyone says none run.
+"""strays — list the loops, background commands, servers and test programs a session left running, before anyone says none run.
 
 usage: python3 strays [--min-age MINUTES] [--root PID]
 
@@ -19,13 +19,23 @@ the first other process is the session's root (the agent harness), or the one --
 (a helper's shells too: they share the root) and everything under them count, except this tool's own chain of
 callers; the root's other children (such as tool servers) do not. Scope `session <pid>`.
 Where descent cannot be told it falls back to the current user: a loop whose parent ended (adopted by the system,
-or on Windows a parent no longer running) is listed as `orphan` in any scope, and when the root is the system's
+or on Windows a parent no longer running, or whose process id a later process now has) is listed as `orphan` in any
+scope, and when the root is the system's
 first process or no root is found, every shell loop of the user older than the limit is listed (scope `user`).
 Also listed in any scope, as `orphan <option> <folder>  <command>`: a program whose parent ended and whose
 `--user-data-dir` or `--state` option names a folder inside the system's temp folder, such as a test's browser or
-server (its own child processes are not listed). The user's programs keep theirs elsewhere. On Linux it is left out
-when its environment names, in CLAUDE_PID, another session's harness that still runs; elsewhere, or without that
-variable, whose it is cannot be told: the folder shows it, so look before you stop it.
+server (its own child processes are not listed). The user's programs keep theirs elsewhere. Whose it is cannot be
+told without the variable below: the folder shows it, so look before you stop it.
+A daemon (a server that detached itself from the command that started it) has no parent left to descend from. On Linux
+its environment still names, in CLAUDE_PID, the harness it was started under. A process whose parent ended is listed
+  `detached from this session`   when that is the session's root: whatever its age, --min-age does not apply;
+  `left by an ended session`     when that harness no longer runs, or its process id now belongs to a later process;
+and is left out, loops and temp folders included, when that is another harness that still runs. Such a process may
+itself serve or hold a session: see who uses it before you stop one that an ended session left.
+On Windows no environment can be read: only servers of the tools in SELF_STARTING are listed, whatever their age, as
+`detached server, session unknown`; it may be another session's or the user's own.
+Still not seen: on Linux a daemon started with a cleaned environment, by a harness that sets no CLAUDE_PID, or through
+a service manager (systemd, D-Bus, a container engine); on Windows any detached server not in SELF_STARTING.
 Linux reads /proc. Windows asks the built-in PowerShell for Win32_Process (process id, parent, start time, command
 line): it sees the user's own processes with their command lines, not other users' (no command line without
 rights), and a loop inside one Git Bash process shows as that bash.exe; a PowerShell loop is listed by its command
@@ -51,6 +61,8 @@ WRAPPERS = SHELLS | {"timeout", "env", "nohup", "nice", "stdbuf", "setsid", "tim
                      "python", "py"}
 SYSTEM_ROOTS = {"systemd", "init", "launchd", "explorer", "services", "wininit", "sshd", "login"}
 LOOP_RE = re.compile(r"(?<![\w-])(while|until)\s+(.*?)(?:;|\n)\s*do(?![\w-])", re.S)
+# tools whose ordinary commands start a server that detaches itself: program name -> the argument only that server has
+SELF_STARTING = {"adb": "fork-server"}
 FOLDER_OPTIONS = ("--user-data-dir", "--state")
 FOLDER_RE = re.compile(rf"(?:^|\s)({'|'.join(FOLDER_OPTIONS)})[=\s]\s*[\"']?([^\s\"';|&]+)")
 
@@ -217,6 +229,11 @@ def temp_folder(argv, temp, system):
     return next((f"{o} {path}" for o, path in named if any(plain(path).startswith(plain(t) + "/") for t in temp if t)), "")
 
 
+def self_started(argv):
+    """True for the detached server of a tool in SELF_STARTING."""
+    return bool(argv) and SELF_STARTING.get(base(argv[0])) in argv[1:]
+
+
 def waits_on(cmdline):
     loops = [lp for lp in LOOP_RE.findall(cmdline) if lp[1].strip() not in (":", "true")]
     if loops:
@@ -227,8 +244,9 @@ def waits_on(cmdline):
     return text if len(text) <= 120 else text[:117] + "..."
 
 
-def strays(procs, root, min_age_s, me, now, system, in_temp, owner):
-    """(scope, [(pid, age, tag)]). `in_temp`: process id -> the temp folder it names; `owner`: see table()."""
+def strays(procs, root, min_age_s, me, now, system, in_temp, servers, owner):
+    """(scope, [(pid, age, tag)]). `in_temp`: process id -> the temp folder it names; `servers`: the process ids of
+    known self-starting servers (Windows); `owner`: see table()."""
     chain, pid = set(), me
     while pid in procs and pid not in chain:
         chain.add(pid)
@@ -248,17 +266,36 @@ def strays(procs, root, min_age_s, me, now, system, in_temp, owner):
     else:
         scope = "user"
         found = {p: "" for p, v in procs.items() if base(v[1]) in SHELLS and LOOP_RE.search(v[3])}
-    for p, (q, name, start, cmd) in procs.items():  # its parent ended: whose session a loop is cannot be told
+    any_age = set()  # a detached server is never a command still at work, so its age excuses nothing
+    for p, (q, name, start, cmd) in procs.items():  # its parent ended: nothing to descend from
         parent = procs.get(q)
-        gone = q not in procs if system == "nt" else (q == 1 or (parent and base(parent[1]) in SYSTEM_ROOTS))
-        if p not in chain and base(name) in SHELLS and LOOP_RE.search(cmd) and gone:
-            found.setdefault(p, "orphan ")
-        elif p not in chain and gone and p in in_temp:
-            by = owner(p)
-            # a harness id given to a later process is no longer that harness
-            if by in (None, root) or by in chain or by not in procs or procs[by][2] > start:
-                found.setdefault(p, f"orphan {in_temp[p]}  ")
-    rows = [(p, now - procs[p][2], tag) for p, tag in found.items() if now - procs[p][2] >= min_age_s]
+        if system == "nt":
+            gone = parent is None or parent[2] > start  # its parent's process id went to a later process
+        else:
+            gone = q == 1 or (parent and base(parent[1]) in SYSTEM_ROOTS)
+        if not gone or p in chain or p == root:
+            continue
+        by = owner(p)
+        # a harness id given to a later process is no longer that harness
+        ended = by is not None and (by not in procs or procs[by][2] > start)
+        if by is not None and not ended and by != root and by not in chain:
+            continue  # another live session's
+        tag = ""
+        if ended:
+            tag = "left by an ended session  "
+        elif by is not None and by == root:
+            tag = "detached from this session  "
+            any_age.add(p)
+        elif p in servers:
+            tag = "detached server, session unknown  "
+            any_age.add(p)
+        if base(name) in SHELLS and LOOP_RE.search(cmd):
+            tag += "orphan "
+        elif p in in_temp:
+            tag += f"orphan {in_temp[p]}  "
+        if tag:
+            found[p] = found.get(p) or tag
+    rows = [(p, now - procs[p][2], tag) for p, tag in found.items() if p in any_age or now - procs[p][2] >= min_age_s]
     return scope, sorted(rows, key=lambda r: -r[1])
 
 
@@ -289,11 +326,12 @@ def main(argv):
     now = time.time()  # the snapshot's moment: before the read, which takes seconds on Windows
     system, procs, temp, owner = table()
     in_temp = {p: t for p, t in ((p, temp_folder(v[3], temp, system)) for p, v in procs.items()) if t}
+    servers = {p for p, v in procs.items() if system == "nt" and self_started(v[3])}
     procs = {p: (q, n, st, " ".join(argv)) for p, (q, n, st, argv) in procs.items()}
     me = os.getpid()
     if root is None:
         root = find_root(procs, me)
-    scope, rows = strays(procs, root, min_age * 60, me, now, system, in_temp, owner)
+    scope, rows = strays(procs, root, min_age * 60, me, now, system, in_temp, servers, owner)
     if system == "nt" and not any(base(v[1]) in SHELLS and v[3].strip() for v in procs.values()):
         print(f"strays: BLIND — no shell with its command line was visible, so loops could not be seen ({scope})")
         return 2
