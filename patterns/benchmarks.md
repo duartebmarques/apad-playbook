@@ -7,3 +7,4 @@
 - BM6 WHEN you report a comparison -> give mean +/- error of the paired differences plus flags (cold start, truncated, outlier); write "not resolved" when the error exceeds the effect. Why: bare verdict labels hide uncertainty.
 - BM7 WHEN a small regression has no known cause -> profile both builds briefly before bisecting commits, and rerun only the unresolved cases. Why: bisecting a tiny signal takes hours.
 - BM8 WHEN a reference measurement drifts from its baseline -> stop and investigate instead of adopting the drifted run as the new baseline. Why: drift means the setup changed.
+- BM9 WHEN agents here run benchmarks and their harness has pre-tool hooks -> set `python3 <playbook>/bin/lock hook` as the pre-tool hook of shell and helper-launch tools in git-ignored settings to block them during the hold; `HOLD_OVERRIDE=1 <command>` only to stop or repair, reported. Why: voluntary pauses fail.
