@@ -8,7 +8,7 @@
 - DL6 WHEN you plan a large refactor or migration -> ask an adviser (DL5) for step order, target structure and top risks before editing code. Why: reordering mid-migration is costly.
 - DL7 WHEN a feature is ready for testing -> start the qa role (agents/qa/PROFILE.md) with a journey, launch command and what to probe, not your conclusion; screenshots to the ux role (agents/ux/skills/screen-review.md). Why: output-only testers find what tests miss.
   Check: acceptance: tour fails unless each control the page defines shows usable once; dialogs shot to the end per size and OS; stand-ins redraw on resize; touch keys on width.
-- DL8 WHEN a tester runs while development continues -> give it a frozen copy (`git archive HEAD | tar -x -C <scratch folder>`) with its own ports and state. Why: a moving tree breaks findings.
+- DL8 WHEN a tester runs while development continues -> give it a frozen copy (`git archive HEAD | tar -x -C <scratch folder>`) with its own ports and state; name its commit in the brief. Why: a moving tree breaks findings.
 - DL9 WHEN a tester or critic reports findings -> have a helper with product access give each a verdict (agents/coordinator/skills/finding-triage.md) before the user or a fix sees it; file them in agent/review/ with verdict and status. Why: black-box reports mix product faults with tour gaps.
   Check: real ones go to the code's author, then a fresh tester; an artifact is answered by fixing the tour or setup that let it through.
 - DL10 WHEN the user operates a live run themselves -> only observe: read its evidence, log what ran and what was missing; change no code until asked. Why: code changes mid-run spoil the user's test.
