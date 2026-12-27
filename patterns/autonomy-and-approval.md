@@ -19,4 +19,4 @@
   Check: one line per item, beyond CO19's limit; a folder deleted whole is one item, with its file count.
 - AU12 WHEN a check needs the user's hands, eyes or ears (press a key, watch a device) -> first plan it down to the least they must do: settle what you can without them, rehearse, join open questions into one run. Why: an unplanned test wastes their time and gets repeated.
   Not when: cutting further would leave the question open (TE12's runs, a rare fault): ask for what it needs and say why.
-  Check: the request names the question, each action and why no script can do it, the expected length, and what is recorded.
+  Check: the request names the question, each action and why no script can do it, the length, what is recorded and what to leave alone; the run starts on their word.
