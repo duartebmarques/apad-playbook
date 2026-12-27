@@ -10,8 +10,8 @@ that descends from a shell the current session started, then one verdict line:
   strays: BLIND — <why> (<scope>)      exit 2 (the process table showed no shell with its command line, so loops
                                        and their conditions could not be seen: never a pass)
   strays: ERROR — <why>                exit 2 (bad usage, or no process table: never a pass)
-Every line is read and decided, by rule SG10: what your own commands started and nothing running uses or waits for is
-stopped by its pid (`kill <pid>`; on Windows `taskkill /PID <pid>`), unless the user asked for it to stay or
+Every line is read and decided, by rule SG10: what you or a finished helper started and nothing uses or waits for
+is stopped by its pid (`kill <pid>`; on Windows `taskkill /PID <pid>`), unless the user asked for it to stay or
 agent/STATUS.md names who needs it until when. A running helper's job is listed too: leave it alone.
 What it waits on: the condition of the last `while`/`until` loop in its command line, else the command line
 (cut to 120 characters).
