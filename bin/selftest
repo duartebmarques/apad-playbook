@@ -1023,6 +1023,10 @@ def check_turn_end(tmp):
         gate_call(tmp, "adb devices", sid="w6", env=env)
         end("w6", [[70 + i] + unknown[1:]], system="nt", rows=[70 + i])
         end("w6", [], system="nt", stop_hook_active=True)
+    gate_call(tmp, "adb devices", sid="w7", env=env)  # used again while the end was held: that end only looks, the next tells
+    end("w7", [unknown], system="nt", rows=[33])
+    end("w7", [[80] + unknown[1:]], system="nt", stop_hook_active=True)
+    end("w7", [[80] + unknown[1:]], system="nt", rows=[80])
     if not sys.platform.startswith("linux"):
         return
     os.symlink(sys.executable, tmp / "harness")

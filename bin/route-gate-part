@@ -642,7 +642,7 @@ def end_of_turn(call):
     said, done = "", bool(seen)
     if seen:
         said = tell_rows(call, strays, seen[1], [r for r in seen[3] if r[2].startswith(strays.SERVERS)], held)
-        done = not said  # after a telling, the next end looks whether it was stopped
+        done = not said and not held  # after a telling the next end looks whether it was stopped; a held end tells nothing itself
     elif late and system == "nt":
         late = gate.read_state(starter).get("late", 0) + 1
         done = late >= TIMEOUTS
