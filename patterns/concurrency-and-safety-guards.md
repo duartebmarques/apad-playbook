@@ -17,5 +17,5 @@
 - SG15 WHEN you test on a machine with a desktop -> use a scratch copy, a temporary browser profile and stand-ins first on PATH (`kdialog`, `zenity`, `xdg-open` log; a call fails a headless suite); delete screenshots of the user's windows. Why: tests must not touch real use.
   Check: stand-ins time like the real one (an instant dialog reads as closed; an in-process server needs async child calls).
 - SG19 WHEN you decide if a server stays up, even one started as a side effect -> keep it only for a client running now, named to the user, or a reason SG10 allows; else stop it by PID or its own stop command. Why: a kept server outlives the session unseen.
-  Not when: it is not yours: report it (SG10).
-  Check: a note that keeps something open names what ends it, else ignore it.
+  Not when: SG10 says to report or leave it.
+  Check: a note that keeps something open names what ends it, else ignore the note.
