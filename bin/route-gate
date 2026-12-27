@@ -23,17 +23,26 @@ a helper, for which this hook is also set on SubagentStop: there it says nothing
 of a role's helper without a task file is held back once per session, naming bin/brief.
 
 The end of a turn (event Stop): the rows of bin/strays tagged `detached from this session`, `left by an ended session` or
-`detached server, session unknown` that this session was not told of (by process id and start time) hold the end back
-once, with the rows and what SG10 and SG19 ask. The end after it always passes (`stop_hook_active`). No such row, an
-error, a state folder that cannot be written, or no answer in 3 seconds (Windows: 8): nothing is said and the turn ends
-(PLAYBOOK_STRAYS_SECONDS: another limit, for the self-test only).
+`detached server, session unknown` hold the end back once, with the rows and what SG10 and SG19 ask. The end after it
+always passes (`stop_hook_active`). A row is told once per session, by process id and start time; one that an ended
+session left once in 24 hours on this machine, in whichever session ends a turn first. One command line is told at most
+twice in a session, so one stopped and started again is told, and one that each turn starts anew soon no longer is
+(unless its arguments change each time). A row names the program and its script, no other argument,
+since a command line can hold a key: bin/strays shows up to 120 characters of it. What hosts a live session is not told.
+No such row, an error, a state folder that cannot be written, or no answer in 3 seconds (Windows: 8): nothing is said
+and the turn ends (PLAYBOOK_STRAYS_SECONDS: another limit, for the self-test only).
+A session that no person reads (a script's, a scheduled job's) is never held back, for the reply to this hook would
+take the place of its answer, and nothing counts as told: the harness gives its hooks CLAUDE_CODE_SESSION_ATTENDED=0
+there, or, without that variable, a CLAUDE_CODE_ENTRYPOINT that starts with `sdk-`. Neither set: a person reads it.
+PLAYBOOK_STRAYS_UNATTENDED=1 holds such a session back too: for tests alone (scenarios run without a person).
 The end of a helper stays silent: what it left is told at the end of the coordinator's turn. While `background_tasks`
 lists a running subagent or workflow, that end is silent too and nothing counts as told: what still runs is told at the
 first end of a turn without one, so not at all in a session that ends before. A running shell command changes nothing.
 On Windows the look takes seconds, so it is made only when a tool call of the session or of its helpers named a tool
 that starts its own server (STARTERS below) since the last look that got an answer; after an error or no answer in time
-the next end of a turn looks again. Not looked for there: a server that a script starts, its name in no command, and one
-that comes up after that look, until the next such call. Other systems: no look.
+the next end of a turn looks again, but not after two looks without an answer in time. Not looked for there: a server
+that a script starts, its name in no command, and one that comes up after that look, until the next such call. Other
+systems: no look.
 
 Guard rows: a rule that a command can break is a row of data, checked on every call of the coordinator and of each
 helper alike (a route is told once, a guard row acts every time). A row holds the rule's id and name, a pattern, an
@@ -1638,7 +1647,8 @@ def main():
         return 0
     if call.get("hook_event_name") == "Stop":
         try:
-            said = "" if call.get("stop_hook_active") or call.get("agent_id") else load_kept("route-gate-part", Here()).end_of_turn(call)
+            silent = call.get("stop_hook_active") or call.get("agent_id") or not person_reads()
+            said = "" if silent else load_kept("route-gate-part", Here()).end_of_turn(call)
             if said:
                 print(json.dumps({"decision": "block", "reason": said}))
         except Exception as e:  # the turn ends, without a word
@@ -1671,6 +1681,14 @@ def main():
     if noted:
         print(json.dumps(noted))
     return code
+
+
+def person_reads():
+    """Whether a person reads this session; True when the harness does not say."""
+    if os.environ.get("PLAYBOOK_STRAYS_UNATTENDED") == "1":  # tests alone
+        return True
+    attended = os.environ.get("CLAUDE_CODE_SESSION_ATTENDED")
+    return attended != "0" if attended else not os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-")
 
 
 def state_file(call, aid=""):

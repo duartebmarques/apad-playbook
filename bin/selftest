@@ -897,14 +897,51 @@ def check_turn_end(tmp):
         need(re.findall(r"(?m)^  (\d+)  ", said["reason"]) == [str(p) for p in rows], f"{what}: want the rows {rows}")
         return said["reason"]
     said = end("a", [mine], rows=[30])
-    need("detached from this session" in said and "it is yours" in said and "agent/STATUS.md" in said and "SG10" in said and "recommend" not in said, f"own server: {said}")
+    need("detached from this session" in said and "probably yours: first see what it is" in said and "agent/STATUS.md" in said and "browser or terminal the user works in" in said and "SG10" in said and "recommend" not in said, f"own server: {said}")
     end("a", [mine])
     end("a", [mine[:3] + [now - 4.2] + mine[4:]])  # the start time is computed anew each time
     end("a", [mine, second], rows=[31])
     end("a", [mine, second])
     end("a", [mine[:3] + [now - 60] + mine[4:]], rows=[30])  # its process id went to another server
     said = end("b", [left], rows=[32])  # a state of its own for each session
-    need("left by an ended session" in said and "recommend" in said and "it is yours" not in said, f"an ended session's: {said}")
+    need("left by an ended session" in said and "recommend" in said and "probably yours" not in said and "asked to keep it, or agent/STATUS.md" in said
+         and "something running uses it" in said, f"an ended session's: {said}")
+    end("a", [left])  # once on this machine, not in each session
+    machine = tmp / "state" / "agentic-pipeline-playbook" / "route-gate" / "left.machine.json"
+    kept = json.loads(machine.read_text(encoding="utf-8"))
+    kept["strays"][0][2] -= 86500
+    write(machine, json.dumps(kept))
+    end("c", [left], rows=[32])  # and again a day later
+    end("c", [left])
+    end("a", [[36] + left[1:]], rows=[36])  # another process is another row
+    # one command line: a server started again after it was stopped is told, what each turn starts anew not for ever
+    for i, rows in enumerate(([50], [51], [], [])):
+        end("again", [[50 + i, 5, "adb", now - 60 + 20 * i, adb, me]], rows=rows)
+    end("again", [[54] + second[1:]], rows=[54])
+    # a program that hosts a live session, own or not, known by what names it or by its program name
+    mux = [37, 5, "tmux: server", now - 900, ["tmux", "new-session", "-d"]]
+    live = [38, 37, "harness", now - 800, ["harness"]]
+    for i, owner in enumerate((me, 77)):
+        end("host", [mux + [owner], [38, 37, "agent", now - 800, ["agent"]], [39, 38, "bash", now - 700, ["bash"], 38]])
+        end("host", [mux + [owner], live])
+        end(f"host {i}", [mux + [owner]], rows=[37])  # the session in it ended
+    # the row names the program and its script, no other argument
+    for i, (name, argv, want) in enumerate((
+            ("node", ["/usr/bin/node", "--title", "KEY1", "/x/serve.js", "--token", "KEY2"], "node serve.js"),
+            ("python3", ["python3", "-m", "http.server", "KEY1"], "python3 http.server"),
+            ("python3", ["python3", "-c", "KEY1", "KEY2.py"], "python3"), ("node", ["node", "--eval=KEY1", "KEY2"], "node"),
+            ("bash", ["bash", "-lc", "x KEY1"], "bash"), ("bash", ["bash", "/x/run", "KEY1"], "bash run"),
+            ("adb", ["/opt/adb", "KEY1", "fork-server"], "adb"), ("chrome", ["/opt/chrome --key=KEY1 /KEY2"], "chrome"),
+            ("postgres", ["postgres: KEY1", "KEY2"], "postgres"),
+            ("node", ["node", "s.js", "--state", "/tmp/KEY1"], "node s.js"))):
+        said = end("names", [[200 + i, 5, name, now - 900, argv, me]], rows=[200 + i])
+        need("KEY" not in said and re.search(rf"(?m)  detached from this session  {re.escape(want)}$", said), f"want the name {want}: {said}")
+    # nobody reads the session: its answer stays, and nothing counts as told
+    for env in ({"CLAUDE_CODE_SESSION_ATTENDED": "0"}, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"},
+                {"CLAUDE_CODE_SESSION_ATTENDED": "0", "CLAUDE_CODE_ENTRYPOINT": "cli"}):
+        end("alone", [mine], env=env)
+    end("alone", [mine], rows=[30], env={"CLAUDE_CODE_SESSION_ATTENDED": "1", "CLAUDE_CODE_ENTRYPOINT": "cli"})
+    end("alone 2", [mine], rows=[30], env={"CLAUDE_CODE_SESSION_ATTENDED": "0", "PLAYBOOK_STRAYS_UNATTENDED": "1"})
     many = [[100 + i, 5, "node", now - 60 - i, ["node", "s.js"], me] for i in range(12)]
     need("and 2 more" in end("many", many, rows=range(111, 101, -1)), "the rows not shown are not counted")
     end("many", many)
@@ -951,6 +988,12 @@ def check_turn_end(tmp):
     end("w4", [unknown], system="nt", delay=30, env={"PLAYBOOK_STRAYS_SECONDS": "0.5"})
     end("w4", [unknown[:4]], system="nt")  # a broken row: an error
     end("w4", [unknown], system="nt", rows=[33])
+    gate_call(tmp, "adb devices", sid="w5", env=env)
+    for _ in range(2):  # a computer on which the look is always too slow
+        end("w5", [unknown], system="nt", delay=30, env={"PLAYBOOK_STRAYS_SECONDS": "0.5"})
+    end("w5", [unknown], system="nt")
+    gate_call(tmp, "adb devices", sid="w5", env=env)
+    end("w5", [unknown], system="nt", rows=[33])
     if not sys.platform.startswith("linux"):
         return
     os.symlink(sys.executable, tmp / "harness")
@@ -961,7 +1004,7 @@ def check_turn_end(tmp):
         server = int(lines[0]) if lines and lines[0].isdigit() else 0
         need(rc == 0 and server and len(lines) == 3, f"the stand-in harness: exit {rc}, {tail(out + err)}")
         first, then = (json.loads(x) for x in lines[1:])
-        need(first[0] == 0 and re.search(rf"(?m)^  {server}  \S+  detached from this session  .*standin-server", json.loads(first[1] or "{}").get("reason", "")), f"a real server: {first}")
+        need(first[0] == 0 and re.search(rf"(?m)^  {server}  \S+  detached from this session  python", json.loads(first[1] or "{}").get("reason", "")), f"a real server: {first}")
         need(str(server) not in then[1], f"a real server, told twice: {then}")
     finally:
         if server:
@@ -1040,6 +1083,8 @@ def environ(**more):
 def gate_env(tmp, **more):
     e = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"), LOCALAPPDATA=str(tmp / "state"), CLAUDE_PROJECT_DIR="",
              PLAYBOOK_FAULT_DIR="", HOME=str(tmp), USERPROFILE=str(tmp))
+    for k in ("CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_ENTRYPOINT", "PLAYBOOK_STRAYS_UNATTENDED"):
+        e.pop(k, None)  # how the session that runs this test was started changes nothing here
     e.update(more)
     return e
 
@@ -3824,6 +3869,7 @@ def check_strays(tmp):
                  and all(row[0] == pid and row[2].startswith(tag) for row, (pid, tag) in zip(rows, want)),
                  f"{what}: want {want}, got exit {rc}, {tail(out)}")
         # what depends on this tool's own callers, on other harnesses or on the root: the function itself, tool = 50
+        hosts = "hosts a live session, leave it"
         look, loop_30 = load_module("strays").strays, [30, 5, "bash", now - 900, "bash -c until [ -f x ]; do sleep 5; done"]
         tool = [50, 10, "python3", now, "strays"]
         for what, root, want, procs in (
@@ -3837,11 +3883,17 @@ def check_strays(tmp):
                  [reaper, session, tool, [30, 5, "adb", now - 900, "adb", 77], [31, 10, "x", now - 950, "x", 30]]),
                 ("another live session's loop, no root", 5, [], [reaper, other, tool, loop_30 + [40]]),
                 ("a daemon of nobody known, no root", 5, [(30, "")], [reaper, tool, loop_30]),
+                ("this session's multiplexer, a live session in it", 10, [(30, hosts + "  " + mine)],
+                 [reaper, session, tool, [30, 5, "tmux", now - 5, "tmux", 10], [31, 30, "sh", now - 5, "sh"], [32, 31, "harness", now - 5, "harness", 10]]),
+                ("an ended session's, known by what its session started", 10, [(30, hosts + "  " + ended)],
+                 [reaper, session, tool, [30, 5, "tmux", now - 900, "tmux", 77], [31, 30, "agent", now - 800, "agent"], [32, 31, "x", now - 5, "x", 31]]),
+                ("a root that is an interpreter", 10, [(30, mine)],
+                 [reaper, [10, 5, "node", now - 9000, "node"], tool, [30, 5, "serve", now - 5, "serve", 10], [31, 30, "node", now - 5, "node"]]),
                 ("the root is another user's", 10, [(30, mine)], [reaper, tool, [30, 5, "adb", now - 5, "adb", 10]])):
             table, owners = {q[0]: tuple(q[1:5]) for q in procs}, {q[0]: q[5] for q in procs if len(q) > 5}
             rows = look(table, None if root == 5 else root, 600, 50, now, "linux", {}, set(), owners.get)[1]
             rows = [(pid, tag.strip()) for pid, _, tag in rows]
-            need([(p, t if t in (mine, ended) else "") for p, t in rows if p == 30] == want and len(rows) == len(want), f"{what}: want {want}, got {rows}")
+            need([(p, t if t.split("  ")[-1] in (mine, ended) else "") for p, t in rows if p == 30] == want and len(rows) == len(want), f"{what}: want {want}, got {rows}")
         # the same with real processes; what a live program says it belongs to is read on Linux only
         start = ("import subprocess, sys; q = subprocess.DEVNULL; print(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)', "
                  "*sys.argv[1:]], stdin=q, stdout=q, stderr=q).pid)")
