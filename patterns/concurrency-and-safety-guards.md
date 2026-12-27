@@ -12,7 +12,6 @@
 - SG10 WHEN you stop processes, reach a stopping point or are about to say nothing runs -> run `python3 <playbook>/bin/strays`; stop what it lists unless the user asked for it or agent/STATUS.md names who needs it until when; "another project might use it" is no reason. Why: a look for expected commands misses strays.
   Not when: an ended or unknown session left it: check it for clients, tell the user and recommend stopping it.
   Check: a process is stopped by its saved PID (`kill $!`) instead of by name: `pkill -f foo` also hits the user's programs and the caller's shell (`bin/route-gate` refuses it).
-- SG11 WHEN a heavy job is about to start -> run one heavy job at a time; while `<playbook>/bin/idle-check user` is not OK, send builds after the first to CI. Why: two stall the machine and void timings.
 - SG12 WHEN idle-check prints BUSY -> wait with `--wait <seconds>` or run the step headless (`env -i`, empty `XDG_RUNTIME_DIR`); on UNSUPPORTED or ERROR, headless or postpone; report it. Why: only exit 0 proves safety.
 - SG14 WHEN a test may change the machine -> list every place it may write (checkout, autostart, services, ports) before and after, undo every difference; each CI workflow ends on empty `git status --porcelain`. Why: leftovers outlive the test.
 - SG15 WHEN you test on a machine with a desktop -> use a scratch copy, a temporary browser profile and stand-ins first on PATH (`kdialog`, `zenity`, `xdg-open` log; a call fails a headless suite); delete screenshots of the user's windows. Why: tests must not touch real use.

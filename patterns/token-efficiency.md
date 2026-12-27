@@ -9,3 +9,4 @@
   Not when: the result decides your next step within the same job: wait (SG8), ending in `# decides: <step>`.
   Check: `bin/route-gate`, once agent/helpers.json names them. Long self-test (CO13): run your suites, commit `wip:` on a topic branch.
 - TK8 WHEN findings or a failed check need a fix and their author's conversation is over about 150k tokens -> start a fresh one of that role with the report's path and the range (`bin/route-gate`). Why: every call pays for the whole old conversation.
+- TK9 WHEN a heavy job is about to start -> run one heavy job at a time; while `<playbook>/bin/idle-check user` is not OK, send builds after the first to CI. Why: two stall the machine and void timings.
