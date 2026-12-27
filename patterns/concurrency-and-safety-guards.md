@@ -9,12 +9,12 @@
 - SG8 WHEN you wait for a process, device, command -> see it start within 10 s, then wait on its PID, output or notice under `timeout 300 <command>`; cap retries; on long jobs sample bytes, CPU or log (children too) per minute; three flat = hung. Why: blind waits hang; a self-matching wait waits forever.
   Check: the wait matches no text of its own command line: `pgrep -f foo` finds the waiting shell, which holds `foo`; `pgrep -f '[f]oo'` does not (`bin/route-gate` refuses the first).
   Ex: a test awaiting another process lets it announce its state, not probe by changing what is under test.
-- SG10 WHEN you stop processes, reach a stopping point or are about to say nothing runs -> run `python3 <playbook>/bin/strays`; stop what it lists unless the user asked for it or agent/STATUS.md names who needs it until when; "another project might use it" is no reason. Why: a look for expected commands misses strays.
-  Not when: an ended or unknown session left it: check it for clients, tell the user and recommend stopping it.
-  Check: a process is stopped by its saved PID (`kill $!`) instead of by name: `pkill -f foo` also hits the user's programs and the caller's shell (`bin/route-gate` refuses it).
+- SG10 WHEN you stop processes, reach a stopping point or are about to say nothing runs -> run `python3 <playbook>/bin/strays`; stop what your commands started and nothing running uses or awaits, unless the user asked to keep it or agent/STATUS.md names who needs it until when. Why: a look for expected commands misses strays.
+  Not when: a running helper's or the coordinator's job: leave it. Tagged `orphan`, `left by an ended session` or `session unknown`: check who uses it, tell the user, recommend stopping it.
+  Check: "another project might use it" is no reason to keep one. Stop by saved PID (`kill $!`), not name: `pkill -f foo` hits the user's programs and the caller's shell (`bin/route-gate` refuses it).
 - SG12 WHEN idle-check prints BUSY -> wait with `--wait <seconds>` or run the step headless (`env -i`, empty `XDG_RUNTIME_DIR`); on UNSUPPORTED or ERROR, headless or postpone; report it. Why: only exit 0 proves safety.
 - SG14 WHEN a test may change the machine -> list every place it may write (checkout, autostart, services, ports) before and after, undo every difference; each CI workflow ends on empty `git status --porcelain`. Why: leftovers outlive the test.
 - SG15 WHEN you test on a machine with a desktop -> use a scratch copy, a temporary browser profile and stand-ins first on PATH (`kdialog`, `zenity`, `xdg-open` log; a call fails a headless suite); delete screenshots of the user's windows. Why: tests must not touch real use.
   Check: stand-ins time like the real one (an instant dialog reads as closed; an in-process server needs async child calls).
-- SG19 WHEN a command you ran started a server as a side effect -> stop it as your own, by PID or its own stop command; one that starts again on demand goes once it has no client. Why: it detaches and outlives the session.
+- SG19 WHEN you decide if a server stays up, even one started as a side effect -> keep it only for a client running now, named to the user, or a reason SG10 allows; else stop it by PID or its own stop command. Why: a kept server outlives the session unseen.
   Check: a note that keeps something open names what ends it, else it keeps nothing open.
