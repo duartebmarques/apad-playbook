@@ -3,7 +3,7 @@
   Check: `grep -rn '<launch command>' .` finds only the guard.
 - SG2 WHEN you temporarily swap live files or settings -> first write a pending-restore marker and provide `status` and `restore` commands; restore in a cleanup block too; delete the marker once the restore worked. Why: kills and reboots skip cleanup blocks.
 - SG3 WHEN you are about to change live user data -> back it up to a persistent folder, list it, write the marker, then change it; first try the tool and its undo on a copy, all paths in a throwaway folder. Why: typos destroy data; samples hide faults.
-- SG4 WHEN you restore user data -> compare the restored files with the backup (`diff -r <backup> <live>`) and keep the backup if they differ. Why: a broken restore destroys the only copy.
+- SG4 WHEN you restore user data -> compare it with the backup (`diff -r <backup> <live>`) and keep the backup if they differ. Why: a broken restore destroys the only copy.
 - SG6 WHEN a project handles user data -> give it a one-line data integrity check in agent/TOOLS.md, run at session start (CO1) and end. Why: damage is caught while fixable.
 - SG7 WHEN you take a lock or the hold -> use `<playbook>/bin/lock` with `--owner <label>` (stale only past its limit with its PID dead); release only a lock you took. Why: a bare `flock` file names no owner; a delete-then-create takeover lets two in.
 - SG8 WHEN you wait for a process, device, command -> see it start within 10 s, then wait on its PID, output or notice under `timeout 300 <command>`; cap retries; on long jobs sample bytes, CPU or log (children too) per minute; three flat = hung. Why: blind waits hang; a self-matching wait waits forever.
@@ -16,6 +16,6 @@
 - SG14 WHEN a test may change the machine -> list every place it may write (checkout, autostart, services, ports) before and after, undo every difference; each CI workflow ends on empty `git status --porcelain`. Why: leftovers outlive the test.
 - SG15 WHEN you test on a machine with a desktop -> use a scratch copy, a temporary browser profile and stand-ins first on PATH (`kdialog`, `zenity`, `xdg-open` log; a call fails a headless suite); delete screenshots of the user's windows. Why: tests must not touch real use.
   Check: stand-ins time like the real one (an instant dialog reads as closed; an in-process server needs async child calls).
-- SG19 WHEN you decide if a server stays up, even one started as a side effect -> keep it only for a client running now, named to the user, or a reason SG10 allows; else stop it by PID or its own stop command. Why: a kept server outlives the session unseen.
+- SG19 WHEN you decide if a server stays up, even one started as a side effect -> keep it only for a client running now, named to the user, or a reason SG10 allows; else stop it by PID or its own stop command. Why: it outlives the session unseen.
   Not when: SG10 says to report or leave it.
-  Check: a note that keeps something open names what ends it, else ignore the note.
+  Check: ignore a note that keeps something open but names no end; `bin/route-gate` lists strays at a turn's end.
