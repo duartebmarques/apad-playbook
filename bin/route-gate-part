@@ -2,8 +2,8 @@
 
 bin/route-gate runs before every tool call, and Python reads its whole text each time. So what only few calls need
 stands here: the look at a write that may hold a permission, at a git command in a test's repository, at a deletion on the
-remote, and the hours in which nobody answers. route-gate's part() loads it then and sets `gate` to itself. What it does
-is described in bin/route-gate.
+remote, the hours in which nobody answers, and what still runs when a turn ends. route-gate loads it then and sets
+`gate` to itself. What it does is described in bin/route-gate.
 """
 import json
 import os
@@ -595,3 +595,63 @@ def set_unattended(args):
     os.replace(tmp, path)
     print(f"route-gate: unattended until {unattended(folder)}, questions are refused in {project}; `{ending(folder)}` ends it")
     return 0
+
+
+LOOK_SECONDS = float(os.environ.get("PLAYBOOK_STRAYS_SECONDS") or (8 if os.name == "nt" else 3))  # no longer wait for bin/strays
+SAME_START = 5  # seconds by which one process's start time may differ between two looks: it is computed from the clock
+ROWS_SHOWN = 10
+
+
+def in_time(work, seconds):
+    """What work() returns, None when it fails or takes longer."""
+    import subprocess
+    import threading
+    got = []
+
+    def run():
+        try:
+            got.append(work())
+        except subprocess.TimeoutExpired:
+            pass  # slow, not broken
+        except Exception as e:
+            gate.fault_record(e)
+    t = threading.Thread(target=run, daemon=True)  # a daemon: this program ends without it
+    t.start()
+    t.join(seconds)
+    return got[0] if got else None
+
+
+def end_of_turn(call):
+    """What the session is told once, when its turn ends, about servers still running (SG10, SG19), '' for nothing."""
+    strays = gate.load_kept("strays")
+    system = strays.system_name()
+    if not system or system == "nt" and not os.path.exists(gate.state_file(call, "starter")):
+        return ""
+    seen = in_time(lambda: strays.look(limit=LOOK_SECONDS), LOOK_SECONDS + (system == "nt"))  # there the query ends itself first
+    if not seen:
+        return ""
+    procs, rows = seen[1], [r for r in seen[3] if r[2].startswith(strays.SERVERS)]
+    path = gate.state_file(call)
+    st = gate.read_state(path)
+    told = st.get("strays", [])
+    rows = [r for r in rows if not any(p == r[0] and abs(start - procs[p][2]) < SAME_START for p, start in told)]
+    if not rows:
+        return ""
+    st["strays"] = (told + [[p, procs[p][2]] for p, _, _ in rows])[-500:]
+    gate.keep_state(path, st)  # first: what cannot be remembered would be told at the end of every turn
+    tool = f"{gate.interpreter()} {gate.quoted(os.path.join(gate.PLAYBOOK, 'bin', 'strays'))}"
+    said = ["Before this turn ends: still running, though the command that started it has ended (`bin/strays`; each is told once):"]
+    said += ["  " + strays.line_of(procs, r) for r in rows[:ROWS_SHOWN]]
+    if len(rows) > ROWS_SHOWN:
+        said.append(f"  and {len(rows) - ROWS_SHOWN} more: `{tool}` lists them")
+    if any(r[2].startswith(strays.DETACHED) for r in rows):
+        said.append(f"`{strays.DETACHED}`: a command of this session or of a helper started it, perhaps as a side effect, and it cut "
+                    "itself loose, so its parent is now the system: it is yours. Stop it by its process id or its own stop command, "
+                    "unless something running uses it, a helper still at work started it, the user asked to keep it, or "
+                    "agent/STATUS.md names who needs it until when.")
+    if any(not r[2].startswith(strays.DETACHED) for r in rows):
+        said.append("Left by an ended session, or session unknown: check who uses it, tell the user and recommend stopping it; "
+                    "stop it yourself only if you know that you started it.")
+    said.append('"Another project might use it" and a note that names no end are no reasons to keep one. Then tell the user what you '
+                f"stopped and what still runs, and why (SG10 and SG19 in {gate.path_of('concurrency-and-safety-guards')}).")
+    return "\n".join(said)

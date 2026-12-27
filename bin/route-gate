@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""route-gate — a pre-tool hook that names the route file a step belongs to.
+"""route-gate — a hook that names the route file a step belongs to, and what a turn leaves running at its end.
 
-usage: python3 route-gate          (the pending tool call as JSON on standard input)
+usage: python3 route-gate          (the pending tool call, or the end of a turn, as JSON on standard input)
        python3 route-gate --list   (print the table: route file, what triggers it)
        python3 route-gate --rows [<project folder>]   (the guard rows in force there; exit 2: its agent/guards.json is broken)
        python3 route-gate --install <project folder>   (switch the hook on there; prints one line)
@@ -21,6 +21,15 @@ never held for that.
 Each call of a helper, and each that starts or stops one, goes into the record of stages (bin/record). So does the end of
 a helper, for which this hook is also set on SubagentStop: there it says nothing and holds nothing back. The first start
 of a role's helper without a task file is held back once per session, naming bin/brief.
+
+The end of a turn (event Stop): the rows of bin/strays tagged `detached from this session`, `left by an ended session` or
+`detached server, session unknown` that this session was not told of (by process id and start time) hold the end back
+once, with the rows and what SG10 and SG19 ask. The end after it always passes (`stop_hook_active`). No such row, an
+error, a state folder that cannot be written, or no answer in 3 seconds (Windows: 8): nothing is said and the turn ends
+(PLAYBOOK_STRAYS_SECONDS: another limit, for the self-test only).
+The end of a helper stays silent: what it left is told at the end of the coordinator's turn. On Windows the look takes
+seconds, so it is made only once a tool call of the session or of its helpers named a tool that starts its own server
+(STARTERS below); one that a script starts, its name in no command, is not looked for there. Other systems: no look.
 
 Guard rows: a rule that a command can break is a row of data, checked on every call of the coordinator and of each
 helper alike (a route is told once, a guard row acts every time). A row holds the rule's id and name, a pattern, an
@@ -150,12 +159,12 @@ need stands in bin/route-gate-part, loaded only then; while it cannot be loaded,
 agentic-pipeline-playbook of the user's local data folder (%LOCALAPPDATA% on Windows, else $XDG_STATE_HOME, else
 .local/state in the home folder); files older than 14 days are removed; bin/record's compiled form
 is kept there too, in compiled/.
-This file gone or moved while the settings still name it: Python then ends with 2 and "can't open file". On SubagentStop the
-harness takes that as a missing script and the helper ends; on PreToolUse it blocks every tool call until a person
+This file gone or moved while the settings still name it: Python then ends with 2 and "can't open file". On SubagentStop and Stop
+the harness takes that as a missing script and the helper or the turn ends; on PreToolUse it blocks every tool call until a person
 corrects or removes the entry. No plain command avoids it on every system: take the entry out before moving the playbook.
 Run it as the project's pre-tool hook command, in git-ignored settings: `--install` adds it to the folder's
-.claude/settings.local.json for PreToolUse and SubagentStop (keeping what is there and the file's mode, dropping a byte
-order mark; a hook that is set stays, and the missing one gets its command
+.claude/settings.local.json for PreToolUse, SubagentStop and Stop (keeping what is there and the file's mode, dropping a byte
+order mark; a hook that is set stays, and each missing one gets its command
 where that is only a Python with this script, else a new one: work of the user's own beside it is not run twice) and lists that file in the repository's info/exclude unless git already ignores it.
 Exit 0 installed or already there; 2 = bad folder or unusable settings, naming what is wrong (nothing written).
 """
@@ -195,6 +204,7 @@ HELPERS = ("delegation-and-advisers", "starting a helper")
 LOOKUPS = {"web-fetch"}  # agent types that only fetch a page: tool use, no job is handed over
 OWN = ("CONTRIBUTING", "changing the playbook")
 COORD = "coordinator"  # pseudo route: the first code edit of the session the user talks to
+STARTERS = ("adb",)  # the tools of SELF_STARTING in bin/strays (the self-test compares them): no file more to read per call
 TASKLESS = "taskless"  # pseudo route: the first role helper whose prompt names no task file
 COORD_LINE = ("This session is the coordinator (CORE.md CO20): settle the design and hand the building to a role "
               "agent; see {profile} and DL1 in {dl}. Edit code yourself only for a change of one file and a few "
@@ -1492,7 +1502,7 @@ def prune(d, keep_s=14 * 86400):
             pass
 
 
-EVENTS = ("PreToolUse", "SubagentStop")  # what this hook is set on
+EVENTS = ("PreToolUse", "SubagentStop", "Stop")  # what this hook is set on
 
 
 HOOK_WORD = r"""(?:"(?:[^"\n`$]|\$(?!\())*"|'[^'\n]*'|\\ |[^\s;&|()'"`])+"""
@@ -1570,7 +1580,7 @@ def install(folder):
     else:
         script = os.path.abspath(__file__).replace("\\", "/")
         new = {"type": "command", "command": f'"{sys.executable}" "{script}"'.replace("\\", "/")}
-        there = next((h for h in own.values() if h and plain_gate(h)), new)  # both events run the same copy of this file
+        there = next((h for h in own.values() if h and plain_gate(h)), new)  # all events run the same copy of this file
         for event in EVENTS:
             if not own[event]:
                 hooks.setdefault(event, []).append({"matcher": "*", "hooks": [{k: there[k] for k in ("type", "command", "args", "shell", "timeout") if k in there}]})
@@ -1622,7 +1632,20 @@ def main():
         except Exception as e:
             fault_record(e)
         return 0
+    if call.get("hook_event_name") == "Stop":
+        try:
+            said = "" if call.get("stop_hook_active") or call.get("agent_id") else load_kept("route-gate-part", Here()).end_of_turn(call)
+            if said:
+                print(json.dumps({"decision": "block", "reason": said}))
+        except Exception as e:  # the turn ends, without a word
+            fault_record(e)
+        return 0
     tool, inp = str(call.get("tool_name", "")), call.get("tool_input") or {}
+    if os.name == "nt" or os.environ.get("PLAYBOOK_STRAYS_TABLE"):
+        try:
+            note_starter(call, inp)
+        except Exception as e:
+            fault_record(e)
     hits, root, fault, lines = find_hits(tool, inp, str(call.get("cwd") or ""))
     more = helper_hits(call, tool, inp, str(call.get("cwd") or ""), lines)
     hits, root = hits + more, root or more and project_root(str(call.get("cwd") or ""))
@@ -1646,18 +1669,43 @@ def main():
     return code
 
 
+def state_file(call, aid=""):
+    """Where this session keeps its state, or a helper of it, or (`starter`) that a tool of STARTERS was named."""
+    sid = re.sub(r"[^A-Za-z0-9_-]", "", str(call.get("session_id", "session")))[:60] or "session"
+    return os.path.join(data_dir("route-gate"), f"{sid}.{aid}.json" if aid else f"{sid}.json")
+
+
+def read_state(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return {"read": [], "told": []}
+
+
+def keep_state(path, st):
+    new = not os.path.exists(path)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f)
+    os.replace(tmp, path)
+    if new:
+        prune(os.path.dirname(path))  # a new session: drop the state of sessions long gone
+
+
+def note_starter(call, inp):
+    """Remember for the end of the turn that this session, or a helper of it, named a tool that starts its own server."""
+    cmd = inp.get("command")
+    if isinstance(cmd, str) and re.search(rf"(?i)(?<![\w.-])({'|'.join(STARTERS)})(\.exe)?(?![\w./\\-])", cmd):
+        path = state_file(call, "starter")  # a file of its own: helpers at work write it too
+        if not os.path.exists(path):
+            keep_state(path, {})
+
+
 def untold(call, tool, inp, lines, fault):
     """What this session or helper has to be told once before this step, '' for nothing."""
-    sid = re.sub(r"[^A-Za-z0-9_-]", "", str(call.get("session_id", "session")))[:60] or "session"
-    aid = re.sub(r"[^A-Za-z0-9_-]", "", str(call.get("agent_id") or ""))[:60]
-    d = data_dir("route-gate")
-    state_file = os.path.join(d, f"{sid}.{aid}.json" if aid else f"{sid}.json")  # a helper keeps its own state
-    new = not os.path.exists(state_file)
-    try:
-        with open(state_file) as f:
-            st = json.load(f)
-    except Exception:
-        st = {"read": [], "told": []}
+    path = state_file(call, re.sub(r"[^A-Za-z0-9_-]", "", str(call.get("agent_id") or ""))[:60])  # a helper keeps its own
+    st = read_state(path)
     blob = json.dumps(inp).replace("\\\\", "/")  # a path with backslashes counts like one with slashes
     for m in re.finditer(r"patterns/([a-z-]+)\.md|(CONTRIBUTING)\.md", blob):
         stem = m.group(1) or m.group(2)
@@ -1679,12 +1727,7 @@ def untold(call, tool, inp, lines, fault):
         except Exception as e:  # the routes are told all the same
             fault_record(e)
     st["told"] += todo + ([TASKLESS] if lone else []) + ([COORD] if coord else []) + ([GUARDS_REL] if broken else []) + ([HELPERS_REL] if unread else [])
-    tmp = f"{state_file}.{os.getpid()}.tmp"
-    with open(tmp, "w") as f:
-        json.dump(st, f)
-    os.replace(tmp, state_file)
-    if new:
-        prune(d)  # a new session: drop the state of sessions long gone
+    keep_state(path, st)
     said = []
     if broken:
         said.append(f"{GUARDS_REL} {fault}: fix it (check: {interpreter()} {os.path.join(PLAYBOOK, 'bin', 'route-gate')} --rows <project "

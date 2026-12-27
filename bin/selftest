@@ -19,8 +19,12 @@ It works only in temporary folders, opens no window and changes nothing outside 
   and the hook: block, override, `take -- cmd` and chained commands blocked, stop tools allowed;
   bin/route-gate: a routed step is held back once naming its route file, never twice, never after the file was
   opened, never an unrouted step; each helper is told and reads for itself, apart from the coordinator and
-  from other helpers; --install keeps the settings' mode and entries, adds the end of a helper where the hook is on already, reads a byte order mark and names a wrong `hooks`; a notebook edit counts as a code edit; the first code edit of a session is held once naming the coordinator, never
+  from other helpers; --install keeps the settings' mode and entries, adds the end of a helper and of a turn where the hook is on already, reads a byte order mark and names a wrong `hooks`; a notebook edit counts as a code edit; the first code edit of a session is held once naming the coordinator, never
   in a helper or for a state file, doc or the playbook; a broken call is allowed;
+  the end of a turn (bin/route-gate on Stop, from stand-in process tables and one real detached process): a row of bin/strays
+  for a server left running is told once, a second one alone, one with a process id used again anew; nothing without such a
+  row, for another live session's, in a turn a hook already held, at a helper's end, on an error, a timeout or a state
+  folder that cannot be written; on Windows only once a call named a tool that starts its own server;
   the wait guard in bin/route-gate: each self-matching `pgrep -f <text>` (loop condition, loop body, one-off, called by
   path, inside `bash -c`) and `pkill -f <text>` is refused on every call, for the coordinator and a helper, naming SG8
   or SG10; bracket, anchored, whole-match and variable patterns, pid and `timeout` waits, `ps | grep`, a loop with a
@@ -773,25 +777,29 @@ def check_route_gate(tmp):
             need(rc == 0, f"--install on {text}: exit {rc}, {tail(err)}")
             need(os.name == "nt" or cfg.stat().st_mode & 0o777 == mode, f"--install changed the file's mode {mode:o} to {cfg.stat().st_mode & 0o777:o}")
             got = json.loads(cfg.read_text(encoding="utf-8"))
-            need(got["note"] == "\u00e9" and len(got["hooks"]["PreToolUse"]) == 1 and got["hooks"]["SubagentStop"] == got["hooks"]["PreToolUse"] and ("Stop" in got["hooks"]) == (b"Stop" in text), f"--install lost settings: {got}")
+            need(got["note"] == "\u00e9" and len(got["hooks"]["PreToolUse"]) == 1 and got["hooks"]["SubagentStop"] == got["hooks"]["Stop"] == got["hooks"]["PreToolUse"], f"--install lost settings: {got}")
             cfg.write_bytes(text)
-    # on already, from before it was told of a helper's end: only that is added, with the same command
+    # on already, from before it was told of a helper's end or a turn's: only that is added, with the same command
     mine, own = {"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}, {"type": "command", "command": "py /x/route-gate", "timeout": 9}
     write(cfg, json.dumps({"hooks": {"PreToolUse": [mine, {"matcher": "*", "hooks": [own]}], "SubagentStop": [mine]}}))
     said = [gate("", "--install", str(proj)) for _ in range(2)]
     need([x[1].split(" in ")[0] for x in said] == ["route-gate: switched on", "route-gate: already on"], f"--install twice: {said}")
     need(json.loads(cfg.read_text(encoding="utf-8")) == {"hooks": {"PreToolUse": [mine, {"matcher": "*", "hooks": [own]}], "SubagentStop": [
-        mine, {"matcher": "*", "hooks": [own]}]}}, f"--install on an older hook: {cfg.read_text(encoding='utf-8')}")
-    # on for both events: what else is in the file is no reason to refuse
+        mine, {"matcher": "*", "hooks": [own]}], "Stop": [{"matcher": "*", "hooks": [own]}]}}, f"--install on an older hook: {cfg.read_text(encoding='utf-8')}")
     on = {"matcher": "*", "hooks": [own]}
-    write(cfg, json.dumps({"hooks": {"PreToolUse": [{"hooks": 5}, on], "SubagentStop": [on]}}))
+    write(cfg, json.dumps({"a": 1, "hooks": {"PreToolUse": [mine, on], "SubagentStop": [on], "Stop": [mine]}}))
+    said = [(gate("", "--install", str(proj))[1].split(" in ")[0], cfg.read_bytes()) for _ in range(2)]
+    need([x[0] for x in said] == ["route-gate: switched on", "route-gate: already on"] and said[0][1] == said[1][1], f"--install twice on two events: {said}")
+    need(json.loads(said[0][1]) == {"a": 1, "hooks": {"PreToolUse": [mine, on], "SubagentStop": [on], "Stop": [mine, on]}}, f"--install on two events: {said[0][1]}")
+    # on for all events: what else is in the file is no reason to refuse
+    write(cfg, json.dumps({"hooks": {"PreToolUse": [{"hooks": 5}, on], "SubagentStop": [on], "Stop": [on]}}))
     need(gate("", "--install", str(proj))[1].startswith("route-gate: already on"), "--install beside an entry without a list, on already")
-    # work of the user's own beside the gate is not copied to the other event: that one gets a plain entry
+    # work of the user's own beside the gate is not copied to another event: that one gets a plain entry
     for hook, copied in (({"command": "echo x >> log; python3 /x/route-gate"}, False), ({"command": "python3 /x/route-gate | tee log"}, False), ({"command": "python3 /x/route-gate $(id)"}, False),
                          ({"command": 'python3 "$(echo y>>log; echo /x)/route-gate"'}, False), ({"command": 'python3 "`echo /x`/route-gate"'}, False), ({"command": 'python3 "$HOME/route-gate"'}, True),
                          ({"command": "sh -c 'python3 /x/route-gate'"}, False), ({"command": "python3 /x/log.py /x/route-gate"}, False), ({"command": "sh", "args": ["-c", "python3 /x/route-gate"]}, False),
                          ({"command": '"/a b/python3.12" -B "/a b/route-gate"', "timeout": 9}, True), ({"command": "C:/py/python.exe 'C:/x y/route-gate'"}, True), ({"command": "/a\\ b/python3 /x/route-gate"}, True)):
-        for has, lacks in (("PreToolUse", "SubagentStop"), ("SubagentStop", "PreToolUse")):
+        for has, lacks in (("PreToolUse", "SubagentStop"), ("SubagentStop", "PreToolUse"), ("PreToolUse", "Stop"), ("Stop", "PreToolUse")):
             there = dict(hook, type="command")
             write(cfg, json.dumps({"hooks": {has: [{"matcher": "*", "hooks": [there]}]}}))
             rc, out, err = gate("", "--install", str(proj))
@@ -844,6 +852,102 @@ def check_route_gate_install(tmp):
     need(ex.read_bytes() == b"own-line\n.claude/settings.local.json\n" and os.listdir(ex.parent).count("exclude") == 1 and not list(ex.parent.glob("exclude.*")), f"install: the exclude file: {ex.read_bytes()!r}")
     need(rc == 0 and out.startswith("route-gate: already on") and seen() == "",
          f"install: on already, the line missing: exit {rc} {tail(out)}; git shows {tail(seen())}")
+
+
+# a stand-in for the harness, started under a name of its own: it leaves a detached server behind, then ends its turn twice
+HARNESS = """import json, os, subprocess, sys
+start = "import subprocess, sys; q = subprocess.DEVNULL; print(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)', 'standin-server'], stdin=q, stdout=q, stderr=q, start_new_session=True).pid)"
+server = subprocess.run([sys.argv[1], "-c", start], capture_output=True, text=True, env=dict(os.environ, CLAUDE_PID=str(os.getpid()))).stdout
+print(server.strip(), flush=True)
+for _ in range(2):
+    r = subprocess.run([sys.argv[1], "-B", sys.argv[2]], input=sys.argv[3], capture_output=True, text=True, encoding="utf-8")
+    print(json.dumps([r.returncode, r.stdout, r.stderr]), flush=True)
+"""
+
+
+def check_turn_end(tmp):
+    """bin/route-gate on Stop: what bin/strays sees left running is told once, and nothing ever stops the turn from ending."""
+    now, table, me = time.time(), tmp / "table.json", os.getpid()  # the hook's caller, so the session's root
+    gate, strays = load_module("route-gate"), load_module("strays")
+    need(sorted(gate.STARTERS) == sorted(strays.SELF_STARTING), f"STARTERS {gate.STARTERS} is not SELF_STARTING {strays.SELF_STARTING}")
+    need(gate.EVENTS == load_module("adoption-check").HOOK_EVENTS, "EVENTS of route-gate is not HOOK_EVENTS of adoption-check")
+    patient = {"PLAYBOOK_STRAYS_SECONDS": "90"}  # a loaded computer is no timeout
+    adb = ["adb", "fork-server", "server"]
+    reaper, harness = [5, 1, "systemd", now - 9000, ["systemd"]], [me, 5, "harness", now - 9000, ["harness"]]
+    other = [40, 5, "harness", now - 9000, ["harness"]]
+    mine, second = [30, 5, "adb", now - 5, adb, me], [31, 5, "node", now - 5, ["node", "serve.js"], me]
+    left, unknown = [32, 5, "node", now - 900, ["node", "old.js"], 77], [33, 99, "adb.exe", now - 5, "adb.exe fork-server server"]
+
+    def end(sid, procs, system="linux", rows=(), delay=0, env=None, **more):
+        """One end of a turn: what is told has a line for each process id in `rows`; without any, not a word."""
+        write(table, procs if isinstance(procs, str) else json.dumps({"system": system, "delay": delay, "temp": [], "procs": (
+            [harness] if system == "nt" else [reaper, harness, other]) + procs}))
+        call = {"session_id": sid, "cwd": str(tmp), "hook_event_name": "Stop", "stop_hook_active": False, "background_tasks": [], **more}
+        r = subprocess.run([sys.executable, "-B", str(BIN / "route-gate")], capture_output=True, timeout=TIMEOUT,
+                           env=gate_env(tmp, PLAYBOOK_STRAYS_TABLE=str(table), **{**patient, **(env or {})}), input=json.dumps(call).encode("utf-8"))
+        out, err = printed(r.stdout), printed(r.stderr)
+        what = f"end of a turn, {sid}: exit {r.returncode}, {tail(out + err, 900)}"
+        need(r.returncode == 0 and not err, what)
+        if not rows:
+            need(not out, f"{what}: want not a word")
+            return ""
+        need(out, f"{what}: want the rows {rows}")
+        said = json.loads(out)
+        need(sorted(said) == ["decision", "reason"] and said["decision"] == "block", what)
+        need(re.findall(r"(?m)^  (\d+)  ", said["reason"]) == [str(p) for p in rows], f"{what}: want the rows {rows}")
+        return said["reason"]
+    said = end("a", [mine], rows=[30])
+    need("detached from this session" in said and "it is yours" in said and "agent/STATUS.md" in said and "SG10" in said and "recommend" not in said, f"own server: {said}")
+    end("a", [mine])
+    end("a", [mine[:3] + [now - 4.2] + mine[4:]])  # the start time is computed anew each time
+    end("a", [mine, second], rows=[31])
+    end("a", [mine, second])
+    end("a", [mine[:3] + [now - 60] + mine[4:]], rows=[30])  # its process id went to another server
+    said = end("b", [left], rows=[32])  # a state of its own for each session
+    need("left by an ended session" in said and "recommend" in said and "it is yours" not in said, f"an ended session's: {said}")
+    many = [[100 + i, 5, "node", now - 60 - i, ["node", "s.js"], me] for i in range(12)]
+    need("and 2 more" in end("many", many, rows=range(111, 101, -1)), "the rows not shown are not counted")
+    end("many", many)
+    loop = [34, me, "bash", now - 900, ["bash", "-c", "until [ -f x ]; do sleep 5; done"]]
+    for sid, procs in (("no row", []), ("another live session's", [mine[:5] + [40]]), ("a command still at work", [loop]),
+                       ("nobody's", [mine[:5]]), ("an orphan loop", [[34, 5] + loop[2:]])):
+        end(sid, procs)
+    end("held", [mine], stop_hook_active=True)
+    end("held", [mine], agent_id="x1", agent_type="backend")
+    end("held", [mine], hook_event_name="SubagentStop", agent_id="x1", agent_type="backend")
+    end("held", "not json")
+    end("held", [mine], system="")
+    end("held", [mine], delay=30, env={"PLAYBOOK_STRAYS_SECONDS": "0.5"})
+    write(tmp / "file", "")
+    end("held", [mine], env={"XDG_STATE_HOME": str(tmp / "file"), "LOCALAPPDATA": str(tmp / "file")})
+    end("held", [mine], rows=[30])  # none of these counted as told
+    # Windows, where the look takes seconds: only once a call named a tool that starts its own server
+    env = gate_env(tmp, PLAYBOOK_STRAYS_TABLE=str(table))
+    end("w", [unknown], system="nt")
+    for cmd in ("ls", "cat adb/notes.md", "git log adb-notes", "badb devices", "ls /opt/adb.d"):
+        gate_call(tmp, cmd, sid="w", env=env)
+    end("w", [unknown], system="nt")
+    for sid, cmd, more in (("w1", "adb devices", {}), ("w2", "cd x && 'C:\\tools\\ADB.exe' shell ls", {}), ("w3", "adb devices", {"agent_id": "x1", "agent_type": "qa"})):
+        gate_call(tmp, cmd, sid=sid, env=env, **more)
+        said = end(sid, [unknown], system="nt", rows=[33])
+        need("session unknown" in said and "recommend" in said, f"Windows: {said}")
+        end(sid, [unknown], system="nt")
+    if not sys.platform.startswith("linux"):
+        return
+    os.symlink(sys.executable, tmp / "harness")
+    call, server = json.dumps({"session_id": "real", "cwd": str(tmp), "hook_event_name": "Stop"}), 0
+    try:
+        rc, out, err = run([tmp / "harness", "-c", HARNESS, sys.executable, BIN / "route-gate", call], env=gate_env(tmp, **patient))
+        lines = out.splitlines()
+        server = int(lines[0]) if lines and lines[0].isdigit() else 0
+        need(rc == 0 and server and len(lines) == 3, f"the stand-in harness: exit {rc}, {tail(out + err)}")
+        first, then = (json.loads(x) for x in lines[1:])
+        need(first[0] == 0 and re.search(rf"(?m)^  {server}  \S+  detached from this session  .*standin-server", json.loads(first[1] or "{}").get("reason", "")), f"a real server: {first}")
+        need(str(server) not in then[1], f"a real server, told twice: {then}")
+    finally:
+        if server:
+            with contextlib.suppress(OSError):
+                os.kill(server, 15)
 
 
 def check_wait_guard(tmp):
@@ -4415,6 +4519,9 @@ def check_adoption(tmp):
     defects.append((("A12",), "CLAUDE.md", stamped.replace(imp.group(0), "its CORE.md")))
     defects.append((("A12",), "CLAUDE.md", stamped.replace(imp.group(0), imp.group(0)[:-8] + "/x/CORE.md")))
     defects.append((("A13",), ".claude/settings.local.json", "{}\n"))
+    older = json.loads((d / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
+    del older["hooks"]["Stop"]  # as an older version of this playbook left it
+    defects.append((("A13",), ".claude/settings.local.json", json.dumps(older)))
     for i, defect in enumerate(defects):
         ids, rel = defect[0], defect[1]
         c = tmp / f"defect{i}"
@@ -4767,12 +4874,14 @@ def check_update_edges(tmp):
          "route-gate" in json.dumps(hook.get("hooks")), f"edge: the settings after apply: {hook}")
     rc, out, _ = py("adoption-check", d, "--templates", "--list")
     need(rc == 0, f"edge: adoption-check sees the code block or not the extension: {tail(out, 600)}")
-    del hook["hooks"]["SubagentStop"]   # as an older version of this playbook left it
-    write(d / ".claude" / "settings.local.json", json.dumps(hook))
-    commit_all(d)
-    h = up_plan(d)[1][".claude/settings.local.json#route-gate"]
-    need(h["action"] == "add" and h["safe"] and "helper end" in h["reason"], f"edge: a hook without the end of a helper: {h}")
-    need(up_run(d, "--apply", "--safe")[0] == 0 and '"SubagentStop"' in (d / ".claude" / "settings.local.json").read_text(encoding="utf-8"), "edge: not added")
+    for lost, named, silent in ((("SubagentStop", "Stop"), ("helper end", "end of a turn"), "the routing hook is off"),
+                                (("Stop",), ("end of a turn",), "helper end"), (("SubagentStop",), ("helper end",), "end of a turn")):
+        older = {**hook, "hooks": {e: v for e, v in hook["hooks"].items() if e not in lost}}  # as an older version of this playbook left it
+        write(d / ".claude" / "settings.local.json", json.dumps(older))
+        commit_all(d)
+        h = up_plan(d)[1][".claude/settings.local.json#route-gate"]
+        need(h["action"] == "add" and h["safe"] and all(n in h["reason"] for n in named) and silent not in h["reason"], f"edge: a hook without {lost}: {h}")
+        need(up_run(d, "--apply", "--safe")[0] == 0 and json.loads((d / ".claude" / "settings.local.json").read_text(encoding="utf-8")) == hook, f"edge: {lost} not added")
     commit_all(d)
     need(up_check(d) == ("up-to-date", 0), "edge: not up-to-date after the update")
     write(d / "CLAUDE.md", "\n".join(after[:10] + [after[10][2:]] + after[11:]))  # the second line without its dash
@@ -4788,7 +4897,7 @@ def check_update_edges(tmp):
     need(h["action"] == "keep" and h["for_you"] and plan["state"] == "needs-you", f"edge: a broken settings file: {h}")
     # so is one that --install refuses: named in the plan, not first by a failed update
     for bad, name, why in ((dict(hook["hooks"], SubagentStop={}), "SubagentStop", "helper end"), (dict(hook["hooks"], SubagentStop=None), "SubagentStop", "helper end"), ({"PreToolUse": {}}, "PreToolUse", "stays off"), ([], "hooks", "stays off"),
-                           ({"PreToolUse": [{"matcher": "*", "hooks": 5}]}, "PreToolUse", "stays off"), (dict(hook["hooks"], SubagentStop=[{"hooks": True}]), "SubagentStop", "helper end")):
+                           ({"PreToolUse": [{"matcher": "*", "hooks": 5}]}, "PreToolUse", "stays off"), (dict(hook["hooks"], SubagentStop=[{"hooks": True}]), "SubagentStop", "helper end"), (dict(hook["hooks"], Stop={}), "Stop", "end of a turn")):
         write(d / ".claude" / "settings.local.json", json.dumps({"hooks": bad}))
         plan, items = up_plan(d)
         h = items[".claude/settings.local.json#route-gate"]
@@ -5742,6 +5851,7 @@ CHECKS = [
     ("lock", check_lock),
     ("lock-race", check_lock_race),
     ("route-gate", check_route_gate),
+    ("turn-end", check_turn_end),
     ("wait-guard", check_wait_guard),
     ("guard-rows", check_guard_rows),
     ("guard-project", check_guard_project),
