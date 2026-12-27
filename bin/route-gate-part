@@ -643,6 +643,8 @@ def end_of_turn(call):
     if seen:
         said = tell_rows(call, strays, seen[1], [r for r in seen[3] if r[2].startswith(strays.SERVERS)], held)
         done = not said and not held  # after a telling the next end looks whether it was stopped; a held end tells nothing itself
+        if not done and system == "nt" and gate.read_state(starter).get("late"):
+            gate.keep_state(starter, {})  # an answer: only timeouts in a row count
     elif late and system == "nt":
         late = gate.read_state(starter).get("late", 0) + 1
         done = late >= TIMEOUTS
@@ -709,9 +711,10 @@ def tell_rows(call, strays, procs, rows, held):
                     "itself loose, so its parent is now the system. It is probably yours: first see what it is, then stop it by its "
                     "process id or its own stop command.")
     if any(r[2].startswith(strays.LEFT) for r in rows):
-        said.append(f"`{strays.LEFT}`: see what it is and look whether anything is connected to it. A server that nothing uses and that "
-                    "starts again by itself when it is needed, as adb's does: stop it by its process id or its own stop command, without "
-                    "asking, and say so. Anything else: tell the user and recommend stopping it.")
+        said.append(f"`{strays.LEFT}`: see what it is and look whether anything is connected to it (its clients among the processes, its "
+                    "port or socket). A server that nothing uses, that holds nothing which is lost with it and that starts again by itself "
+                    "when it is needed, as adb's does: stop it by its process id or its own stop command, without asking, and say so. "
+                    "Anything else, such as a development server or a terminal multiplexer: tell the user and recommend stopping it.")
     if any(r[2].startswith(strays.UNKNOWN) for r in rows):
         said.append("Session unknown: see what it is and who uses it, tell the user and recommend stopping it; stop it yourself only "
                     "if you know that you started it.")
