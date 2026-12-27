@@ -601,7 +601,7 @@ LOOK_SECONDS = float(os.environ.get("PLAYBOOK_STRAYS_SECONDS") or (8 if os.name 
 AT_WORK = ("subagent", "workflow")  # types of `background_tasks` whose own servers may still be needed
 SAME_START = 5  # seconds by which one process's start time may differ between two looks: it is computed from the clock
 ROWS_SHOWN = 10
-TELLINGS = 2  # of one command line in one session
+TELLINGS = 2  # of one command line in one session, while each look finds it running
 A_DAY = 86400
 TIMEOUTS = 2  # looks in a row without an answer in time, after which Windows waits for the next call of such a tool
 
@@ -631,6 +631,9 @@ def end_of_turn(call):
     tasks = call.get("background_tasks")  # older harnesses send none
     if any(isinstance(t, dict) and t.get("type") in AT_WORK and t.get("status") == "running" for t in (tasks if isinstance(tasks, list) else [])):
         return ""  # nothing is kept as told: a later end of a turn, without them, tells it
+    held = bool(call.get("stop_hook_active"))  # it was held back already: look only for what is gone since
+    if held and not gate.read_state(gate.state_file(call)).get("commands"):
+        return ""
     strays = gate.load_kept("strays")
     system, starter = strays.system_name(), gate.state_file(call, "starter")
     if not system or system == "nt" and not os.path.exists(starter):
@@ -638,7 +641,8 @@ def end_of_turn(call):
     seen, late = in_time(lambda: strays.look(limit=LOOK_SECONDS), LOOK_SECONDS + (system == "nt"))  # there the query ends itself first
     said, done = "", bool(seen)
     if seen:
-        said = tell_rows(call, strays, seen[1], [r for r in seen[3] if r[2].startswith(strays.SERVERS)])
+        said = tell_rows(call, strays, seen[1], [r for r in seen[3] if r[2].startswith(strays.SERVERS)], held)
+        done = not said  # after a telling, the next end looks whether it was stopped
     elif late and system == "nt":
         late = gate.read_state(starter).get("late", 0) + 1
         done = late >= TIMEOUTS
@@ -652,30 +656,47 @@ def end_of_turn(call):
     return said
 
 
-def tell_rows(call, strays, procs, rows):
-    """The text on those of `rows` that are still to be told here, which are kept as told; '' for none."""
+def tell_rows(call, strays, procs, rows, held):
+    """The text on those of `rows` that are still to be told here, which are kept as told; '' for none, or when `held`.
+    A command line that no row has any more is forgotten: started again, it is told again."""
     import hashlib
     now, path = time.time(), gate.state_file(call)
     st, machine_path = gate.read_state(path), os.path.join(os.path.dirname(path), "left.machine.json")
-    machine = [t for t in gate.read_state(machine_path).get("strays", []) if abs(now - t[2]) < A_DAY]
-    told, count = st.get("strays", []), st.get("commands", {})
+
+    def of_today(kept):
+        try:
+            return [[t[0], float(t[1]), float(t[2])] for t in kept if abs(now - float(t[2])) < A_DAY]
+        except Exception:  # of another shape, as another version may write it: nothing is remembered
+            return []
+    shared = gate.read_state(machine_path)
+    machine, here = of_today(shared.get("strays") if isinstance(shared, dict) else None), of_today(st.get("left"))
+    told, before = st.get("strays", []), st.get("commands", {})
 
     def left(row):
         return row[2].startswith(strays.LEFT)
 
     def command(row):  # not the text itself: it can hold a key
         return hashlib.sha256(procs[row[0]][3].encode("utf-8", "replace")).hexdigest()[:16]
-    rows = [r for r in rows if count.get(command(r), 0) < TELLINGS and not any(
-        t[0] == r[0] and abs(t[1] - procs[r[0]][2]) < SAME_START for t in (machine if left(r) else told))]
+    running = {command(r) for r in rows}
+    count = {c: n for c, n in before.items() if c in running}
+    rows = [] if held else [r for r in rows if count.get(command(r), 0) < TELLINGS and not any(
+        t[0] == r[0] and abs(t[1] - procs[r[0]][2]) < SAME_START for t in (machine + here if left(r) else told))]
     if not rows:
+        if count != before:
+            gate.keep_state(path, dict(st, commands=count))
         return ""
     for c in {command(r) for r in rows}:  # several processes with one command line, told together, count once
         count[c] = count.get(c, 0) + 1
     st["commands"] = count
     st["strays"] = (told + [[r[0], procs[r[0]][2]] for r in rows if not left(r)])[-500:]
+    lefts = [[r[0], procs[r[0]][2], now] for r in rows if left(r)]
+    st["left"] = (here + lefts)[-500:]  # here too, for where the file of all sessions cannot be written
     gate.keep_state(path, st)  # first: what cannot be remembered would be told at the end of every turn
-    if any(map(left, rows)):  # two sessions that end a turn at the same moment may both tell a row
-        gate.keep_state(machine_path, {"strays": (machine + [[r[0], procs[r[0]][2], now] for r in rows if left(r)])[-500:]})
+    if lefts:  # two sessions that end a turn at the same moment may both tell a row
+        try:
+            gate.keep_state(machine_path, {"strays": (machine + lefts)[-500:]})
+        except OSError as e:  # other sessions may tell these rows again; this one still tells them now
+            gate.fault_record(e)
     tool = f"{gate.interpreter()} {gate.quoted(os.path.join(gate.PLAYBOOK, 'bin', 'strays'))}"
     said = [f"Before this turn ends: still running, though the command that started it has ended (`{tool}` shows more of each command line):"]
     for r in rows[:ROWS_SHOWN]:

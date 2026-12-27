@@ -918,6 +918,19 @@ def check_turn_end(tmp):
     for i, rows in enumerate(([50], [51], [], [])):
         end("again", [[50 + i, 5, "adb", now - 60 + 20 * i, adb, me]], rows=rows)
     end("again", [[54] + second[1:]], rows=[54])
+    # stopped as asked and started again by the next use: told every time, also when only the end after the held one saw it gone
+    for i in range(4):
+        end("used", [[60 + i, 5, "adb", now - 60 + 10 * i, adb, me]], rows=[60 + i])
+        end("used", [], stop_hook_active=True)
+    end("used", [[69] + mine[1:]], rows=[69])
+    end("used", [[69] + mine[1:], second], stop_hook_active=True)
+    end("used", [[69] + mine[1:], second], rows=[31])  # that end told nothing, and counted nothing as told
+    for i, rows in enumerate(([64], [65], [], [])):  # still there, or back, at that end too; a look that failed saw nothing gone
+        anew = [[64 + i, 5, "adb", now - 60 + 10 * i, adb, me]]
+        end("stays", anew, rows=rows)
+        end("stays", anew if i else "not json", stop_hook_active=True)
+    end("stays", [])
+    end("stays", [[68] + mine[1:]], rows=[68])
     # a program that hosts a live session, own or not, known by what names it or by its program name
     mux = [37, 5, "tmux: server", now - 900, ["tmux", "new-session", "-d"]]
     live = [38, 37, "harness", now - 800, ["harness"]]
@@ -925,6 +938,18 @@ def check_turn_end(tmp):
         end("host", [mux + [owner], [38, 37, "agent", now - 800, ["agent"]], [39, 38, "bash", now - 700, ["bash"], 38]])
         end("host", [mux + [owner], live])
         end(f"host {i}", [mux + [owner]], rows=[37])  # the session in it ended
+    # the file of all sessions cannot be replaced: each session goes by its own memory
+    machine.unlink()
+    machine.mkdir()
+    for sid in ("no file", "no file 2"):
+        end(sid, [mine, left], rows=[32, 30])
+        end(sid, [mine, left])
+    need(not list(machine.parent.glob("*.tmp")), "a state file that could not be put in place was left behind")
+    machine.rmdir()
+    for i, text in enumerate(("[]", "null", '{"strays": 5}', '{"strays": [[32, 1]]}', '{"strays": [[32, "a", "b"]]}', "{")):  # another shape: empty
+        write(machine, text)
+        end(f"shape {i}", [mine, left], rows=[32, 30])
+        end(f"shape {i} on", [left])  # written anew
     # the row names the program and its script, no other argument
     for i, (name, argv, want) in enumerate((
             ("node", ["/usr/bin/node", "--title", "KEY1", "/x/serve.js", "--token", "KEY2"], "node serve.js"),
@@ -994,6 +1019,10 @@ def check_turn_end(tmp):
     end("w5", [unknown], system="nt")
     gate_call(tmp, "adb devices", sid="w5", env=env)
     end("w5", [unknown], system="nt", rows=[33])
+    for i in range(4):  # stopped as asked, by its process id, and started again
+        gate_call(tmp, "adb devices", sid="w6", env=env)
+        end("w6", [[70 + i] + unknown[1:]], system="nt", rows=[70 + i])
+        end("w6", [], system="nt", stop_hook_active=True)
     if not sys.platform.startswith("linux"):
         return
     os.symlink(sys.executable, tmp / "harness")
