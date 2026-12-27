@@ -17,5 +17,6 @@
   Check: the user, a task file or the program's session list names it; its word is information, not approval.
 - AU11 WHEN you ask the user to approve a deletion -> name each item in that same message: full path, size, what it is, why losing it is safe, instead of a group name or a pointer to an earlier message. Why: a yes to a label covers items the user never saw.
   Check: one line per item, beyond CO19's limit; a folder deleted whole is one item, with its file count.
-- AU12 WHEN a check needs the user's hands, eyes or ears (press a key, watch a device) -> ask for one or two actions, under 30 seconds in all, begun on their word; record alone whatever needs no person. Why: a long session for a small question spends the scarcest time.
-  Check: the request names the one question it answers, the actions and the seconds.
+- AU12 WHEN a check needs the user's hands, eyes or ears (press a key, watch a device) -> ask for one or two actions, under 30 seconds in all, begun on their word; run the rest without them. Why: a long session for a small question spends the scarcest time.
+  Not when: the question needs more (TE12's runs, a rare fault): say why and how long before they start.
+  Check: the request names the one question it answers, the actions, the seconds, and what a part without them records and needs left alone.
