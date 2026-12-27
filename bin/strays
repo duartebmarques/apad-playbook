@@ -10,8 +10,9 @@ that descends from a shell the current session started, then one verdict line:
   strays: BLIND — <why> (<scope>)      exit 2 (the process table showed no shell with its command line, so loops
                                        and their conditions could not be seen: never a pass)
   strays: ERROR — <why>                exit 2 (bad usage, or no process table: never a pass)
-Every line is read and decided: a program the session keeps on purpose (a server it still needs) is listed too;
-keep it, or stop it by its pid (`kill <pid>`; on Windows `taskkill /PID <pid>`).
+Every line is read and decided, by rule SG10: what your own commands started and nothing running uses or waits for is
+stopped by its pid (`kill <pid>`; on Windows `taskkill /PID <pid>`), unless the user asked for it to stay or
+agent/STATUS.md names who needs it until when. A running helper's job is listed too: leave it alone.
 What it waits on: the condition of the last `while`/`until` loop in its command line, else the command line
 (cut to 120 characters).
 The session: walking up from this tool's own process, past shells and wrappers (timeout, env, nohup, nice, ...),
@@ -20,8 +21,8 @@ the first other process is the session's root (the agent harness), or the one --
 callers; the root's other children (such as tool servers) do not. Scope `session <pid>`.
 Where descent cannot be told it falls back to the current user: a loop whose parent ended (adopted by the system,
 or on Windows a parent no longer running, or whose process id a later process now has) is listed as `orphan` in any
-scope, and when the root is the system's
-first process or no root is found, every shell loop of the user older than the limit is listed (scope `user`).
+scope, and when the root is the system's first process or no root is found, every shell loop of the user older than the
+limit is listed (scope `user`).
 Also listed in any scope, as `orphan <option> <folder>  <command>`: a program whose parent ended and whose
 `--user-data-dir` or `--state` option names a folder inside the system's temp folder, such as a test's browser or
 server (its own child processes are not listed). The user's programs keep theirs elsewhere. Whose it is cannot be
@@ -30,8 +31,10 @@ A daemon (a server that detached itself from the command that started it) has no
 its environment still names, in CLAUDE_PID, the harness it was started under. A process whose parent ended is listed
   `detached from this session`   when that is the session's root: whatever its age, --min-age does not apply;
   `left by an ended session`     when that harness no longer runs, or its process id now belongs to a later process;
-and is left out, loops and temp folders included, when that is another harness that still runs. Such a process may
-itself serve or hold a session: see who uses it before you stop one that an ended session left.
+and is left out, loops and temp folders included, when that is another harness that still runs, one this session runs
+under included. A harness that still runs is left out itself, unless this session started it: a process that started
+after it names it in CLAUDE_PID. One with no such process yet, or a program that hosts one (a terminal multiplexer),
+cannot be told from a daemon: see who uses it before you stop what an ended session left.
 On Windows no environment can be read: only servers of the tools in SELF_STARTING are listed, whatever their age, as
 `detached server, session unknown`; it may be another session's or the user's own.
 Still not seen: on Linux a daemon started with a cleaned environment, by a harness that sets no CLAUDE_PID, or through
@@ -266,6 +269,7 @@ def strays(procs, root, min_age_s, me, now, system, in_temp, servers, owner):
     else:
         scope = "user"
         found = {p: "" for p, v in procs.items() if base(v[1]) in SHELLS and LOOP_RE.search(v[3])}
+    harnesses = {h for h, start in ((owner(p), v[2]) for p, v in procs.items()) if h in procs and procs[h][2] < start}
     any_age = set()  # a detached server is never a command still at work, so its age excuses nothing
     for p, (q, name, start, cmd) in procs.items():  # its parent ended: nothing to descend from
         parent = procs.get(q)
@@ -276,10 +280,11 @@ def strays(procs, root, min_age_s, me, now, system, in_temp, servers, owner):
         if not gone or p in chain or p == root:
             continue
         by = owner(p)
-        # a harness id given to a later process is no longer that harness
-        ended = by is not None and (by not in procs or procs[by][2] > start)
-        if by is not None and not ended and by != root and by not in chain:
-            continue  # another live session's
+        # a harness id given to a later process is no longer that harness; a root not in the table is another user's
+        ended = by is not None and (procs[by][2] > start if by in procs else by != root)
+        if by != root and (p in harnesses or by is not None and not ended):
+            found.pop(p, None)  # another live session, or what one started
+            continue
         tag = ""
         if ended:
             tag = "left by an ended session  "
@@ -289,7 +294,9 @@ def strays(procs, root, min_age_s, me, now, system, in_temp, servers, owner):
         elif p in servers:
             tag = "detached server, session unknown  "
             any_age.add(p)
-        if base(name) in SHELLS and LOOP_RE.search(cmd):
+        if p in any_age:
+            pass  # its tag says whose it is, or that this cannot be told
+        elif base(name) in SHELLS and LOOP_RE.search(cmd):
             tag += "orphan "
         elif p in in_temp:
             tag += f"orphan {in_temp[p]}  "

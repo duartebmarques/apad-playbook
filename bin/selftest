@@ -58,7 +58,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
   a program left behind (its parent ended, its profile or state folder in the temp folder) is listed, one of the user's,
   of a live parent or of another live session is not; a server that detached itself is listed as this session's at any
-  age, as an ended session's (also when the harness's process id was reused), not as another live session's; on Windows
+  age, as an ended session's (also when the harness's process id was reused), not as another live session's,
+  nor is a harness that still runs, unless this session started it; on Windows
   a known tool's server is listed as of an unknown session;
   bin/brief: each profile's `Gets` fields known to it, filled in from labels, sections and a git range, each missing one
   named, one of several steps with its own done-when, the report beside the tasks and never an existing file, wrong usage refused;
@@ -3643,7 +3644,6 @@ def check_strays(tmp):
                                                             [31, 30, "chrome", now - 900, ["chrome", "--user-data-dir=" + T, "x"]]]),
                 ("a server left behind", 1, "linux", [[30, 1, "node", now - 900, ["node", "server.js", "--state", T]]]),
                 ("a session that ended", 1, "linux", [[30, 5, "node", now - 900, ["node", "--state", T], 77]]),
-                ("this session", 1, "linux", [[30, 5, "node", now - 900, ["node", "--state", T], 10]]),
                 ("a reused process id", 1, "linux", [[30, 5, "node", now - 900, ["node", "--state", T], 40], [40, 5, "x", now - 50, ["x"]]]),
                 ("another live session", 0, "linux", [[30, 5, "node", now - 900, ["node", "--state", T], 40], [40, 5, "harness", now - 9000, ["harness"]]]),
                 ("a live parent", 0, "linux", [[40, 5, "harness", now - 9000, ["harness"]], [30, 40, "chrome", now - 900, ["chrome", "--user-data-dir=" + T]]]),
@@ -3671,8 +3671,10 @@ def check_strays(tmp):
         for what, want, system, procs in (
                 ("this session's daemon", [("30", mine)], "linux", [[30, 5, "adb", now - 900, adb, 10], [31, 30, "adb", now - 900, adb, 10]]),
                 ("this session's, just started", [("30", mine)], "linux", [[30, 1, "adb", now - 5, adb, 10]]),
-                ("this session's loop", [("30", mine + "  orphan until")], "linux",
+                ("this session's loop", [("30", mine + "  until")], "linux",
                  [[30, 5, "bash", now - 5, ["bash", "-c", "until [ -f x ]; do sleep 5; done"], 10]]),
+                ("this session's, its state in the temp folder", [("30", mine + "  node")], "linux",
+                 [[30, 5, "node", now - 900, ["node", "--state", T], 10]]),
                 ("an ended session's daemon", [("30", ended)], "linux", [[30, 5, "adb", now - 900, adb, 77], [31, 30, "adb", now - 900, adb, 77]]),
                 ("an ended session's, just started", [], "linux", [[30, 5, "adb", now - 5, adb, 77]]),
                 ("a harness id given to a later process", [("30", ended)], "linux",
@@ -3698,6 +3700,25 @@ def check_strays(tmp):
             need(rc == (1 if want else 0) and len(rows) == len(want)
                  and all(row[0] == pid and row[2].startswith(tag) for row, (pid, tag) in zip(rows, want)),
                  f"{what}: want {want}, got exit {rc}, {tail(out)}")
+        # what depends on this tool's own callers, on other harnesses or on the root: the function itself, tool = 50
+        look, loop_30 = load_module("strays").strays, [30, 5, "bash", now - 900, "bash -c until [ -f x ]; do sleep 5; done"]
+        tool = [50, 10, "python3", now, "strays"]
+        for what, root, want, procs in (
+                ("a loop of the live session this one runs under", 10, [],
+                 [reaper, other, [10, 40, "harness", now - 8000, "harness"], tool, loop_30 + [40]]),
+                ("a live session an ended one started", 10, [],
+                 [reaper, session, tool, [30, 5, "harness", now - 900, "harness", 77], [31, 30, "bash", now - 800, "bash", 30]]),
+                ("a live session this one started", 10, [(30, mine)],
+                 [reaper, session, tool, [30, 5, "harness", now - 900, "harness", 10], [31, 30, "bash", now - 800, "bash", 30]]),
+                ("a daemon with an ended harness's reused id", 10, [(30, ended)],
+                 [reaper, session, tool, [30, 5, "adb", now - 900, "adb", 77], [31, 10, "x", now - 950, "x", 30]]),
+                ("another live session's loop, no root", 5, [], [reaper, other, tool, loop_30 + [40]]),
+                ("a daemon of nobody known, no root", 5, [(30, "")], [reaper, tool, loop_30]),
+                ("the root is another user's", 10, [(30, mine)], [reaper, tool, [30, 5, "adb", now - 5, "adb", 10]])):
+            table, owners = {q[0]: tuple(q[1:5]) for q in procs}, {q[0]: q[5] for q in procs if len(q) > 5}
+            rows = look(table, None if root == 5 else root, 600, 50, now, "linux", {}, set(), owners.get)[1]
+            rows = [(pid, tag.strip()) for pid, _, tag in rows]
+            need([(p, t if t in (mine, ended) else "") for p, t in rows if p == 30] == want and len(rows) == len(want), f"{what}: want {want}, got {rows}")
         # the same with real processes; what a live program says it belongs to is read on Linux only
         start = ("import subprocess, sys; q = subprocess.DEVNULL; print(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)', "
                  "*sys.argv[1:]], stdin=q, stdout=q, stderr=q).pid)")
