@@ -13,3 +13,4 @@
 - CD9 WHEN the user names a fault that a role passed or left out -> before the work goes on, repair the cause (the role's text, its brief or its evidence), log which, and let a fresh one judge again. Why: the same blind spot passes the next change.
   Not when: the cause is a playbook text and your session is not the playbook's own: log a BF5 proposal, then go on.
   Check: the new brief does not name the fault; a changed ux text passed scenario S45 first.
+- CD10 WHEN a design adds a noticeable part the user did not ask for (a local server, a browser engine, a large download) -> name it and the lightest alternative in one message and get their yes before a builder starts. Why: a design the user rejects on sight wastes the build.
