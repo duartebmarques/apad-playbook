@@ -10,12 +10,12 @@
   Check: the wait matches no text of its own command line: `pgrep -f foo` finds the waiting shell, which holds `foo`; `pgrep -f '[f]oo'` does not (`bin/route-gate` refuses the first).
   Ex: a test awaiting another process lets it announce its state, not probe by changing what is under test.
 - SG10 WHEN you stop processes, reach a stopping point or will say nothing runs -> run `python3 <playbook>/bin/strays`; stop what you or finished helpers started that nothing uses or awaits, unless the user asked to keep it or agent/STATUS.md names who needs it until when. Why: a look for expected commands misses strays.
-  Not when: a running helper's or the coordinator's job: leave it. Tagged `orphan`, `left by an ended session` or `session unknown`, not known as yours: check who uses it, tell the user, recommend stopping it.
-  Check: "another project might use it" is no reason to keep one. Stop by saved PID (`kill $!`), not name: `pkill -f foo` hits the user's programs and the caller's shell (`bin/route-gate` refuses it).
+  Not when: a running helper's or the coordinator's job: leave it. Tagged `orphan`, `left by an ended session` or `session unknown`, not yours: check who uses it, tell the user, recommend stopping it.
+  Check: "another project might use it" is no reason to keep one. Stop by saved PID (`kill $!`), not name: `pkill -f foo` hits the user's programs and the caller's shell.
 - SG12 WHEN idle-check prints BUSY -> wait with `--wait <seconds>` or run the step headless (`env -i`, empty `XDG_RUNTIME_DIR`); on UNSUPPORTED or ERROR, headless or postpone; report it. Why: only exit 0 proves safety.
 - SG14 WHEN a test may change the machine -> list every place it may write (checkout, autostart, services, ports) before and after, undo every difference; each CI workflow ends on empty `git status --porcelain`. Why: leftovers outlive the test.
 - SG15 WHEN you test on a machine with a desktop -> use a scratch copy, a temporary browser profile and stand-ins first on PATH (`kdialog`, `zenity`, `xdg-open` log; a call fails a headless suite); delete screenshots of the user's windows. Why: tests must not touch real use.
   Check: stand-ins time like the real one (an instant dialog reads as closed; an in-process server needs async child calls).
 - SG19 WHEN you decide if a server stays up, even one started as a side effect -> keep it only for a client running now, named to the user, or a reason SG10 allows; else stop it by PID or its own stop command. Why: it outlives the session unseen.
-  Not when: SG10 says to report or leave it.
-  Check: ignore a note that keeps something open but names no end; `bin/route-gate` lists strays at a turn's end.
+  Not when: SG10 says to report or leave it; but one an ended session left, unused and restarting on demand (`adb`): stop it, say so.
+  Check: ignore a note that keeps something open but names no end.

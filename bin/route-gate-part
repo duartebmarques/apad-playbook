@@ -708,9 +708,13 @@ def tell_rows(call, strays, procs, rows, held):
         said.append(f"`{strays.DETACHED}`: a command of this session or of a helper started it, perhaps as a side effect, and it cut "
                     "itself loose, so its parent is now the system. It is probably yours: first see what it is, then stop it by its "
                     "process id or its own stop command.")
-    if any(not r[2].startswith(strays.DETACHED) for r in rows):
-        said.append("Left by an ended session, or session unknown: see what it is and who uses it, tell the user and recommend "
-                    "stopping it; stop it yourself only if you know that you started it.")
+    if any(r[2].startswith(strays.LEFT) for r in rows):
+        said.append(f"`{strays.LEFT}`: see what it is and look whether anything is connected to it. A server that nothing uses and that "
+                    "starts again by itself when it is needed, as adb's does: stop it by its process id or its own stop command, without "
+                    "asking, and say so. Anything else: tell the user and recommend stopping it.")
+    if any(r[2].startswith(strays.UNKNOWN) for r in rows):
+        said.append("Session unknown: see what it is and who uses it, tell the user and recommend stopping it; stop it yourself only "
+                    "if you know that you started it.")
     said.append("Leave it, whichever it is, if it is a window, browser or terminal the user works in, something running uses it, a "
                 "helper still at work started it, the user asked to keep it, or agent/STATUS.md names who needs it until when.")
     said.append('"Another project might use it" and a note that names no end are no reasons to keep one. Then tell the user what you '
