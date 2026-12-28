@@ -7,3 +7,4 @@
   Check: a run during which the machine stalled (a 1 s sleep took many) is void, neither passed nor failed: run it again.
 - ST6 WHEN you decide whether code is dead -> use a reachability tool that parses real syntax from every entry point and answers "live" when unsure; without one, treat it as live while `grep -rIn '<name>' .` finds a use outside its definition and tests. Why: reading misses callers.
 - ST7 WHEN that tool reports dead code -> confirm each item with `grep -rIn '<name>' .` before deleting it; delete the tests that exercise only it. Why: the tool lists candidates, not facts.
+- ST8 WHEN a script you write waits for several results (lock, local checks, hosted run) -> print at once what each wait is for and who holds it, watch all together, end the run at the first failure. Why: a red result stays unseen behind another wait.
