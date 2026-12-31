@@ -1,7 +1,8 @@
 # code-review (CR)
-- CR1 WHEN you merge finished work onto the integration branch (agent/RULES.md names it; default: main) or tag a release -> run `<playbook>/bin/code-review <range>` first, even when tests pass; `--level deep` for core paths agent/RULES.md lists, default settings or a release range. Why: tests miss races and lifetime bugs.
-  Check: it runs agent/review/checks.py when present; `--no-model` (`PASS (checks only)`) is no review: run the model instead.
-- CR2 WHEN code-review exits 1 (FINDINGS) -> fix each high finding and run it again, or refute it in the task file's Log with file:line and why; fix each med finding or log why not. Why: high findings block the merge.
+- CR1 WHEN you merge finished work onto the integration branch (agent/RULES.md names it; default: main) -> run `<playbook>/bin/land --message <file>` on its topic branch: review, self-test, checks, one commit, push. Why: tests miss races, and a step done by hand gets left out.
+  Not when: a tag, or a merge it cannot do: run `<playbook>/bin/code-review <range>` first, even when tests pass.
+  Check: core paths agent/RULES.md lists, default settings, a release range: `code-review --level deep` too; `--no-model` (`PASS (checks only)`) is no review: run the model instead.
+- CR2 WHEN code-review exits 1 (FINDINGS) -> fix each high finding and run it again, or refute it in the task file's Log with file:line and why; fix each med finding or log why not (`land`: a line in its `--answers` file). Why: high findings block the merge.
   Check: the verdict line is in the task file's Log.
 - CR3 WHEN code-review exits 2 or prints ERROR -> treat the review as not done: fix the cause and run it again; report the block instead of merging or offering a merge without it. Why: a crashed review proves nothing.
 - CR4 WHEN a project has no review set up -> fill the Project checklist in agent/review/REVIEW_PROMPT.md and put mechanical rules in agent/review/checks.py, printing `FINDING <high|med|low> <file>:<line> <message>` lines. Why: mechanical checks are cheap and certain.

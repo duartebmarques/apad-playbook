@@ -121,6 +121,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   file and line and never shown, a mistake let through for one file version; binary and large files do not stop a
   commit, a search that cannot finish does; files the self-test itself changes are named with the way out; a hanging self-test ended with what it started; install, refresh, status
   and remove, hooks of the project's own untouched, partly on when another program replaces one later, off where none can run, on in a new project and not in an adopted one;
+  bin/land, on a bare remote: a medium finding nobody answered, a high one, a review, self-test, due check, hook or push that
+  fails each stop it with no branch moved; a landing is one commit of the tested files; a red hosted run is its verdict;
   bin/report-defect: SKIP and no record without PLAYBOOK_FAULT_DIR, one exact record with it (also for a product
   named in PLAYBOOK_FAULT_PRODUCT), ERROR and no record for an absolute path, drive, .., spaces, free text, a missing
   argument or folder; a crash planted in a copy of each Python tool (and the lock hook) keeps its line and exit code
@@ -5488,6 +5490,7 @@ CRASH_SITES = {
     "brief": ("main", [], 2, "brief: ERROR — RuntimeError"),
     "code-review": ("review", ["HEAD~1..HEAD", "--no-model"], 2, "REVIEW: ERROR RuntimeError"),
     "idle-check": ("verdict", ["user"], 1, "idle-check: ERROR — RuntimeError"),
+    "land": ("main", [], 2, "land: ERROR — RuntimeError"),
     "lock": ("state", ["check", "x"], 2, "lock: ERROR — RuntimeError"),
     "lock hook": ("state", ["hook"], 0, ""),
     "playbook-lint": ("main", [], 2, "playbook-lint: ERROR — RuntimeError"),
@@ -5552,6 +5555,119 @@ class GateRepo:
     def record(self):
         f = self.d / ".git" / "commit-gate" / "results"
         return f.read_bytes().decode("ascii").splitlines() if f.exists() else []
+
+
+def check_land(tmp):
+    """bin/land: each step that says no ends the landing before the push; what lands is one commit of the tested files."""
+    r, far, log, planted = GateRepo(tmp), tmp / "far.git", tmp / "reviews.log", tmp / "findings.txt"
+    here = tmp / "tools"
+    here.mkdir()
+    write(here / "gh.py", "import json, os, sys\n"   # a hosted run that has ended, without annotations
+          "if sys.argv[2] == 'list': print(json.dumps([dict(databaseId=7, status='completed', conclusion=os.environ['END'], url='u', event='push')]))\n")
+    write(here / "gh", f'#!/bin/sh\nexec "{sys.executable}" "{here / "gh.py"}" "$@"\n')
+    (here / "gh").chmod(0o755)
+    env = {**r.env, "CLAUDE_BIN": str(standin_reviewer(tmp)), "STANDIN_LOG": str(log), "STANDIN_MODE": "ok", "PLANTED": str(planted),
+           "PLAYBOOK_LOCK_DIR": str(tmp / "locks"), "PLAYBOOK_RUN_CHECKS_POLL": "0.2", "END": "success",
+           "PATH": str(here) + os.pathsep + os.environ.get("PATH", "")}
+    write(tmp / "message.txt", "feat: a change\n\nWhy it is made.\n")
+    write(planted, "")
+    r.put("agent/review/checks.py", "import os\nprint(open(os.environ['PLANTED']).read() or 'NOTE none')\n")
+    # `due` fails where web/ holds no file named good, `undue` always
+    r.put("agent/land.json", json.dumps({"checks": [{"name": "due", "command": "git ls-files --error-unmatch web/good", "when": ["web/*"]},
+                                                    {"name": "undue", "command": "exit 9", "when": "other/*"}]}))
+    r.put("app.js", "one\n")
+    r.tested()
+    need(r.commit()[0] == 0, "the first commit")
+    r.ok("init", "-q", "--bare", "-b", "main", str(far))
+    r.ok("remote", "add", "origin", far.as_posix())
+    r.ok("push", "-q", "origin", "main")
+
+    def tip(where="refs/heads/main"):
+        return r.ok("--git-dir", str(far), "rev-parse", where)
+
+    def land(*args, **more):
+        rc, out, err = py("land", "--repo", r.d, "--message", tmp / "message.txt", *args, env={**env, **more})
+        return rc, out, last_line(out) or tail(err)
+
+    def stops(why, *args, code=1, **more):
+        was, topic, kept = tip(), r.git("symbolic-ref", "HEAD"), r.ok("rev-parse", "main")
+        rc, out, last = land(*args, **more)
+        need(rc == code and last.startswith("land: STOP — " if code == 1 else "land: ERROR — ") and why in out, f"want {why!r}: exit {rc}, {out or last}")
+        need((tip(), r.git("symbolic-ref", "HEAD"), r.ok("rev-parse", "main")) == (was, topic, kept), f"{why}: a branch moved")
+        return out
+    stops("run: git switch -c <topic>")
+    r.ok("checkout", "-q", "-b", "topic")
+    stops("topic changes nothing")
+    r.put("app.js", "two\n")
+    stops("uncommitted files; run: git status")
+    r.commit()
+    # findings: the medium one nobody answered stops it, a high one also with an answer; one review serves all these runs
+    write(planted, "FINDING med app.js:1 does nothing on one system\nFINDING low app.js:1 a second one there\n")
+    write(tmp / "answers.txt", "app.js:1 kept: that system is not supported\n")
+    stops("2 of 2 findings are open")
+    out = stops("1 of 2 findings are open", "--answers", tmp / "answers.txt")
+    need("  low app.js:1 a second one there" in out, f"the open finding is not named: {out}")
+    write(tmp / "answers.txt", "app.js:1 kept:\n")
+    stops("not `<file>:<line> kept: <why>`", "--answers", tmp / "answers.txt", code=2)
+    write(tmp / "answers.txt", "app.js:1 kept: that system is not supported\napp.js:1 kept: known\n")
+    need(len(log.read_text().split()) == 1, "the same commits were reviewed again: the answers may no longer fit")
+    # a dry run and an answered landing
+    was, main_ = tip(), r.ok("rev-parse", "main")
+    rc, out, last = land("--dry-run")
+    need(rc == 0 and tip() == was and "would run: code-review, self-test, commit, push to origin/main" in out, f"--dry-run: exit {rc}, {out or last}")
+    rc, out, last = land("--answers", tmp / "answers.txt")
+    need(rc == 0 and last == f"land: OK — {tip()[:7]} is on origin/main" and "2 findings, each answered" in out, f"answered: exit {rc}, {out or last}")
+    need(tip("main^") == was and tip("main^{tree}") == r.ok("rev-parse", "topic^{tree}")
+         and r.ok("--git-dir", str(far), "log", "-1", "--format=%B", "main") == "feat: a change\n\nWhy it is made.", "not one commit of the tested files")
+    need((r.ok("symbolic-ref", "--short", "HEAD"), r.ok("rev-parse", "main"), r.ok("status", "--porcelain")) == ("topic", main_, ""),
+         "the topic branch is not back, main here moved, or files are left changed")
+    stops("run: git rebase origin/main")
+
+    def topic(name, path="app.js", text=None):   # a new topic branch for each case
+        r.ok("checkout", "-q", "-B", name, "origin/main")
+        r.put(path, text or f"{name}\n")
+        r.commit()
+    write(planted, "FINDING high app.js:1 loses data\n")
+    write(tmp / "answers.txt", "app.js:1 kept: no matter\n")
+    topic("high")
+    stops("1 of 1 findings are open", "--answers", tmp / "answers.txt")
+    write(planted, "")
+    topic("unreviewed")
+    stops("the review did not take place", STANDIN_MODE="cap")
+    topic("red", text="broken\n")
+    stops("the self-test did not pass")
+    topic("untested", "agent/TOOLS.md", "# TOOLS\n")
+    stops("no self-test ran on these files")
+    topic("checked", "web/bad")
+    out = stops("a check did not pass")
+    need("due: FAIL" in out and "undue" not in out, f"the check that fits the change: {out}")
+    for bad in ('{"checks": [{"name": "a"}]}', '{"check": []}', '{"checks": [{"name": "hosted", "command": "x"}]}', '{"hosted": "../x"}', "no"):
+        topic("settings", "agent/land.json", bad)
+        stops("agent/land.json", code=2)
+    # the project's own hooks hold, and a commit that is not the tested one goes nowhere
+    topic("hooked")
+    hook = r.d / ".git" / "hooks" / "commit-msg"
+    write(hook, "#!/bin/sh\necho no such subject\nexit 1\n")
+    hook.chmod(0o755)
+    need("no such subject" in stops("the commit was refused"), "the hook's words are missing")
+    hook.unlink()
+    hook = hook.with_name("post-commit")
+    write(hook, "#!/bin/sh\n[ -n \"$AGAIN\" ] || AGAIN=1 git commit -q --allow-empty -m planted\n")
+    hook.chmod(0o755)
+    stops("a hook changed the commit")
+    hook.unlink()
+    hook = far / "hooks" / "pre-receive"
+    write(hook, "#!/bin/sh\necho the server says no\nexit 1\n")
+    hook.chmod(0o755)
+    need("the server says no" in stops("the push failed"), "the server's words are missing")
+    hook.unlink()
+    need(land()[0] == 0, "the same change once nothing refuses it")
+    if os.name != "nt":   # there a program without .exe is not started by its bare name
+        for end, code in (("failure", 1), ("success", 0)):
+            topic(end, "agent/land.json", json.dumps({"hosted": "ci.yml", "checks": [{"name": end, "command": "exit 0"}]}))
+            rc, out, last = land(END=end)
+            need(rc == code and tip()[:7] in last and tip("main^{tree}") == r.ok("rev-parse", f"{end}^{{tree}}")
+                 and (code == 0 or "its hosted run did not pass" in last), f"a hosted run with {end}: exit {rc}, {out or last}")
 
 
 NOT_RUN = ("Refused: main takes only code that passed the self-test, and it has not run on %s as it is now. Run \"git selftest\" (in "
@@ -6240,6 +6356,7 @@ CHECKS = [
     ("strays", check_strays),
     ("brief", check_brief),
     ("run-checks", check_run_checks),
+    ("land", check_land),
     ("state-folder", check_state),
     ("state-tools", check_state_tools),
     ("stages", check_stages),
