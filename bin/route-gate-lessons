@@ -14,10 +14,11 @@ pattern  optional, a pattern of the text of the call: the raw command of Bash an
 except   optional, a pattern of the same text: a call it fits is left alone
 host     optional, a pattern of this computer's name, capitals ignored: the entry holds only there
 say      one line of at most 200 characters; start it with what to do
-action   note (default): the call runs and the agent gets `Lesson (<id>): <say>`; deny: refused each time with that text
+action   note (default): the call runs and the agent gets `Lesson (<id>): <say>`; hold: refused once with that text, the repeat
+         runs (a weaker model overlooks a note that comes with a call that worked); deny: refused each time
 miss     1 to 4 real calls the entry must fire on; fine: 1 to 4 harmless neighbours it must pass. `route-gate --lessons`
          replays both, whatever `host` says.
-A note is told once per session and helper and again after 3 hours, since a summary may have dropped it: the time is kept
+A note is told, and a hold refuses, once per session and helper and again after 3 hours, since a summary may have dropped it: the time is kept
 in the session's state file. At most one lesson per call, a deny before a note, else in file order, the private file last.
 A guard row or a route that acts on the call goes first, and a note waits for the next such call; only a guard's own note does not
 keep a deny lesson from refusing. Each lesson that acts is counted like a guard row (bin/breaches).
@@ -63,8 +64,8 @@ def entry_fault(e):
             return f"needs {k!r} as one line of 1 to {most} characters"
     if not re.match(r"[A-Z]{1,3}\d{1,3}$", e["id"]):
         return "needs an 'id' such as P1 or CO6"
-    if e.get("action", "note") not in ("note", "deny"):
-        return "needs an 'action' of note or deny"
+    if e.get("action", "note") not in ("note", "hold", "deny"):
+        return "needs an 'action' of note, hold or deny"
     for k in CASES:
         v = e.get(k)
         if not isinstance(v, list) or not 1 <= len(v) <= 4 or not all(
@@ -277,8 +278,10 @@ def say(call, tool, inp, root, files, deny_only):
     if not row:
         return 0, "\n".join(told)
     action, said = row.get("action", "note"), f"Lesson ({row['id']}): {row['say'].strip()}"
-    gate.count(call, root, {row["id"]: action})
-    return (2, "\n".join([said] + told)) if action == "deny" else (0, "\n".join(told + [said]))
+    if action == "hold":
+        said += " Then repeat this step if it still fits."
+    gate.count(call, root, {row["id"]: "note" if action == "note" else "deny"})
+    return (2, "\n".join([said] + told)) if action != "note" else (0, "\n".join(told + [said]))
 
 
 def show(folder):

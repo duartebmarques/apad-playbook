@@ -1341,7 +1341,7 @@ LESSON_FAULTS = [  # (entry, words its fault holds)
     (lesson_entry(pattern="["), "'pattern' that is no regular"), (lesson_entry(pattern="(?a)(?u)x"), "'pattern' that is no regular"), (lesson_entry(**{"except": 5}), "needs 'except'"),
     (lesson_entry(**{"except": "*"}), "'except' that is no regular"), (lesson_entry(host="("), "'host' that is no regular"), (lesson_entry(host=1), "needs 'host'"),
     (lesson_entry(say=None), "needs 'say'"), (lesson_entry(say="a\nb"), "needs 'say'"), (lesson_entry(say="a\u001b[2Jb"), "needs 'say'"),
-    (lesson_entry(say="a\u2028b"), "needs 'say'"), (lesson_entry(say="x" * 201), "needs 'say'"), (lesson_entry(action="ask"), "an 'action' of note or deny"),
+    (lesson_entry(say="a\u2028b"), "needs 'say'"), (lesson_entry(say="x" * 201), "needs 'say'"), (lesson_entry(action="ask"), "an 'action' of note, hold or deny"),
     (lesson_entry(action="allow"), "needs 'action'"), (lesson_entry(miss=None), "needs 'miss'"), (lesson_entry(miss=[]), "needs 'miss'"),
     (lesson_entry(miss=[{"tool": "Bash"}]), "needs 'miss'"), (lesson_entry(miss=[{"tool": "Bash", "text": "x", "why": "y"}]), "needs 'miss'"), (lesson_entry(miss=[{"tool": "Bash", "text": "x"}] * 5), "needs 'miss'"),
     (lesson_entry(fine=None), "needs 'fine'"), (lesson_entry(fine=[{"tool": "Bash", "text": 1}]), "needs 'fine'")]
@@ -1388,6 +1388,12 @@ def check_guard_lessons(tmp):
     need(call(tool="mcp__mail", inp={"n": 1, "to": "é"})[1].startswith("note Lesson (P3)"), "the input as a JSON line")
     need(call(tool="Here", sid="host")[1].startswith("note Lesson (P4)"), "`host` with this computer's name")
     quiet(call(tool="Here", sid="host"), "`host` with another name")
+    # a hold: refused once, then through; again after 3 hours; a helper has its own
+    put(lesson_entry(id="P2", action="hold"))
+    for sid, more, want in (("h1", {}, 2), ("h1", {}, 0), ("h1", {"agent_id": "a1"}, 2), ("h1", {"agent_id": "a1"}, 0)):
+        rc, out, err = call(sid=sid, **more)
+        need(rc == want and ("Lesson (P2): " in err and "Then repeat this step" in err) == (want == 2) and not out, f"a hold, {sid} {more}: {rc} {tail(out + err)}")
+    need(call(sid="h1", now=1e6 + 3 * 3600)[0] == 2, "a hold did not hold again after 3 hours")
     # one lesson per call, in file order, the private file last; a deny first, each time
     put(lesson_entry(id="P6"), lesson_entry(id="P7"))
     put(lesson_entry(id="P8"), lesson_entry(id="P9", tool="^Stop$", action="deny"), to=private)
