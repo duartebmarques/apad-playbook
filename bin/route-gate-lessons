@@ -2,8 +2,8 @@
 
 A lesson written in a notes file is read at the start and forgotten at the step it is about. An entry here is one line that
 comes with the call itself. route-gate loads this only in a project with one of the files (UTF-8 JSON, at most 64 KB, 40 entries):
-agent/lessons.json (tracked) and agent/private/lessons.json (git-ignored; a linked worktree without one uses the main
-checkout's, found through git's own files). They are read from the working tree alone, and add restrictions only.
+agent/lessons.json (tracked) and agent/private/lessons.json (git-ignored; a linked worktree without one, of a submodule too,
+uses the main checkout's, found through git's own files). They are read from the working tree alone, and add restrictions only.
   {"lessons": [{"id": "P7", "tool": "^Bash$", "pattern": "^make deploy", "except": "--dry-run", "host": "^build",
                 "say": "Run the dry run first: a deploy cannot be taken back.", "action": "note",
                 "miss": [{"tool": "Bash", "text": "make deploy"}], "fine": [{"tool": "Bash", "text": "make test"}]}]}
@@ -21,10 +21,14 @@ A note is told once per session and helper and again after 3 hours, since a summ
 in the session's state file. At most one lesson per call, a deny before a note, else in file order, the private file last.
 A guard row or a route that acts on the call goes first, and a note waits for the next such call; only a guard's own note does not
 keep a deny lesson from refusing. Each lesson that acts is counted like a guard row (bin/breaches).
-A broken file or entry is told once per session beside the call, which runs; it guards nothing, the valid entries stay in force.
+A broken file or entry is told once per session, beside the call or with its refusal by a valid entry; it stops no call and
+guards nothing, the valid entries stay in force.
 A pattern sees the first 8,000 characters of a call. All patterns of one call together have 2 seconds
 (PLAYBOOK_LESSONS_SECONDS: another limit): a watchdog that needs no answer from the pattern then ends the hook with exit 1, on which
-the call runs. The next call says which entry it was, and that entry sits out for the rest of the session.
+the call runs. The next call says which entry it was, and that entry sits out for the rest of the session. Each call notes the entry
+it tries in a file of its own, so calls side by side hide nothing; the file of a call that ran out of time stays as the record.
+A call with more to do than its lessons (a guard's note to print, a helper's start or report to record) has them judged in a
+process of its own (`route-gate --lesson`, the start of one Python longer): what runs out of time there is the lesson alone.
 PLAYBOOK_LESSONS_NOW: the time in seconds, for the self-test only.
 """
 import json
@@ -74,7 +78,7 @@ def pattern_fault(e):
     for k in PATTERNS:
         try:
             re.compile(e.get(k, ""), re.M)
-        except (re.error, OverflowError, RecursionError) as x:
+        except Exception as x:  # not re.error alone: `(?a)(?u)` is a ValueError; one entry's fault never costs the others
             return f"has a {k!r} that is no regular expression ({x})"
     return None
 
@@ -177,14 +181,21 @@ class Watched:
                 pass
 
 
-def ran_out(path):
-    """The key of the entry the watchdog ended an earlier call for, '' for none: only then a word of its own follows."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            first, rest = f.readline(), f.read(200)
-        return json.loads(first) if "Timeout" in rest else ""
-    except (OSError, ValueError):
-        return ""
+def ran_out(start):
+    """The keys of the entries the watchdog ended earlier calls for. `start`: how the paths of their files begin. A file
+    without the watchdog's word is of a call still at work, or of one ended from outside."""
+    folder, name = os.path.split(start)
+    keys = []
+    for n in sorted(os.listdir(folder)):
+        if n.startswith(name):
+            try:
+                with open(os.path.join(folder, n), encoding="utf-8", errors="replace") as f:
+                    first, rest = f.readline(), f.read(200)
+                if "Timeout" in rest and str(json.loads(first)) not in keys:
+                    keys.append(str(json.loads(first)))
+            except (OSError, ValueError):
+                pass
+    return keys
 
 
 def judge(call, tool, inp, files, deny_only):
@@ -192,15 +203,17 @@ def judge(call, tool, inp, files, deny_only):
     aid = re.sub(r"[^A-Za-z0-9_-]", "", str(call.get("agent_id") or ""))[:60]
     now = float(os.environ.get("PLAYBOOK_LESSONS_NOW") or time.time())
     state = trying = None
-    st = {}
+    st, slow = {}, []
     try:
-        state, trying = gate.state_file(call, aid), gate.state_file(call, f"{aid}.trying" if aid else "trying")
-        st = gate.read_state(state)
+        state = gate.state_file(call, aid)
+        start = state[:-len(".json")] + ".trying-"
+        st, slow = gate.read_state(state), ran_out(start)
+        trying = f"{start}{os.getpid()}-{time.time_ns()}.json"  # its end lets prune() find it
     except OSError as x:  # no usable state folder: nothing is told, what is refused stays refused
         gate.fault_record(x)
     mine = st.get("lessons") if isinstance(st.get("lessons"), dict) else {}
     st["lessons"] = mine
-    told, seen, slow = (mine.setdefault(k, {}) for k in ("told", "files", "slow"))
+    told, seen = (mine.setdefault(k, {}) for k in ("told", "files"))
     faults, entries, changed = [], [], False
     for name, path in files:
         try:
@@ -217,14 +230,11 @@ def judge(call, tool, inp, files, deny_only):
                 mine["faults"].append(f"{name} {fault}")
                 faults.append(f"{name} {fault}: fix it (check: {gate.interpreter()} {os.path.join(gate.PLAYBOOK, 'bin', 'route-gate')} --lessons "
                               "<project folder>). Its valid entries stay in force.")
-    late = trying and ran_out(trying)
-    if late and late not in slow:
-        slow[late], changed = now, True
-        mine["late"] = mine.get("late", []) + [late]
-    if mine.get("late") and not deny_only:
+    late = [] if deny_only else [k for k in slow if k not in mine.get("late", [])]
+    if late:
         faults += [f"Lesson {k.split(' ')[0]}: its pattern took over {seconds():g} seconds, so that call ran unlooked at and the entry sits "
-                   "out for this session. Make the pattern simpler." for k in mine.pop("late")]
-        changed = True
+                   "out for this session. Make the pattern simpler." for k in late]
+        mine["late"], changed = mine.get("late", []) + late, True
 
     kept = []
 
@@ -246,7 +256,7 @@ def judge(call, tool, inp, files, deny_only):
                     if here(e) and fires(e, tool, text):
                         act = e
                         break
-                except (re.error, OverflowError, RecursionError):
+                except Exception:
                     continue  # told as a fault of its file
     if act and act.get("action") != "deny":
         told[key(act)], changed = now, True
@@ -268,7 +278,7 @@ def say(call, tool, inp, root, files, deny_only):
         return 0, "\n".join(told)
     action, said = row.get("action", "note"), f"Lesson ({row['id']}): {row['say'].strip()}"
     gate.count(call, root, {row["id"]: action})
-    return (2, said) if action == "deny" else (0, "\n".join(told + [said]))
+    return (2, "\n".join([said] + told)) if action == "deny" else (0, "\n".join(told + [said]))
 
 
 def show(folder):

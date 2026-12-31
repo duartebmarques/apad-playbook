@@ -39,7 +39,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   17 broken files each told once, with the generic and the valid rows still in force; --rows;
   its lessons (agent/lessons.json, agent/private/lessons.json, bin/route-gate-lessons): a note on any tool's call told once, again
   after 3 hours and to each helper, a deny every time, a guard row or a route first, the private file found from a worktree,
-  each fault of a file or an entry told once beside the call, a pattern that never ends cut off and left out, and
+  each fault of a file or an entry told once beside the call, or with a refusal, a pattern that never ends cut off and left out, also
+  beside another call, with a guard's note and the record of a helper's start kept, and
   --lessons with its exit codes; nothing loaded in a project without such a file;
   its one permission: a lease-protected push to an own topic branch passes; a bare force, `+`, --mirror, a tag, another's branch, another repository or address, an unresolved branch or folder (a variable is followed in one narrow form) still asks; a broad,
   unrecorded or unreadable entry loosens nothing and is told; the integration branch (main, master, the remote's default,
@@ -1337,7 +1338,7 @@ def lesson_entry(**more):
 LESSON_FAULTS = [  # (entry, words its fault holds)
     ("x", "is no object"), (lesson_entry(off="CO6"), "unknown key 'off'"), (lesson_entry(id=None), "needs 'id'"), (lesson_entry(id="no id"), "an 'id' such as"),
     (lesson_entry(tool=None), "needs 'tool'"), (lesson_entry(tool="("), "'tool' that is no regular"), (lesson_entry(pattern=""), "needs 'pattern'"),
-    (lesson_entry(pattern="["), "'pattern' that is no regular"), (lesson_entry(**{"except": 5}), "needs 'except'"),
+    (lesson_entry(pattern="["), "'pattern' that is no regular"), (lesson_entry(pattern="(?a)(?u)x"), "'pattern' that is no regular"), (lesson_entry(**{"except": 5}), "needs 'except'"),
     (lesson_entry(**{"except": "*"}), "'except' that is no regular"), (lesson_entry(host="("), "'host' that is no regular"), (lesson_entry(host=1), "needs 'host'"),
     (lesson_entry(say=None), "needs 'say'"), (lesson_entry(say="a\nb"), "needs 'say'"), (lesson_entry(say="a\u001b[2Jb"), "needs 'say'"),
     (lesson_entry(say="a\u2028b"), "needs 'say'"), (lesson_entry(say="x" * 201), "needs 'say'"), (lesson_entry(action="ask"), "an 'action' of note or deny"),
@@ -1400,6 +1401,12 @@ def check_guard_lessons(tmp):
     put(lesson_entry(id="P10"), to=tree / "agent" / "private" / "lessons.json")
     need(call(cwd=tree)[1].startswith("note Lesson (P10)"), "a worktree's own private file")
     shutil.rmtree(tree / "agent")
+    # and from a worktree of a submodule that of the submodule's own folder
+    git(tmp, "init", "-q", "outer")
+    git(tmp / "outer", "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(proj), "part")
+    put(lesson_entry(id="P11"), to=tmp / "outer" / "part" / "agent" / "private" / "lessons.json")
+    git(tmp / "outer" / "part", "worktree", "add", "-q", tmp / "tree2")
+    need(call(cwd=tmp / "tree2")[1].startswith("note Lesson (P11)"), "the private file was not found from a worktree of a submodule")
     private.unlink()
     # a guard row and a route go first, the note waits; a deny lesson refuses beside a guard's note, never in place of a question
     write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(id="P20", pattern="^noted", action="note"), guard_row(id="P21", pattern="^refused")]}))
@@ -1445,6 +1452,45 @@ def check_guard_lessons(tmp):
     rc, said, err = call(tool="Slow", sid="s", inp=slow)
     need(rc == 0 and "Lesson P4: its pattern took over" in said and said.endswith("Lesson (P5): Ask the other session first."), f"after it: {rc} {said!r} {tail(err)}")
     quiet(call(tool="Slow", sid="s", inp=slow), "the slow entry was tried again, or told twice")
+    # beside a slow call another of the same session runs to its end: neither hides the slow entry from the next call
+    put(lesson_entry(id="P4", tool="^Slow$", pattern="(a+)+$"), lesson_entry(id="P5", tool="^Fast$"))
+    state = tmp / "state" / "beside"
+    env = gate_env(tmp, XDG_STATE_HOME=str(state), LOCALAPPDATA=str(state), PLAYBOOK_LESSONS_SECONDS="60")
+    p = subprocess.Popen([sys.executable, "-B", str(BIN / "route-gate")], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, env=dict(env, PLAYBOOK_LESSONS_SECONDS="4"))
+    try:
+        p.stdin.write(json.dumps({"session_id": "p", "tool_name": "Slow", "tool_input": slow, "cwd": str(proj)}).encode())
+        p.stdin.close()
+        while p.poll() is None and not any(b"P4" in f.read_bytes() for f in state.rglob("*trying*")):
+            time.sleep(0.02)
+        need(gate_call(tmp, "", sid="p", tool="Fast", cwd=proj, env=env)[1].startswith("note Lesson (P5)"), "a call beside a slow one")
+        need(p.wait(TIMEOUT) == 1, "the slow call beside another was not cut off")
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    rc, said, err = gate_call(tmp, "", sid="p", tool="Slow", cwd=proj, env=env, inp=slow)
+    need(rc == 0 and "Lesson P4: its pattern took over" in said, f"calls side by side hid the slow entry: {rc} {said!r} {tail(err)}")
+    # a fault or a slow entry first seen on a refused call is told with the refusal, once
+    put({"id": "bad"}, good)
+    rc, said, err = call(tool="Stop", sid="r")
+    need(rc == 2 and err.startswith("Lesson (P2): ") and "agent/lessons.json entry 1 " in err, f"a refusal swallowed a fault: {rc} {tail(err)}")
+    need(call(tool="Stop", sid="r") == (2, "", "Lesson (P2): Ask the other session first.\n"), "a fault told with each refusal")
+    # what runs out of time costs the lesson alone: the guard's note and the record of a helper's start stay
+    write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(id="P20", pattern="^noted", action="note")]}))
+    put(lesson_entry(id="P4", tool="^(Bash|Agent)$", pattern="(a+)+$", action="deny"), lesson_entry(id="P5", tool="^Agent$", action="deny"))
+    rc, said, err = call("noted " + "a" * 60 + "!", "Bash", sid="k", seconds=0.2)
+    need(rc == 0 and "(P20 " in said, f"a slow lesson took a guard's note along: {rc} {said!r} {tail(err)}")
+    (proj / "agent" / "guards.json").unlink()
+    start = {"subagent_type": "reviewer", "description": "x", "prompt": "a" * 60 + "!"}
+    records = lambda: sorted((str(f), f.read_bytes()) for f in (proj / ".git" / "pipeline").rglob("*") if f.is_file())
+    for _ in range(3):  # the routes of a helper's start come first
+        was, (rc, said, err) = records(), call(tool="Agent", sid="k2", seconds=0.2, inp=start)
+        if "Playbook" not in err:
+            break
+    need(rc == 0 and records() != was, f"a slow lesson took the record of a helper's start along: {rc} {said!r} {tail(err)}")
+    rc, said, err = call(tool="Agent", sid="k2", inp=start)
+    need(rc == 2 and err.startswith("Lesson (P5): ") and "Lesson P4: its pattern took over" in err, f"a helper's start after it: {rc} {tail(err)}")
     put(lesson_entry(tool="^Long$", pattern="end"))
     quiet(call(tool="Long", inp={"x": "a" * 9000 + "end"}), "text past the first 8,000 characters")
     # --lessons: 0, 1, 2

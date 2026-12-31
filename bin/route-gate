@@ -576,8 +576,13 @@ def main_checkout(root):
             own = os.path.join(root, re.sub(r"^gitdir: ", "", f.read().strip()))
         with open(os.path.join(own, "commondir"), encoding="utf-8") as f:
             common = os.path.normpath(os.path.join(own, f.read().strip()))
-        return os.path.dirname(common) if os.path.basename(common) == ".git" else root
-    except (OSError, ValueError):  # a folder: this is the main checkout; no commondir: a submodule
+        if os.path.basename(common) == ".git":
+            return os.path.dirname(common)
+        with open(os.path.join(common, "config"), encoding="utf-8") as f:  # a submodule's names its folder
+            top = re.search(r"(?m)^\s*worktree\s*=\s*(.+?)\s*$", f.read())
+        top = top and os.path.normpath(os.path.join(common, top.group(1).strip('"')))
+        return top if top and os.path.isdir(top) else root
+    except (OSError, ValueError):  # a folder: this is the main checkout; no commondir: a submodule's own
         return root
 
 
@@ -593,10 +598,18 @@ def lesson_files(root):
     return found
 
 
-def lesson(call, tool, inp, deny_only):
-    """What the project's lessons say to this call: (exit code, text)."""
+def lesson(call, tool, inp, deny_only, apart=False):
+    """What the project's lessons say to this call: (exit code, text). `apart`: judged in a process of its own, for a call with
+    more to do after this: a pattern that runs too long ends the process that tries it."""
     root = project_root(str(call.get("cwd") or ""))
     files = lesson_files(root)
+    if files and apart and sys.executable:
+        import subprocess
+        p = subprocess.run([sys.executable, "-B", os.path.abspath(__file__), "--lesson", "deny" if deny_only else "all"],
+                           input=json.dumps(call).encode("ascii"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        said = p.stdout.decode("utf-8", "replace").replace("\r\n", "\n").strip()
+        return (p.returncode, said) if said and p.returncode in (0, 2) else (0, "")
     return load_kept("route-gate-lessons", Here()).say(call, tool, inp, root, files, deny_only) if files else (0, "")
 
 
@@ -1681,6 +1694,10 @@ def main():
             print(f"route-gate: nothing changed ({type(e).__name__}: {e})", file=sys.stderr)
             return 2
     call = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))  # UTF-8 on every system
+    if sys.argv[1:2] == ["--lesson"]:  # from lesson() alone
+        code, learnt = lesson(call, str(call.get("tool_name", "")), call.get("tool_input") or {}, sys.argv[2:] == ["deny"])
+        print(learnt)
+        return code
     if call.get("hook_event_name") == "SubagentStop":  # a word or another exit code would send the helper back to work
         try:
             if os.path.exists(wait_file(call)):
@@ -1715,9 +1732,9 @@ def main():
         fault_record(e)
         told = ""
     learnt = ""
-    try:  # last, and never beside a question: a pattern that runs too long ends this process and lets the call through
+    try:  # never beside a question; a pattern that runs too long ends its process and lets the call through
         if not (code or asks or told):
-            code, learnt = lesson(call, tool, inp, bool(noted))
+            code, learnt = lesson(call, tool, inp, bool(noted), bool(noted) or tool in ("Agent", "Task", "TaskStop", "SubagentHandback"))
     except Exception as e:
         fault_record(e)
     if call.get("agent_id") or tool in ("Agent", "Task", "TaskStop"):
