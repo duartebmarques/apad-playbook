@@ -3457,6 +3457,8 @@ def check_record_hook(tmp):
         return open(*args, **more)
     held.open = refused_twice
     need(held.read_state(str(state))["told"] == ["x"] and len(tries) == 3, f"a state in use: read {len(tries)} times")
+    held.open = lambda *args, **more: (_ for _ in ()).throw(PermissionError(13, "never"))
+    need(held.read_state(str(state)) == {"read": [], "told": []}, "a state that stays refused is an empty one")
     # 20 at once lose no line: 10 starts, and the first calls of 10 other helpers; 10 first calls of one helper are one start
     n, calls = len(r.lines()), []
     try:

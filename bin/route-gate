@@ -1800,12 +1800,10 @@ def read_state(path):
         try:
             with open(path) as f:
                 return json.load(f)
-        except PermissionError:   # Windows, while another call replaces it: no empty state, or all is told once more
-            if not left:
-                raise
+        except Exception as e:   # refused for a moment: Windows, while another call replaces it; taken for empty, all is told once more
+            if not left or not isinstance(e, PermissionError):
+                return {"read": [], "told": []}
             time.sleep(0.01)
-        except Exception:
-            return {"read": [], "told": []}
 
 
 def keep_state(path, st):
