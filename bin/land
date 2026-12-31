@@ -3,16 +3,16 @@
 
 usage: python3 land --message FILE [--repo DIR] [--task NAME] [--answers FILE] [--dry-run]
 --message FILE  the message of the one commit. Keep it and the answers outside the repository, or ignored.
---answers FILE  a line for each medium or low finding that stays, printed beside it: `<commit> <file>:<line> kept: <why>`. It
-                holds for that commit of the topic branch alone; two findings at one place take two lines. A high finding
-                cannot be answered: mend it, or refute it in the code or its test.
+--answers FILE  a line for each medium or low finding that stays, printed beside it: `<review> <file>:<line> kept: <why>`. It
+                holds for that review alone; two findings at one place take two lines. A high finding cannot be answered:
+                mend it, or refute it in the code or its test.
 --task NAME     the task of the run, handed to bin/run-checks.
 --dry-run       do step 1, print what the other steps would do, and end.
 Steps; the first that fails ends the landing, and no option leaves one out:
-1 branch     nothing uncommitted, on a topic branch that holds the newest integration branch of the own remote. Both are
-             what `integration branch: <name>` and `own remote: <name>` in agent/RULES.md, CLAUDE.md or AGENTS.md or git's
-             gate.main and remote.pushDefault name; with no word on them the remote's default branch and the only remote.
-             Two names that differ, one that is not there, a line that names none or several remotes: it stops.
+1 branch     nothing uncommitted, submodules included, on a topic branch that holds the newest integration branch of the own
+             remote. Both are named by a line of its own, `integration branch: <name>` or `own remote: <name>`, in
+             agent/RULES.md, CLAUDE.md or AGENTS.md, or by git's gate.main and remote.pushDefault; unnamed, they are the
+             remote's default branch and the only remote. Two names that differ, one that is not there: it stops.
 2 review     bin/code-review over the whole change. The review of the same two commits is used again, so answers fit it.
              "review": "deep" in agent/land.json: at that level, else quick.
 3 self-test  `git selftest`, then the checks of agent/land.json as committed, by bin/run-checks:
@@ -35,7 +35,7 @@ from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
-ANSWER = re.compile(r"([0-9a-f]{7,40}) (.+?):(\d+) kept: (?!<why>$)(.*\S.*)")
+ANSWER = re.compile(r"(\S+) (.+?):(\d+) kept: (?!<why>$)(.*\S.*)")
 RULE_FILES = ("agent/RULES.md", "CLAUDE.md", "AGENTS.md")
 ENDS = [getattr(signal, s) for s in ("SIGTERM", "SIGHUP") if hasattr(signal, s)]
 pushed = []   # where the commit is, once it may be on the remote: every verdict from then on begins with it
@@ -89,38 +89,28 @@ def read(path, what):
     return text
 
 
-def answers_in(path, tip):
-    """How many answers each (file, line) has for the commit `tip`; what was written for another one answers nothing."""
-    found = collections.Counter()
+def answers_in(path):
+    """(review, file, line) of each answer."""
+    found = []
     for line in read(path, "--answers").splitlines() if path else []:
         m = ANSWER.fullmatch(line.strip())
-        if m and tip.startswith(m[1]):
-            found[m[2], int(m[3])] += 1
-        elif m:
-            say(f"  answer for another commit, not used: {m[1]} {m[2]}:{m[3]}")
+        if m:
+            found.append((m[1], m[2], int(m[3])))
         elif line.strip():
-            raise Error(f"--answers: not `<commit> <file>:<line> kept: <why>`: {line.strip()[:120]!r}")
+            raise Error(f"--answers: not `<review> <file>:<line> kept: <why>`: {line.strip()[:120]!r}")
     return found
 
 
 def named(repo, what, key, value):
-    """The name of the project's `what` by git's setting `key` and by its rule files, '' when no word is said of it."""
-    found, unclear, name = {value: f"git's {key}"} if value else {}, "", r"(\w(?:[\w./-]*\w)?)"
-    forms = [rf"{what}[*_]*(?:\s+is\s+|\s*[:=]\s*|\s+\(?)`{name}`", rf"`{name}` is (?:the|our) {what}",
-             rf"{what}[*_]*(?:\s+is\s+|\s*[:=]\s*){name}(?![\w/-]|\.\w)(?=\s*(?:$|[.,;(]))"]
+    """The name of the project's `what`: git's setting `key` and each line `<what>: <name>` of the rule files; '' without any."""
+    found = {value: f"git's {key}"} if value else {}
     for rel in RULE_FILES:
         path = Path(repo, rel)
-        for line in read(path, "the rule file").splitlines() if path.is_file() and path.stat().st_size else []:
-            if re.search(what, line, re.I):
-                m = next(filter(None, (re.search(f, line, re.I) for f in forms)), None)
-                if m:
-                    found.setdefault(m[1], rel)
-                else:
-                    unclear = unclear or f"{rel} speaks of the {what} without a name this tool can read: {line.strip()[:120]!r}"
+        text = read(path, "the rule file") if path.is_file() and path.stat().st_size else ""
+        for m in re.finditer(rf"(?im)^[ \t]*(?:[-*][ \t]+)?{what}:[ \t]*(\S.*?)[ \t]*$", text):
+            found.setdefault(m[1], rel)
     if len(found) > 1:
         raise Stop(f"the {what} has two names, {' and '.join(f'{n} ({where})' for n, where in found.items())}: make them one")
-    if unclear and not found:
-        raise Stop(f"{unclear}; run: git config {key} <name>")
     return next(iter(found), "")
 
 
@@ -168,7 +158,7 @@ def review(repo, rng, level, folder, answers):
             say(said[-2000:])
             raise Stop("the review did not take place: mend what it says and run this again")
     report, findings = again or done
-    left, unanswered = answers.copy(), []
+    left, unanswered = collections.Counter((f, n) for r, f, n in answers if r == report.stem), []
     for f in findings:
         place = (f.get("file"), f.get("line"))
         if f.get("severity") in ("med", "low") and left[place]:
@@ -176,7 +166,10 @@ def review(repo, rng, level, folder, answers):
         else:
             unanswered.append(f"  {f.get('severity')} {place[0]}:{place[1]} {' '.join(str(f.get('title')).split())}")
             if f.get("severity") in ("med", "low"):
-                unanswered.append(f"    to keep it: {rng.split('..')[1][:7]} {place[0]}:{place[1]} kept: <why>")
+                unanswered.append(f"    to keep it: {report.stem} {place[0]}:{place[1]} kept: <why>")
+    for r, f, n in answers:
+        if r != report.stem:
+            say(f"  answer for another review, not used: {r} {f}:{n}")
     if unanswered:
         say("\n".join(unanswered))
         raise Stop(f"{sum(not u.startswith('    ') for u in unanswered)} of {len(findings)} findings are open: mend each and commit, or "
@@ -225,10 +218,11 @@ def main(argv):
     cut = not topic and re.search(r"(?m)^land: left (\S+)$", asked("reflog", "-n2", "--format=%gs"))
     if cut:
         raise Stop(f"a landing left this checkout without its branch; if none is at work here, run: git switch {cut[1]}")
-    state = ("status", "--porcelain", "--untracked-files=normal")   # also where git is told to hide new files
-    if git(*state):
-        raise Stop("uncommitted files; run: git status --short --untracked-files=normal")
-    answers, remotes = answers_in(a.answers, tip), git("remote").splitlines()
+    state = ("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")   # also what git is told to hide
+    dirty = git(*state)
+    if dirty:
+        raise Stop(f"uncommitted: {', '.join(ln.split(None, 1)[-1] for ln in dirty.splitlines()[:5])}; run: git {' '.join(state)}")
+    answers, remotes = answers_in(a.answers), git("remote").splitlines()
     remote = named(repo, "own remote", "remote.pushDefault", asked("config", "remote.pushDefault"))
     if not remote and len(remotes) != 1:
         raise Stop(f"{len(remotes)} remotes, and nothing names the project's own; run: git config remote.pushDefault <name>")
@@ -249,7 +243,7 @@ def main(argv):
     base = git("rev-parse", f"refs/remotes/{remote}/{main_}")
     if runner.out(["git", "-C", repo, "merge-base", "--is-ancestor", base, tip])[0]:
         raise Stop(f"{topic} lacks the newest {main_}; run: git rebase {remote}/{main_}")
-    paths = [p for p in git("diff", "--no-renames", "-z", "--name-only", base, tip).split("\0") if p]
+    paths = [p for p in git("diff", "--no-renames", "--ignore-submodules=none", "-z", "--name-only", base, tip).split("\0") if p]
     if not paths:
         raise Stop(f"{topic} changes nothing on {remote}/{main_}")
     text = asked("show", f"{tip}:agent/land.json")

@@ -124,8 +124,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   commit, a search that cannot finish does; files the self-test itself changes are named with the way out; a hanging self-test ended with what it started; install, refresh, status
   and remove, hooks of the project's own untouched, partly on when another program replaces one later, off where none can run, on in a new project and not in an adopted one;
   bin/land, on a bare remote: a medium finding nobody answered, a high one, a review, self-test, due check, hook or push that
-  fails each stop it with no branch moved, and so do an answer for another commit, a hidden new file and a name of the integration
-  branch or own remote that is unclear, double or not there; a landing is one commit of the tested files; a red hosted run is its
+  fails each stop it with no branch moved, and so do an answer for another review, a hidden new file, a submodule at another
+  commit and a name of the integration branch or own remote that is double or not there, while prose names nothing; a landing is one commit of the tested files; a red hosted run is its
   verdict; ended from outside, it puts the branch back and says where the commit is; the level agent/land.json names;
   bin/report-defect: SKIP and no record without PLAYBOOK_FAULT_DIR, one exact record with it (also for a product
   named in PLAYBOOK_FAULT_PRODUCT), ERROR and no record for an absolute path, drive, .., spaces, free text, a missing
@@ -5691,19 +5691,22 @@ def check_land(tmp):
     r.ok("checkout", "-q", "-b", "topic")
     stops("topic changes nothing")
     r.put("app.js", "two\n")
-    stops("uncommitted files; run: git status")
+    stops("uncommitted: app.js; run: git status")
     r.commit()
     # findings: the medium one nobody answered stops it, a high one also with an answer; one review serves all these runs
     write(planted, "FINDING med app.js:1 does nothing on one system\nFINDING low app.js:1 a second one there\n")
     out = stops("2 of 2 findings are open")
-    keep = f"{r.ok('rev-parse', 'HEAD')[:7]} app.js:1 kept: "
+
+    def answer(out):   # the start of the line to copy
+        return re.search(r"to keep it: (\S+ app\.js:1 kept: )<why>", out)[1]
+    keep = answer(out)
     need(out.count(f"    to keep it: {keep}<why>\n") == 2, f"no line to copy beside each finding: {out}")
     write(tmp / "answers.txt", f"{keep}that system is not supported\n")
     out = stops("1 of 2 findings are open", "--answers", tmp / "answers.txt")
     need("  low app.js:1 a second one there" in out, f"the open finding is not named: {out}")
-    for bad in (keep, f"{keep}<why>", "app.js:1 kept: for which commit?"):
+    for bad in (keep, f"{keep}<why>", "app.js:1 kept: for which review?"):
         write(tmp / "answers.txt", f"{bad}\n")
-        stops("not `<commit> <file>:<line> kept: <why>`", "--answers", tmp / "answers.txt", code=2)
+        stops("not `<review> <file>:<line> kept: <why>`", "--answers", tmp / "answers.txt", code=2)
     write(tmp / "answers.txt", f"{keep}that system is not supported\n{keep}known\n")
     need(len(log.read_text().split()) == 1, "the same commits were reviewed again: the answers may no longer fit")
     # a dry run and an answered landing
@@ -5717,13 +5720,18 @@ def check_land(tmp):
     need((r.ok("symbolic-ref", "--short", "HEAD"), r.ok("rev-parse", "main"), r.ok("status", "--porcelain")) == ("topic", main_, ""),
          "the topic branch is not back, main here moved, or files are left changed")
     stops("run: git rebase origin/main")
-    # an answer written for one commit answers nothing of the next, though the finding is at the same place
+    # an answer answers one review: nothing of the next commit's, nor of a new one of the same commit, though the place is the same
     write(planted, "FINDING med app.js:1 deletes all user data\n")
     r.ok("checkout", "-q", "-B", "next", "origin/main")
     r.put("app.js", "next\n")
     r.commit()
     out = stops("1 of 1 findings are open", "--answers", tmp / "answers.txt")
-    need(f"answer for another commit, not used: {keep[:7]} app.js:1" in out, f"an old answer is not named: {out}")
+    need(f"answer for another review, not used: {keep.split()[0]} app.js:1" in out, f"an old answer is not named: {out}")
+    write(tmp / "answers.txt", f"{answer(out)}known\n")
+    shutil.rmtree(r.d / ".git" / "land")
+    write(planted, "FINDING med app.js:1 opens the door to all\n")
+    time.sleep(1.1)   # a review's name holds the second
+    need("not used" in stops("1 of 1 findings are open", "--answers", tmp / "answers.txt"), "an answer to a review that is gone")
 
     def topic(name, path="app.js", text=None):   # a new topic branch for each case
         r.ok("checkout", "-q", "-B", name, "origin/main")
@@ -5731,8 +5739,11 @@ def check_land(tmp):
         r.commit()
     write(planted, "FINDING high app.js:1 loses data\n")
     topic("high")
-    write(tmp / "answers.txt", f"{r.ok('rev-parse', 'HEAD')[:7]} app.js:1 kept: no matter\n")
-    stops("1 of 1 findings are open", "--answers", tmp / "answers.txt")
+    out = stops("1 of 1 findings are open")
+    need("to keep it" not in out, f"a high finding is offered an answer: {out}")
+    write(tmp / "answers.txt", f"{re.search(r'Report: .*?([^/\\ ]+)[.]md', out)[1]} app.js:1 kept: no matter\n")
+    out = stops("1 of 1 findings are open", "--answers", tmp / "answers.txt")
+    need("not used" not in out, f"the answer is not for this review, so this case proves nothing: {out}")
     write(planted, "")
     topic("unreviewed")
     stops("the review did not take place", STANDIN_MODE="cap")
@@ -5755,17 +5766,13 @@ def check_land(tmp):
     topic("hidden")
     r.ok("config", "status.showUntrackedFiles", "no")
     r.put("helper.js", "x\n")
-    stops("uncommitted files")
+    stops("uncommitted: helper.js")
     r.ok("config", "--unset", "status.showUntrackedFiles")
     (r.d / "helper.js").unlink()
-    # the names of the integration branch and the own remote: the project's word counts, and what is unclear is not guessed
+    # the names of the integration branch and the own remote: a line of its own counts, prose does not
     r.ok("push", "-q", "origin", "origin/main:refs/heads/dev")
     for said, why in (("- integration branch: gone", "is named gone, and origin has none"),
-                      ("- The integration branch is `gone`.", "is named gone"),
-                      ("- `gone` is the integration branch", "is named gone"),
-                      ("- Never merge onto the integration branch by hand", "without a name this tool can read"),
-                      ("- own remote: fork (never upstream)", "is named fork, and there is none"),
-                      ("- own remote: https://host.example/x", "without a name this tool can read")):
+                      ("Own remote: fork", "is named fork, and there is none")):
         topic("names", "agent/RULES.md", f"# RULES\n{said}\n")
         stops(why)
     topic("names", "CLAUDE.md", "- integration branch: dev\n")
@@ -5775,6 +5782,37 @@ def check_land(tmp):
     was = tip(), tip("dev")
     rc, out, last = land()
     need(rc == 0 and last.endswith("is on origin/dev") and tip() == was[0] and tip("dev^") == was[1], f"onto the branch the project names: exit {rc}, {out or last}")
+    # these name nothing: it lands on the only remote's default branch, though a remote branch has each name they hold
+    prose = ("Push only to your own remote (`upstream` is read-only).", "- The integration branch is protected.",
+             "- `dev` is the integration branch of upstream; ours is another.", "- WHEN the integration branch: dev, is red -> stop",
+             "- allowed: push to the own remote `upstream`", "The integration branch is `dev`.")
+    topic("prose", "CLAUDE.md", "\n".join(prose) + "\n")
+    r.ok("push", "-q", "origin", "origin/main:refs/heads/protected")
+    was = tip(), tip("dev")
+    rc, out, last = land()
+    need(rc == 0 and last.endswith("is on origin/main") and (tip("main^"), tip("dev")) == was, f"prose about both names: exit {rc}, {out or last}")
+    # a submodule that git is told to ignore: at another commit than the tested one's tree it stops, committed it is a change
+    r.ok("init", "-q", str(r.d / "dep"))
+    r.ok("commit", "-q", "--allow-empty", "-m", "one", cwd=r.d / "dep")
+    r.ok("config", "-f", ".gitmodules", "submodule.dep.path", "dep")
+    r.ok("config", "-f", ".gitmodules", "submodule.dep.url", "./dep")
+    r.ok("config", "-f", ".gitmodules", "submodule.dep.ignore", "all")
+    r.ok("checkout", "-q", "-B", "part", "origin/main")
+    r.ok("add", "-f", "dep", ".gitmodules")
+    r.commit()
+    r.ok("commit", "-q", "--allow-empty", "-m", "two", cwd=r.d / "dep")
+    need(not r.ok("status", "--porcelain"), "git shows the submodule, so this case proves nothing")
+    stops("uncommitted: dep; run: git status")
+    base = r.ok("rev-parse", "HEAD")
+    r.ok("add", "-f", "dep")
+    r.ok("commit", "-q", "-m", "bump")
+    r.ok("push", "-q", "origin", f"{base}:refs/heads/parts")
+    r.ok("config", "gate.main", "parts")
+    rc, out, last = land("--dry-run")
+    need(rc == 0 and "part, 1 files on origin/parts" in out, f"a submodule's new commit alone: exit {rc}, {out or last}")
+    r.ok("config", "--unset", "gate.main")
+    r.ok("checkout", "-q", "-f", "topic")
+    (r.d / "dep").rename(tmp / "dep")
     topic("remotes")
     r.ok("remote", "add", "shared", (tmp / "none.git").as_posix())
     stops("2 remotes, and nothing names the project's own")
