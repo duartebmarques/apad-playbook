@@ -173,6 +173,32 @@ def takes_refusals():
     return bool(m) and tuple(map(int, m.groups())) >= (2, 1, 89)
 
 
+def older_gate(text, root):
+    """The copy of bin/route-gate a hook in this settings text runs that does not know REFUSED_EVENT, or cannot be read, else
+    "". Such a copy takes the event for a tool call: the rule file that step needs counts as told, and nobody saw it."""
+    import json
+    import shlex
+    hooks = json.loads(text.lstrip("\ufeff") or "{}").get("hooks", {})
+    for h in (h for event in HOOK_EVENTS for e in hooks.get(event, []) if isinstance(e, dict) for h in e.get("hooks", []) if isinstance(h, dict)):
+        command, args = str(h.get("command", "")), h.get("args")
+        if "route-gate" not in command:
+            continue
+        try:
+            words = [command, *map(str, args)] if isinstance(args, list) else shlex.split(command)
+        except ValueError:
+            words = []
+        path = next((w for w in words if re.search(r"(^|[\\/])route-gate$", w)), "")
+        path = os.path.join(root, re.sub(r"\$\{?CLAUDE_PROJECT_DIR\}?", lambda _: root, path))
+        try:
+            with open(path, encoding="utf-8") as f:
+                if REFUSED_EVENT in f.read():
+                    continue
+        except (OSError, ValueError):
+            pass
+        return path if path != os.path.join(root, "") else command
+    return ""
+
+
 def is_heading(line):
     return line.lstrip().startswith("#")
 

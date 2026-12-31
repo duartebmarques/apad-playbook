@@ -3,16 +3,20 @@
 
 usage: python3 land --message FILE [--repo DIR] [--task NAME] [--answers FILE] [--dry-run]
 --message FILE  the message of the one commit. Keep it and the answers outside the repository, or ignored.
---answers FILE  a line for each medium or low finding that stays: `<file>:<line> kept: <why>`; two findings at one place
-                take two lines. A high finding cannot be answered: mend it, or refute it in the code or its test.
+--answers FILE  a line for each medium or low finding that stays, printed beside it: `<commit> <file>:<line> kept: <why>`. It
+                holds for that commit of the topic branch alone; two findings at one place take two lines. A high finding
+                cannot be answered: mend it, or refute it in the code or its test.
 --task NAME     the task of the run, handed to bin/run-checks.
 --dry-run       do step 1, print what the other steps would do, and end.
 Steps; the first that fails ends the landing, and no option leaves one out:
-1 branch     nothing uncommitted, on a topic branch that holds the newest integration branch of the own remote (git's
-             remote.pushDefault, else origin). That branch is git's gate.main, else the remote's default branch.
+1 branch     nothing uncommitted, on a topic branch that holds the newest integration branch of the own remote. Both are
+             what `integration branch: <name>` and `own remote: <name>` in agent/RULES.md, CLAUDE.md or AGENTS.md or git's
+             gate.main and remote.pushDefault name; with no word on them the remote's default branch and the only remote.
+             Two names that differ, one that is not there, a line that names none or several remotes: it stops.
 2 review     bin/code-review over the whole change. The review of the same two commits is used again, so answers fit it.
+             "review": "deep" in agent/land.json: at that level, else quick.
 3 self-test  `git selftest`, then the checks of agent/land.json as committed, by bin/run-checks:
-             {"checks": [{"name": "web", "command": "sh web.sh", "when": "web/*"}], "hosted": "ci.yml"}
+             {"checks": [{"name": "web", "command": "sh web.sh", "when": "web/*"}], "hosted": "ci.yml", "review": "deep"}
              `when`: a pattern or a list of them for the paths changed, `*` also matches `/`; none: always due.
 4 commit     one commit on top of the integration branch, made without a branch checked out, with the project's hooks; it
              must hold exactly the tested files. Then the push, with the hooks. The integration branch here is not moved.
@@ -20,8 +24,9 @@ Steps; the first that fails ends the landing, and no option leaves one out:
 It never forces, skips no hook and deletes no branch; at its end the topic branch is checked out again.
 Last line, exit code:
   land: OK — <what>      0
-  land: STOP — <why>     1: a step said no. Nothing was pushed, unless the line says that the commit is on the branch
+  land: STOP — <why>     1: a step said no
   land: ERROR — <why>    2: bad usage or settings, or a tool that could not run
+Nothing was pushed, unless the line begins with where the commit is.
 Logs and the review: land/ and run-checks/ in the checkout's git folder, a review kept 7 days. Standard library only.
 """
 import argparse, collections, fnmatch, json, os, re, shutil, signal, subprocess, sys, time
@@ -30,7 +35,10 @@ from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
-ANSWER = re.compile(r"(.+?):(\d+) kept: (.*\S.*)")
+ANSWER = re.compile(r"([0-9a-f]{7,40}) (.+?):(\d+) kept: (?!<why>$)(.*\S.*)")
+RULE_FILES = ("agent/RULES.md", "CLAUDE.md", "AGENTS.md")
+ENDS = [getattr(signal, s) for s in ("SIGTERM", "SIGHUP") if hasattr(signal, s)]
+pushed = []   # where the commit is, once it may be on the remote: every verdict from then on begins with it
 
 
 class Stop(Exception):
@@ -43,6 +51,10 @@ class Error(Exception):
 
 def say(text):
     print(text, flush=True)
+
+
+def verdict(kind, *why):
+    say(f"land: {kind} — {'; '.join([*pushed, *map(str, why)])}")
 
 
 def load(name):
@@ -77,26 +89,51 @@ def read(path, what):
     return text
 
 
-def answers_in(path):
-    """How many answers each (file, line) has."""
+def answers_in(path, tip):
+    """How many answers each (file, line) has for the commit `tip`; what was written for another one answers nothing."""
     found = collections.Counter()
     for line in read(path, "--answers").splitlines() if path else []:
         m = ANSWER.fullmatch(line.strip())
-        if m:
-            found[m[1], int(m[2])] += 1
+        if m and tip.startswith(m[1]):
+            found[m[2], int(m[3])] += 1
+        elif m:
+            say(f"  answer for another commit, not used: {m[1]} {m[2]}:{m[3]}")
         elif line.strip():
-            raise Error(f"--answers: not `<file>:<line> kept: <why>`: {line.strip()[:120]!r}")
+            raise Error(f"--answers: not `<commit> <file>:<line> kept: <why>`: {line.strip()[:120]!r}")
     return found
 
 
+def named(repo, what, key, value):
+    """The name of the project's `what` by git's setting `key` and by its rule files, '' when no word is said of it."""
+    found, unclear, name = {value: f"git's {key}"} if value else {}, "", r"(\w(?:[\w./-]*\w)?)"
+    forms = [rf"{what}[*_]*(?:\s+is\s+|\s*[:=]\s*|\s+\(?)`{name}`", rf"`{name}` is (?:the|our) {what}",
+             rf"{what}[*_]*(?:\s+is\s+|\s*[:=]\s*){name}(?![\w/-]|\.\w)(?=\s*(?:$|[.,;(]))"]
+    for rel in RULE_FILES:
+        path = Path(repo, rel)
+        for line in read(path, "the rule file").splitlines() if path.is_file() and path.stat().st_size else []:
+            if re.search(what, line, re.I):
+                m = next(filter(None, (re.search(f, line, re.I) for f in forms)), None)
+                if m:
+                    found.setdefault(m[1], rel)
+                else:
+                    unclear = unclear or f"{rel} speaks of the {what} without a name this tool can read: {line.strip()[:120]!r}"
+    if len(found) > 1:
+        raise Stop(f"the {what} has two names, {' and '.join(f'{n} ({where})' for n, where in found.items())}: make them one")
+    if unclear and not found:
+        raise Stop(f"{unclear}; run: git config {key} <name>")
+    return next(iter(found), "")
+
+
 def settings(text, valid):
-    """(checks, hosted workflow) of agent/land.json."""
+    """(checks, hosted workflow, level of the review) of agent/land.json."""
     try:
         data = json.loads(text)
     except ValueError as e:
         raise Error(f"agent/land.json: {e}")
-    if not isinstance(data, dict) or set(data) - {"checks", "hosted"} or not isinstance(data.get("checks", []), list):
-        raise Error('agent/land.json may hold only "checks", a list, and "hosted"')
+    if not isinstance(data, dict) or set(data) - {"checks", "hosted", "review"} or not isinstance(data.get("checks", []), list):
+        raise Error('agent/land.json may hold only "checks", a list, "hosted" and "review"')
+    if data.get("review", "quick") not in ("quick", "deep"):
+        raise Error('agent/land.json: "review" is "quick" or "deep"')
     names = {"self-test", "hosted"}
     for c in data.get("checks", []):
         when = c.get("when", "*") if isinstance(c, dict) else None
@@ -110,10 +147,10 @@ def settings(text, valid):
     hosted = data.get("hosted", "")
     if not isinstance(hosted, str) or "hosted" in data and not re.fullmatch(r"[\w.-]+\.ya?ml", hosted):
         raise Error('agent/land.json: "hosted" is the name of a workflow file, such as ci.yml')
-    return data.get("checks", []), hosted
+    return data.get("checks", []), hosted, data.get("review", "quick")
 
 
-def review(repo, rng, folder, answers):
+def review(repo, rng, level, folder, answers):
     """Returns what to say of a review that lets the change pass; its report is kept for these two commits."""
     def kept():
         for f in sorted(folder.glob("*.md"), reverse=True):
@@ -125,7 +162,7 @@ def review(repo, rng, folder, answers):
                 continue
     again = kept()
     if not again:
-        code, said = call([sys.executable, "-B", BIN / "code-review", rng, "--repo", repo, "--out", folder], repo)
+        code, said = call([sys.executable, "-B", BIN / "code-review", rng, "--level", level, "--repo", repo, "--out", folder], repo)
         done = kept()
         if code not in (0, 1) or not done or bool(done[1]) != bool(code):
             say(said[-2000:])
@@ -138,10 +175,12 @@ def review(repo, rng, folder, answers):
             left[place] -= 1
         else:
             unanswered.append(f"  {f.get('severity')} {place[0]}:{place[1]} {' '.join(str(f.get('title')).split())}")
+            if f.get("severity") in ("med", "low"):
+                unanswered.append(f"    to keep it: {rng.split('..')[1][:7]} {place[0]}:{place[1]} kept: <why>")
     if unanswered:
         say("\n".join(unanswered))
-        raise Stop(f"{len(unanswered)} of {len(findings)} findings are open: mend each and commit, or answer a medium or low one "
-                   f"with `<file>:<line> kept: <why>` in the file for --answers. Report: {report}")
+        raise Stop(f"{sum(not u.startswith('    ') for u in unanswered)} of {len(findings)} findings are open: mend each and commit, or "
+                   f"put the line beside it, with your reason, into the file for --answers. Report: {report}")
     for place in +left:
         say(f"  answer that fits no finding: {place[0]}:{place[1]}")
     return f"{len(findings)} findings, each answered" if findings else "no findings", " (the earlier review of these commits)" if again else ""
@@ -164,7 +203,7 @@ def main(argv):
     a = ap.parse_args(argv)
     os.environ["GIT_TERMINAL_PROMPT"] = "0"   # nobody is there to type a password
     runner = load("run-checks")
-    message, answers = Path(a.message).resolve(), answers_in(a.answers)
+    message = Path(a.message).resolve()
     read(message, "--message")
     repo = runner.git(a.repo, "rev-parse", "--show-toplevel")
     if a.task is not None and not runner.tool(runner.RECORD).named(repo, a.task):
@@ -176,19 +215,34 @@ def main(argv):
     def asked(*args):   # '' when git has no answer
         return runner.out(["git", "-C", repo, *args])[1]
 
+    def arrived(commit):   # None: the remote does not say
+        if runner.out(["git", "-C", repo, "fetch", "-q", remote, f"+refs/heads/{main_}:refs/remotes/{remote}/{main_}"])[0]:
+            return None
+        return not runner.out(["git", "-C", repo, "merge-base", "--is-ancestor", commit, f"refs/remotes/{remote}/{main_}"])[0]
+
     # 1 branch
-    if git("status", "--porcelain"):
-        raise Stop("uncommitted files; run: git status --short")
     topic, tip = asked("symbolic-ref", "-q", "--short", "HEAD"), git("rev-parse", "HEAD")
-    remote = asked("config", "remote.pushDefault") or "origin"
-    if remote not in git("remote").splitlines():
-        raise Error(f"no remote named {remote}")
-    main_ = asked("config", "gate.main")
+    cut = not topic and re.search(r"(?m)^land: left (\S+)$", asked("reflog", "-n2", "--format=%gs"))
+    if cut:
+        raise Stop(f"a landing left this checkout without its branch; if none is at work here, run: git switch {cut[1]}")
+    state = ("status", "--porcelain", "--untracked-files=normal")   # also where git is told to hide new files
+    if git(*state):
+        raise Stop("uncommitted files; run: git status --short --untracked-files=normal")
+    answers, remotes = answers_in(a.answers, tip), git("remote").splitlines()
+    remote = named(repo, "own remote", "remote.pushDefault", asked("config", "remote.pushDefault"))
+    if not remote and len(remotes) != 1:
+        raise Stop(f"{len(remotes)} remotes, and nothing names the project's own; run: git config remote.pushDefault <name>")
+    remote = remote or remotes[0]
+    if remote not in remotes:
+        raise Stop(f"the own remote is named {remote}, and there is none of that name here; see: git remote -v")
+    main_, heads = named(repo, "integration branch", "gate.main", asked("config", "gate.main")), git("ls-remote", "--symref", remote)
     if not main_:
-        m = re.match(r"ref: refs/heads/(\S+)\s+HEAD", git("ls-remote", "--symref", remote, "HEAD"))
+        m = re.match(r"ref: refs/heads/(\S+)\s+HEAD", heads)
         if not m:
             raise Error(f"{remote} names no default branch")
         main_ = m[1]
+    if not re.search(rf"(?m)\trefs/heads/{re.escape(main_)}$", heads):
+        raise Stop(f"the integration branch is named {main_}, and {remote} has none of that name; see: git ls-remote {remote}")
     if not topic or topic in (main_, "main", "master"):
         raise Stop(f"on {topic or 'no branch'}, not on a topic branch; run: git switch {'-c ' if topic else ''}<topic>")
     git("fetch", "-q", remote, f"+refs/heads/{main_}:refs/remotes/{remote}/{main_}")
@@ -201,7 +255,7 @@ def main(argv):
     text = asked("show", f"{tip}:agent/land.json")
     if not text and (Path(repo) / "agent" / "land.json").exists():
         raise Error("agent/land.json is empty or not committed")
-    checks, hosted = settings(text or "{}", runner.CHECK.fullmatch)
+    checks, hosted, level = settings(text or "{}", runner.CHECK.fullmatch)
     if hosted and not shutil.which("gh"):
         raise Error('"hosted" in agent/land.json needs the program gh')
     alias = asked("config", "alias.selftest")
@@ -211,7 +265,7 @@ def main(argv):
     say(f"branch: OK — {topic}, {len(paths)} files on {remote}/{main_} {base[:7]}"
         + (", agent/land.json among them" if "agent/land.json" in paths else ""))
     if a.dry_run:
-        say(f"would run: code-review, self-test{''.join(', ' + c['name'] for c in due)}, commit, push to {remote}/{main_}"
+        say(f"would run: code-review --level {level}, self-test{''.join(', ' + c['name'] for c in due)}, commit, push to {remote}/{main_}"
             + (f", hosted {hosted}" if hosted else ""))
         say("land: OK — dry run: nothing reviewed, tested or pushed")
         return 0
@@ -221,32 +275,32 @@ def main(argv):
     for old in kept.glob("*-*"):
         if time.time() - old.stat().st_mtime > 7 * 86400:
             shutil.rmtree(old, ignore_errors=True)
-    say("review: %s%s" % review(repo, f"{base}..{tip}", kept / f"{base[:12]}-{tip[:12]}", answers))
+    say("review: %s%s" % review(repo, f"{base}..{tip}", level, kept / f"{base[:12]}-{tip[:12]}", answers))
 
     # 3 self-test and checks
-    def run_checks(name, *args):
+    def run_checks(name, *args):   # -> '' or the verdict that says no
         code, said = call([sys.executable, "-B", BIN / "run-checks", "--repo", repo, *(["--task", a.task] if a.task else []), *args], repo)
-        if code:
-            say(said)
-        else:
-            say(f"{name}: {said.splitlines()[-1].split(': ', 1)[1]}")
-        return code
-    if run_checks("self-test", "self-test=git selftest"):
-        raise Stop("the self-test did not pass")
+        last = said.splitlines()[-1] if said else f"exit {code}"
+        say(said if code else f"{name}: {last.split(': ', 1)[-1]}")
+        return last if code else ""
+    no = run_checks("self-test", "self-test=git selftest")
+    if no:
+        raise Stop(f"the self-test did not pass: {no}")
     tree = git("rev-parse", f"{tip}^{{tree}}")
     if re.search(r"commit-gate/gate|hooks/pre-commit", alias):   # it passes, too, where there is no self-test yet: ask its record
         record = Path(repo, git("rev-parse", "--git-common-dir"), "commit-gate", "results")
         runs = [r.split("\t") for r in record.read_text(encoding="ascii").splitlines()] if record.exists() else []
         if [r[1] for r in runs if r[2] == tree][-1:] != ["pass"]:
             raise Stop("no self-test ran on these files: write its command on the `- self-test` line of agent/TOOLS.md")
-    if due and run_checks("checks", *(f"{c['name']}={c['command']}" for c in due)):
-        raise Stop("a check did not pass")
+    no = due and run_checks("checks", *(f"{c['name']}={c['command']}" for c in due))
+    if no:
+        raise Stop(f"a check did not pass: {no}")
 
     # 4 commit and push
-    if (asked("symbolic-ref", "-q", "--short", "HEAD"), git("rev-parse", "HEAD"), git("status", "--porcelain")) != (topic, tip, ""):
+    if (asked("symbolic-ref", "-q", "--short", "HEAD"), git("rev-parse", "HEAD"), git(*state)) != (topic, tip, ""):
         raise Stop("the checkout changed during the checks: commit or undo that and run this again")
     try:
-        git("update-ref", "--no-deref", "-m", "land", "HEAD", base)   # the files and the index stay the tested ones
+        git("update-ref", "--no-deref", "-m", f"land: left {topic}", "HEAD", base)   # the files and the index stay the tested ones
         code, said = call(["git", "commit", "-q", "-F", message], repo)
         if code:
             say(said[-2000:])
@@ -255,18 +309,32 @@ def main(argv):
         if parents != [base] or git("rev-parse", "HEAD^{tree}") != tree:
             raise Stop("a hook changed the commit, so it is not what was tested: commit the hook's changes on the topic branch")
         say(f"commit: OK — {new[:7]}, the tested files")
-        code, said = call(["git", "push", remote, f"{new}:refs/heads/{main_}"], repo)
-        if code and asked("ls-remote", remote, f"refs/heads/{main_}").split("\t")[0] != new:   # an answer can be lost on its way
+        there, place = None, f"{remote}/{main_}"
+        try:
+            code, said = call(["git", "push", remote, f"{new}:refs/heads/{main_}"], repo)
+            there = not code or arrived(new)   # an answer can be lost on its way
+        except KeyboardInterrupt:
+            there = arrived(new) or None   # the server may still be at it
+            raise
+        finally:
+            if there is not False:
+                pushed.append(f"{new[:7]} is on {place}" if there else f"{new[:7]} may be on {place}, see: git ls-remote {remote} {main_}")
+        if not there:
             say(said[-2000:])
-            raise Stop(f"the push failed, {remote}/{main_} does not have the commit")
-        say(f"push: OK — {remote}/{main_}")
+            raise Stop("the push failed" + (f", {place} does not have the commit" if there is False else ""))
+        say(f"push: OK — {place}")
         if hosted:
             say(f"hosted: waiting for {hosted}")
-            if run_checks("hosted", "--hosted", hosted):
-                raise Stop(f"{new[:7]} is on {remote}/{main_}, but its hosted run did not pass: mend it with a new landing")
+            no = run_checks("hosted", "--hosted", hosted)
+            if no.startswith("run-checks: FAIL"):
+                raise Stop("its hosted run did not pass: mend it with a new landing")
+            if no:
+                raise Error(f"its hosted run was not judged: {no}")
     finally:
+        for s in ENDS:   # nothing cuts this short
+            signal.signal(s, signal.SIG_IGN)
         git("symbolic-ref", "-m", "land", "HEAD", f"refs/heads/{topic}")
-    say(f"land: OK — {new[:7]} is on {remote}/{main_}")
+    verdict("OK")
     return 0
 
 
@@ -294,21 +362,22 @@ if __name__ == "__main__":
             s.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
-    if hasattr(signal, "SIGTERM"):   # the topic branch is put back also when the landing is told to end
-        signal.signal(signal.SIGTERM, signal.default_int_handler)
+    for s in ENDS:   # the topic branch is put back also when the landing is told to end or its terminal is closed
+        if signal.getsignal(s) != signal.SIG_IGN:   # nohup stays in force
+            signal.signal(s, signal.default_int_handler)
     try:
         code = main(sys.argv[1:])
     except Stop as e:
-        print(f"land: STOP — {e}")
+        verdict("STOP", e)
         code = 1
     except KeyboardInterrupt:
-        print("land: ERROR — interrupted")
+        verdict("ERROR", "interrupted")
         code = 2
     except BaseException as e:  # a crash must never look like a landing
         known = type(e).__name__ == "Error"   # this tool's, or that of bin/run-checks
         if not known:
             fault_record(e)
-        print(f"land: ERROR — {e if known else f'{type(e).__name__}: {e}'}")
+        verdict("ERROR", e if known else f"{type(e).__name__}: {e}")
         code = 2
     sys.stdout.flush()
     sys.exit(code)
