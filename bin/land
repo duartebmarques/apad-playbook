@@ -9,10 +9,9 @@ usage: python3 land --message FILE [--repo DIR] [--task NAME] [--answers FILE] [
 --task NAME     the task of the run, handed to bin/run-checks.
 --dry-run       do step 1, print what the other steps would do, and end.
 Steps; the first that fails ends the landing, and no option leaves one out:
-1 branch     nothing uncommitted, submodules included, on a topic branch that holds the newest integration branch of the own
-             remote. Both are named by a line of its own, `integration branch: <name>` or `own remote: <name>`, in
-             agent/RULES.md, CLAUDE.md or AGENTS.md, or by git's gate.main and remote.pushDefault; unnamed, they are the
-             remote's default branch and the only remote. Two names that differ, one that is not there: it stops.
+1 branch     nothing uncommitted, submodules included, on a topic branch that holds the newest integration branch. Only
+             agent/land.json, as committed there, names it and its remote: {"onto": "main", "remote": "origin"}. One that
+             is missing or that git does not know, or a git setting gate.main that differs: it stops.
 2 review     bin/code-review over the whole change. The review of the same two commits is used again, so answers fit it.
              "review": "deep" in agent/land.json: at that level, else quick.
 3 self-test  `git selftest`, then the checks of agent/land.json as committed, by bin/run-checks:
@@ -36,7 +35,6 @@ from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
 ANSWER = re.compile(r"(\S+) (.+?):(\d+) kept: (?!<why>$)(.*\S.*)")
-RULE_FILES = ("agent/RULES.md", "CLAUDE.md", "AGENTS.md")
 ENDS = [getattr(signal, s) for s in ("SIGTERM", "SIGHUP") if hasattr(signal, s)]
 pushed = []   # where the commit is, once it may be on the remote: every verdict from then on begins with it
 
@@ -101,17 +99,13 @@ def answers_in(path):
     return found
 
 
-def named(repo, what, key, value):
-    """The name of the project's `what`: git's setting `key` and each line `<what>: <name>` of the rule files; '' without any."""
-    found = {value: f"git's {key}"} if value else {}
-    for rel in RULE_FILES:
-        path = Path(repo, rel)
-        text = read(path, "the rule file") if path.is_file() and path.stat().st_size else ""
-        for m in re.finditer(rf"(?im)^[ \t]*(?:[-*][ \t]+)?{what}:[ \t]*(\S.*?)[ \t]*$", text):
-            found.setdefault(m[1], rel)
-    if len(found) > 1:
-        raise Stop(f"the {what} has two names, {' and '.join(f'{n} ({where})' for n, where in found.items())}: make them one")
-    return next(iter(found), "")
+def target(text):
+    """(branch, remote) that the text of an agent/land.json names, '' for one it does not name."""
+    try:
+        data = json.loads(text)
+        return tuple(v if isinstance(v, str) else "" for v in (data.get("onto"), data.get("remote")))
+    except (ValueError, AttributeError):
+        return "", ""
 
 
 def settings(text, valid):
@@ -120,8 +114,8 @@ def settings(text, valid):
         data = json.loads(text)
     except ValueError as e:
         raise Error(f"agent/land.json: {e}")
-    if not isinstance(data, dict) or set(data) - {"checks", "hosted", "review"} or not isinstance(data.get("checks", []), list):
-        raise Error('agent/land.json may hold only "checks", a list, "hosted" and "review"')
+    if not isinstance(data, dict) or set(data) - {"onto", "remote", "checks", "hosted", "review"} or not isinstance(data.get("checks", []), list):
+        raise Error('agent/land.json may hold only "onto", "remote", "checks", a list, "hosted" and "review"')
     if data.get("review", "quick") not in ("quick", "deep"):
         raise Error('agent/land.json: "review" is "quick" or "deep"')
     names = {"self-test", "hosted"}
@@ -222,21 +216,19 @@ def main(argv):
     dirty = git(*state)
     if dirty:
         raise Stop(f"uncommitted: {', '.join(ln.split(None, 1)[-1] for ln in dirty.splitlines()[:5])}; run: git {' '.join(state)}")
-    answers, remotes = answers_in(a.answers), git("remote").splitlines()
-    remote = named(repo, "own remote", "remote.pushDefault", asked("config", "remote.pushDefault"))
-    if not remote and len(remotes) != 1:
-        raise Stop(f"{len(remotes)} remotes, and nothing names the project's own; run: git config remote.pushDefault <name>")
-    remote = remote or remotes[0]
-    if remote not in remotes:
-        raise Stop(f"the own remote is named {remote}, and there is none of that name here; see: git remote -v")
-    main_, heads = named(repo, "integration branch", "gate.main", asked("config", "gate.main")), git("ls-remote", "--symref", remote)
-    if not main_:
-        m = re.match(r"ref: refs/heads/(\S+)\s+HEAD", heads)
-        if not m:
-            raise Error(f"{remote} names no default branch")
-        main_ = m[1]
-    if not re.search(rf"(?m)\trefs/heads/{re.escape(main_)}$", heads):
-        raise Stop(f"the integration branch is named {main_}, and {remote} has none of that name; see: git ls-remote {remote}")
+    answers, remotes, text = answers_in(a.answers), git("remote").splitlines(), asked("show", f"{tip}:agent/land.json")
+    checks, hosted, level = settings(text or "{}", runner.CHECK.fullmatch)
+    main_, remote = target(text)
+    if remote not in remotes or f"\trefs/heads/{main_}\n" not in git("ls-remote", "--heads", remote) + "\n":
+        own = remote if remote in remotes else asked("config", "remote.pushDefault") or (remotes[0] if len(remotes) == 1 else "<remote>")
+        m = re.match(r"ref: refs/heads/(\S+)\s+HEAD", asked("ls-remote", "--symref", own, "HEAD"))
+        add = json.dumps({"onto": asked("config", "gate.main") or (m[1] if m else "<branch>"), "remote": own}, ensure_ascii=False)
+        raise Stop(f'agent/land.json as committed on {topic or "HEAD"} names "onto": "{main_}", "remote": "{remote}", and git knows no such '
+                   f"branch. Put into it, beside what it holds, and commit: {add} - git's guess: look first whether CLAUDE.md, AGENTS.md "
+                   "or agent/RULES.md name another branch or remote")
+    guarded = asked("config", "gate.main")
+    if guarded not in ("", main_):
+        raise Stop(f"agent/land.json lands on {main_}, and git's gate.main guards {guarded}: make them one")
     if not topic or topic in (main_, "main", "master"):
         raise Stop(f"on {topic or 'no branch'}, not on a topic branch; run: git switch {'-c ' if topic else ''}<topic>")
     git("fetch", "-q", remote, f"+refs/heads/{main_}:refs/remotes/{remote}/{main_}")
@@ -246,10 +238,7 @@ def main(argv):
     paths = [p for p in git("diff", "--no-renames", "--ignore-submodules=none", "-z", "--name-only", base, tip).split("\0") if p]
     if not paths:
         raise Stop(f"{topic} changes nothing on {remote}/{main_}")
-    text = asked("show", f"{tip}:agent/land.json")
-    if not text and (Path(repo) / "agent" / "land.json").exists():
-        raise Error("agent/land.json is empty or not committed")
-    checks, hosted, level = settings(text or "{}", runner.CHECK.fullmatch)
+    before = target(asked("show", f"{base}:agent/land.json"))
     if hosted and not shutil.which("gh"):
         raise Error('"hosted" in agent/land.json needs the program gh')
     alias = asked("config", "alias.selftest")
@@ -257,7 +246,8 @@ def main(argv):
         raise Stop("no `git selftest` here: switch the commit gate on (bin/gate, install)")
     due = [c for c in checks if any(fnmatch.fnmatchcase(p, w) for p in paths for w in c["when"])]
     say(f"branch: OK — {topic}, {len(paths)} files on {remote}/{main_} {base[:7]}"
-        + (", agent/land.json among them" if "agent/land.json" in paths else ""))
+        + (", agent/land.json among them" if "agent/land.json" in paths else "")
+        + (f'; this change itself sets where it lands, before: "onto": "{before[0]}", "remote": "{before[1]}"' if before != (main_, remote) else ""))
     if a.dry_run:
         say(f"would run: code-review --level {level}, self-test{''.join(', ' + c['name'] for c in due)}, commit, push to {remote}/{main_}"
             + (f", hosted {hosted}" if hosted else ""))

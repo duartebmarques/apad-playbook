@@ -100,7 +100,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   names its loss, left by --safe (twice, the second changing nothing; --undo after it puts every file back), kept by
   --apply as your choice and replaced with --take; a one-character edit kept with its line suggested, a stale
   playbook path fixed, CRLF and a missing final newline kept; a changed plan refused by --plan-hash, a file with
-  uncommitted changes left for you (not so .claude/settings.local.json where git does not ignore it: the hook added,
+  uncommitted changes left for you (so .claude/settings.local.json only where git tracks it, else the hook is added,
   its other entries kept and backed up), --undo leaving a file edited after the update, apply without git, a folder never
   set up and bad arguments refused;
   its edge cases: lines in a code block, a quote and a line that only begins like a retired one untouched, a block
@@ -126,8 +126,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   and remove, hooks of the project's own untouched, partly on when another program replaces one later, off where none can run, on in a new project and not in an adopted one;
   bin/land, on a bare remote: a medium finding nobody answered, a high one, a review, self-test, due check, hook or push that
   fails each stop it with no branch moved, and so do an answer for another review, a hidden new file, a submodule at another
-  commit and a name of the integration branch or own remote that is double or not there, while prose names nothing; a landing is one commit of the tested files; a red hosted run is its
-  verdict; ended from outside, it puts the branch back and says where the commit is; the level agent/land.json names;
+  commit and an agent/land.json whose branch or remote is missing or unknown, whatever a rule file names; a target the
+  landing itself sets is said; a landing is one commit of the tested files; a red hosted run is its verdict; ended from outside, it puts the branch back and says where the commit is; the level agent/land.json names;
   bin/report-defect: SKIP and no record without PLAYBOOK_FAULT_DIR, one exact record with it (also for a product
   named in PLAYBOOK_FAULT_PRODUCT), ERROR and no record for an absolute path, drive, .., spaces, free text, a missing
   argument or folder; a crash planted in a copy of each Python tool (and the lock hook) keeps its line and exit code
@@ -5299,6 +5299,15 @@ def check_update_project(tmp):
         bdir = Path(last.rsplit("backup: ", 1)[-1])
         need((bdir / ".claude" / "settings.local.json").read_bytes() == was, "local: the file was not backed up as it stood")
         need(up_run(s, "--undo", bdir)[0] == 0 and cfg.read_bytes() == was, "local: undo did not put the file back")
+        # tracked, it is work like any other: a change to it that is not committed is left for the user
+        git(s, "add", "-f", ".claude/settings.local.json")   # the update had git ignore it here
+        commit_all(s)
+        need(not up_plan(s)[1][".claude/settings.local.json#route-gate"]["dirty"],"local: tracked and unchanged, it counts as uncommitted")
+        write(cfg, was.decode("utf-8").replace("kept", "changed"))
+        was = cfg.read_bytes()
+        h = up_plan(s)[1][".claude/settings.local.json#route-gate"]
+        need(h["dirty"] and h["for_you"] and not h["safe"], f"local: a tracked file's uncommitted change is not seen: {h}")
+        need(up_run(s, "--apply", "--safe")[0] == 0 and cfg.read_bytes() == was, "local: a tracked file with uncommitted changes was changed")
     e = age_copy("v4", tmp / "nogit", git_repo=False)
     rc, out, last = up_run(e, "--apply", "--backup", tmp / "bk")
     need(rc == 0 and (tmp / "bk" / "update.json").is_file() and (tmp / "bk" / "agent" / "PIPELINE.md").is_file(),
@@ -5380,6 +5389,7 @@ def check_update_edges(tmp):
     exe = tmp / ("agent.cmd" if os.name == "nt" else "agent")   # a program that has the event of a refused step
     write(exe, "@echo 2.1.89\r\n" if os.name == "nt" else "#!/bin/sh\necho 2.1.89\n")
     exe.chmod(0o755)
+    commit_all(d)   # without a global ignore list git tracks the file here, and the update just changed it
     with environ(CLAUDE_BIN=str(exe)):
         h = up_plan(d)[1][".claude/settings.local.json#route-gate"]
         need(h["action"] == "add" and h["safe"] and "does not see a step the agent program refused:" in h["reason"], f"edge: a hook without the event: {h}")
@@ -5712,7 +5722,7 @@ def check_land(tmp):
     write(planted, "")
     r.put("agent/review/checks.py", "import os\nprint(open(os.environ['PLANTED']).read() or 'NOTE none')\n")
     # `due` fails where web/ holds no file named good, `undue` always
-    r.put("agent/land.json", json.dumps({"checks": [{"name": "due", "command": "git ls-files --error-unmatch web/good", "when": ["web/*"]},
+    r.put("agent/land.json", json.dumps({"onto": "main", "remote": "origin", "checks": [{"name": "due", "command": "git ls-files --error-unmatch web/good", "when": ["web/*"]},
                                                     {"name": "undue", "command": "exit 9", "when": "other/*"}]}))
     r.put("app.js", "one\n")
     r.tested()
@@ -5801,13 +5811,14 @@ def check_land(tmp):
     topic("checked", "web/bad")
     out = stops("a check did not pass")
     need("due: FAIL" in out and "undue" not in out, f"the check that fits the change: {out}")
-    for bad in ('{"checks": [{"name": "a"}]}', '{"check": []}', '{"checks": [{"name": "hosted", "command": "x"}]}', '{"hosted": "../x"}', '{"review": "max"}', "no"):
+    for bad in ('{"checks": [{"name": "a"}]}', '{"check": []}', '{"checks": [{"name": "hosted", "command": "x"}]}', '{"hosted": "../x"}', '{"review": "max"}', '["onto"]', "no"):
         topic("settings", "agent/land.json", bad)
         stops("agent/land.json", code=2)
     # the level of the review: each run of the stand-in logs its spending cap, which starts at 2 for a deep one
-    topic("deep", "agent/land.json", '{"review": "deep"}')
+    topic("deep", "agent/land.json", '{"onto": "main", "remote": "origin", "review": "deep"}')
     was = len(log.read_text().split())
     rc, out, last = land()
+    need("agent/land.json among them\n" in out, f"a target that stays is called new: {out}")
     need(rc == 0 and set(log.read_text().split()[was:]) == {"2.0"}, f"a deep review: exit {rc}, {log.read_text().split()[was:]} {out or last}")
     # a new file is seen also where git is told to hide it
     topic("hidden")
@@ -5816,28 +5827,27 @@ def check_land(tmp):
     stops("uncommitted: helper.js")
     r.ok("config", "--unset", "status.showUntrackedFiles")
     (r.d / "helper.js").unlink()
-    # the names of the integration branch and the own remote: a line of its own counts, prose does not
+    # the branch and its remote: agent/land.json as the topic branch holds it names them, nothing else does
     r.ok("push", "-q", "origin", "origin/main:refs/heads/dev")
-    for said, why in (("- integration branch: gone", "is named gone, and origin has none"),
-                      ("Own remote: fork", "is named fork, and there is none")):
-        topic("names", "agent/RULES.md", f"# RULES\n{said}\n")
-        stops(why)
-    topic("names", "CLAUDE.md", "- integration branch: dev\n")
+    was = tip("dev")
+    add = 'and commit: {"onto": "main", "remote": "origin"} - git\'s guess: look first whether CLAUDE.md'
+    r.ok("checkout", "-q", "-B", "unnamed", "origin/main")
+    r.put("CLAUDE.md", "- **Integration branch:** dev\n\nFinished work is merged into **dev**, never into another branch.\n")
+    (r.d / "agent" / "land.json").unlink()
+    r.commit()
+    stops(add)
+    need(tip("dev") == was, "a name in a rule file moved a branch")
+    for text in ('{"onto": "main"}', '{"remote": "origin"}', '{"onto": "gone", "remote": "origin"}', '{"onto": "main", "remote": "fork"}'):
+        topic("names", "agent/land.json", text)
+        stops(add)
+    topic("names", "agent/land.json", '{"onto": "dev", "remote": "origin", "review": "deep"}')
     r.ok("config", "gate.main", "main")
-    stops("has two names, main (git's gate.main) and dev (CLAUDE.md)")
+    stops("agent/land.json lands on dev, and git's gate.main guards main")
     r.ok("config", "--unset", "gate.main")
-    was = tip(), tip("dev")
+    main_ = tip()
     rc, out, last = land()
-    need(rc == 0 and last.endswith("is on origin/dev") and tip() == was[0] and tip("dev^") == was[1], f"onto the branch the project names: exit {rc}, {out or last}")
-    # these name nothing: it lands on the only remote's default branch, though a remote branch has each name they hold
-    prose = ("Push only to your own remote (`upstream` is read-only).", "- The integration branch is protected.",
-             "- `dev` is the integration branch of upstream; ours is another.", "- WHEN the integration branch: dev, is red -> stop",
-             "- allowed: push to the own remote `upstream`", "The integration branch is `dev`.")
-    topic("prose", "CLAUDE.md", "\n".join(prose) + "\n")
-    r.ok("push", "-q", "origin", "origin/main:refs/heads/protected")
-    was = tip(), tip("dev")
-    rc, out, last = land()
-    need(rc == 0 and last.endswith("is on origin/main") and (tip("main^"), tip("dev")) == was, f"prose about both names: exit {rc}, {out or last}")
+    need(rc == 0 and last.endswith("is on origin/dev") and tip() == main_ and tip("dev^") == was, f"onto the branch the file names: exit {rc}, {out or last}")
+    need('agent/land.json among them; this change itself sets where it lands, before: "onto": "main", "remote": "origin"' in out, f"a new target is not named: {out}")
     # a submodule that git is told to ignore: at another commit than the tested one's tree it stops, committed it is a change
     r.ok("init", "-q", str(r.d / "dep"))
     r.ok("commit", "-q", "--allow-empty", "-m", "one", cwd=r.d / "dep")
@@ -5846,6 +5856,7 @@ def check_land(tmp):
     r.ok("config", "-f", ".gitmodules", "submodule.dep.ignore", "all")
     r.ok("checkout", "-q", "-B", "part", "origin/main")
     r.ok("add", "-f", "dep", ".gitmodules")
+    r.put("agent/land.json", '{"onto": "parts", "remote": "origin"}')
     r.commit()
     r.ok("commit", "-q", "--allow-empty", "-m", "two", cwd=r.d / "dep")
     need(not r.ok("status", "--porcelain"), "git shows the submodule, so this case proves nothing")
@@ -5854,20 +5865,19 @@ def check_land(tmp):
     r.ok("add", "-f", "dep")
     r.ok("commit", "-q", "-m", "bump")
     r.ok("push", "-q", "origin", f"{base}:refs/heads/parts")
-    r.ok("config", "gate.main", "parts")
     rc, out, last = land("--dry-run")
     need(rc == 0 and "part, 1 files on origin/parts" in out, f"a submodule's new commit alone: exit {rc}, {out or last}")
-    r.ok("config", "--unset", "gate.main")
     r.ok("checkout", "-q", "-f", "topic")
     (r.d / "dep").rename(tmp / "dep")
     topic("remotes")
     r.ok("remote", "add", "shared", (tmp / "none.git").as_posix())
-    stops("2 remotes, and nothing names the project's own")
-    r.ok("config", "remote.pushDefault", "origin")
+    r.ok("config", "remote.pushDefault", "shared")
     rc, out, last = land("--dry-run")
-    need(rc == 0, f"two remotes, one named: exit {rc}, {out or last}")
-    r.ok("remote", "remove", "shared")
+    need(rc == 0 and "on origin/main" in out, f"two remotes, git's own default the other: exit {rc}, {out or last}")
     r.ok("config", "--unset", "remote.pushDefault")
+    topic("remotes", "agent/land.json", "{}")
+    stops('and commit: {"onto": "<branch>", "remote": "<remote>"}')
+    r.ok("remote", "remove", "shared")
     # the project's own hooks hold, and a commit that is not the tested one goes nowhere
     topic("hooked")
     hook = r.d / ".git" / "hooks" / "commit-msg"
@@ -5888,12 +5898,12 @@ def check_land(tmp):
     need(land()[0] == 0, "the same change once nothing refuses it")
     if os.name != "nt":   # there a program without .exe is not started by its bare name
         for end, code in (("failure", 1), ("success", 0)):
-            topic(end, "agent/land.json", json.dumps({"hosted": "ci.yml", "checks": [{"name": end, "command": "exit 0"}]}))
+            topic(end, "agent/land.json", json.dumps({"onto": "main", "remote": "origin", "hosted": "ci.yml", "checks": [{"name": end, "command": "exit 0"}]}))
             rc, out, last = land(END=end)
             need(rc == code and tip()[:7] in last and tip("main^{tree}") == r.ok("rev-parse", f"{end}^{{tree}}")
                  and (code == 0 or "its hosted run did not pass" in last), f"a hosted run with {end}: exit {rc}, {out or last}")
         # pushed, then not judged: a file that turns up ends bin/run-checks
-        topic("unjudged", "agent/land.json", '{"hosted": "ci.yml"}')
+        topic("unjudged", "agent/land.json", '{"onto": "main", "remote": "origin", "hosted": "ci.yml"}')
         hook = far / "hooks" / "post-receive"
         write(hook, f"#!/bin/sh\necho x > '{r.d / 'late.js'}'\n")
         hook.chmod(0o755)

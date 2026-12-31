@@ -47,7 +47,7 @@ Each item has a plain reason, a level (3 = sessions here do not load the core ru
 use is off or missing, 1 = wording only), `safe` and `for_you`. Safe: it cannot lose or change the user's text and
 needs no judgement (add, replace and remove above, the hook when the settings file is a JSON object: bin/route-gate
 keeps the entries there). Not safe: a choice, a keep, an item on a file with uncommitted git changes (untracked
-included; never .claude/settings.local.json, this computer's own file). for_you: what only the user can settle: a choice not taken, a change to a file with uncommitted changes, a
+included, but for .claude/settings.local.json, this computer's own file unless git tracks it). for_you: what only the user can settle: a choice not taken, a change to a file with uncommitted changes, a
 second block line with other text, a settings file that is not JSON, a link, and a precondition (kind
 "precondition": an unfinished merge, rebase, cherry-pick or revert; another update running; a backup folder that is
 a link): while one holds, nothing is safe to do now and apply is refused.
@@ -232,7 +232,9 @@ def git_dirty(root, rels):
             continue
         if entry[0] in "RC":
             i += 1  # the rename's source path follows
-        out.add(os.path.relpath(os.path.join(top, entry[3:]), real_root).replace(os.sep, "/"))
+        rel = os.path.relpath(os.path.join(top, entry[3:]), real_root).replace(os.sep, "/")
+        if entry[:2] != "??" or rel != HOOK:  # untracked, that one is this computer's own file and no work to commit
+            out.add(rel)
     return out
 
 
@@ -761,8 +763,6 @@ class Plan:
         rels = sorted({i["path"] for i in self.items})
         self.dirty = git_dirty(self.root, rels)
         self.git = self.dirty is not None
-        if self.dirty:
-            self.dirty.discard(HOOK)  # this computer's own file, never work to commit, also where git does not ignore it
         for i in self.items:
             i["dirty"] = bool(self.dirty and i["path"] in self.dirty)
             if i["dirty"] and i["action"] in CHANGE + ("choice",):

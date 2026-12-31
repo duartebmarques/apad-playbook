@@ -1,5 +1,5 @@
 # code-review (CR)
-- CR1 WHEN you merge finished work onto the integration branch (`integration branch: <name>` in agent/RULES.md, default: main) -> run `<playbook>/bin/land --message <file>` on its topic branch: review, self-test, checks, one commit, push. Why: tests miss races, and a step done by hand gets left out.
+- CR1 WHEN you merge finished work onto the integration branch (named, with its remote, by agent/land.json alone: `{"onto": "main", "remote": "origin"}`) -> run `<playbook>/bin/land --message <file>` on its topic branch: review, self-test, checks, one commit, push. Why: tests miss races, and a step done by hand gets left out.
   Not when: a tag, or a merge it cannot do: run `<playbook>/bin/code-review <range>` first, even when tests pass.
   Check: core paths agent/RULES.md lists, default settings, a release range: `code-review --level deep` too (every landing: `"review": "deep"` in agent/land.json); `--no-model` (`PASS (checks only)`) is no review: run the model instead.
 - CR2 WHEN code-review exits 1 (FINDINGS) -> fix each high finding and run it again, or refute it in the task file's Log with file:line and why; fix each med finding or log why not (`land`: the line it prints, in its `--answers` file). Why: high findings block the merge.
