@@ -123,7 +123,7 @@ def checked(path):
 
 
 def key(e):
-    return f"{e['id']} {e['say']}"
+    return f"{e['id']} {e.get('action', 'note')} {e['say']}"[:240]  # a note already told is no hold already given
 
 
 def fires(e, tool, text):

@@ -1394,6 +1394,8 @@ def check_guard_lessons(tmp):
         rc, out, err = call(sid=sid, **more)
         need(rc == want and ("Lesson (P2): " in err and "Then repeat this step" in err) == (want == 2) and not out, f"a hold, {sid} {more}: {rc} {tail(out + err)}")
     need(call(sid="h1", now=1e6 + 3 * 3600)[0] == 2, "a hold did not hold again after 3 hours")
+    put(lesson_entry(id="P2"), lesson_entry(id="P2", tool="^Both$", action="hold"))
+    need([call(sid="h3")[0], call(sid="h3", tool="Both")[0]] == [0, 2], "a note already told took the place of a hold")
     put(lesson_entry(id="P3"), lesson_entry(id="P2", action="hold"))
     need([call(sid="h2")[0] for _ in range(3)] == [2, 0, 0], "a note on the same call let a held step run")
     # one lesson per call, in file order, the private file last; a deny first, each time
