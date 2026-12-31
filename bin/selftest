@@ -5878,6 +5878,11 @@ def check_land(tmp):
     topic("remotes", "agent/land.json", "{}")
     stops('and commit: {"onto": "<branch>", "remote": "<remote>"}')
     r.ok("remote", "remove", "shared")
+    r.ok("config", "remote.pushDefault", "gone")   # settings that outlived their remote and branch are no suggestion
+    r.ok("config", "gate.main", "gone")
+    stops('and commit: {"onto": "main", "remote": "origin"}')
+    r.ok("config", "--unset", "remote.pushDefault")
+    r.ok("config", "--unset", "gate.main")
     # the project's own hooks hold, and a commit that is not the tested one goes nowhere
     topic("hooked")
     hook = r.d / ".git" / "hooks" / "commit-msg"

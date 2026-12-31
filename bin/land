@@ -220,9 +220,12 @@ def main(argv):
     checks, hosted, level = settings(text or "{}", runner.CHECK.fullmatch)
     main_, remote = target(text)
     if remote not in remotes or f"\trefs/heads/{main_}\n" not in git("ls-remote", "--heads", remote) + "\n":
-        own = remote if remote in remotes else asked("config", "remote.pushDefault") or (remotes[0] if len(remotes) == 1 else "<remote>")
+        own = next((x for x in (remote, asked("config", "remote.pushDefault")) if x in remotes), remotes[0] if len(remotes) == 1 else "<remote>")
         m = re.match(r"ref: refs/heads/(\S+)\s+HEAD", asked("ls-remote", "--symref", own, "HEAD"))
-        add = json.dumps({"onto": asked("config", "gate.main") or (m[1] if m else "<branch>"), "remote": own}, ensure_ascii=False)
+        guess = asked("config", "gate.main")   # named only while the remote has it
+        if f"\trefs/heads/{guess}\n" not in asked("ls-remote", "--heads", own) + "\n":
+            guess = m[1] if m else "<branch>"
+        add = json.dumps({"onto": guess, "remote": own}, ensure_ascii=False)
         raise Stop(f'agent/land.json as committed on {topic or "HEAD"} names "onto": "{main_}", "remote": "{remote}", and git knows no such '
                    f"branch. Put into it, beside what it holds, and commit: {add} - git's guess: look first whether CLAUDE.md, AGENTS.md "
                    "or agent/RULES.md name another branch or remote")
