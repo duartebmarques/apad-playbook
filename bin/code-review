@@ -99,6 +99,7 @@ REFUTE_RULES = (
     "them is a valid answer.\n")
 TOOLS = ["Read", "Grep", "Glob", "Bash(git show *)", "Bash(git diff *)", "Bash(git log *)",
          "Bash(git blame *)", "Bash(git grep *)"]
+DIFF = ("diff", "--ignore-submodules=none")   # a submodule's new commit is a change, also where git is told to hide it
 MAX_INLINE_DIFF = 60_000
 # Default spending cap per reviewer call, by level: (floor, USD per 100 lines of size, ceiling); see --budget.
 CAP = {"quick": (1.0, 0.25, 5.0), "deep": (2.0, 0.40, 10.0)}
@@ -180,7 +181,7 @@ def quarter_up(usd):
 
 def diff_lines(repo, base, end):
     n = 0
-    for ln in git(repo, "diff", "--numstat", base, end).splitlines():
+    for ln in git(repo, *DIFF, "--numstat", base, end).splitlines():
         a, d = (ln.split("\t") + ["", ""])[:2]
         n += (int(a) if a.isdigit() else 0) + (int(d) if d.isdigit() else 0)   # a binary file shows - -
     return n
@@ -271,7 +272,7 @@ def review(a):
     mech, notes, errors, model_findings, refuted = [], [], [], [], []
     t0 = time.time()
     log = git(repo, "log", "--format=%h %s", *log_args)
-    files = [f for f in git(repo, "diff", "-z", "--name-only", base, end).split("\0") if f]
+    files = [f for f in git(repo, *DIFF, "-z", "--name-only", base, end).split("\0") if f]
     if not files:
         errors.append("empty range")
 
@@ -302,21 +303,21 @@ def review(a):
         prompt_file = find_prompt(repo, a.prompt)
         prompt = read(prompt_file)
         notes.append(f"NOTE prompt: {shown(prompt_file)}; model: {model or 'reviewer default'}")
-        full = git(repo, "diff", base, end)
+        full = git(repo, *DIFF, base, end)
         if budget is None:
             lines = diff_lines(repo, base, end)
             budget = sized_cap(a.level, lines, len(full.encode("utf-8")))
             cap_why = f"sized from {lines} changed lines, {len(full.encode('utf-8'))} bytes"
-        same = len(files) <= 200 and run(["git", "-C", repo, "diff", "--quiet", end, "--", *files]).returncode == 0
+        same = len(files) <= 200 and run(["git", "-C", repo, *DIFF, "--quiet", end, "--", *files]).returncode == 0
         cwd = repo
         try:
             if not same:
                 wt = tempfile.mkdtemp(prefix="code-review-")
                 git(repo, "worktree", "add", "-q", "--detach", wt, end)
                 cwd = wt
-            diff = git(repo, "diff", "--stat", base, end) + "\n"
+            diff = git(repo, *DIFF, "--stat", base, end) + "\n"
             diff += full if len(full) <= MAX_INLINE_DIFF else \
-                f"(diff {len(full)} bytes: too large to inline, read it with `git diff {base} {end} -- <file>`)\n"
+                f"(diff {len(full)} bytes: too large to inline, read it with `git {' '.join(DIFF)} {base} {end} -- <file>`)\n"
             mtxt = "\n".join(f"- {f['severity']} {f['file']}:{f['line']} {f['title']}" for f in mech) or "none"
             ctx = (f"\n\n## This review\nRange: `{rng}` (end {short}). Working directory = the code at the "
                    f"range end; use Read/Grep/Glob and read-only git (show/diff/log/blame/grep).\n"

@@ -9,8 +9,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   stays byte for byte, named with its --take; a second run changes nothing), one never
   set up merged with a near-retired line and a code block kept, a block in AGENTS.md updated there without a
   CLAUDE.md, a CLAUDE.md link to AGENTS.md kept with AGENTS.md updated;
-  bin/code-review --no-model for PASS, FINDINGS and ERROR, the default checks script, "nothing reviewed", and a
-  range with shell characters refused; with a stand-in reviewer program, the spending cap per call sized from the
+  bin/code-review --no-model for PASS, FINDINGS and ERROR, the default checks script, "nothing reviewed", a
+  range with shell characters refused, and a submodule's new commit reviewed also with `ignore = all`; with a stand-in reviewer program, the spending cap per call sized from the
   range between floor and ceiling (quick and deep) and named in the cost line, --budget overriding it, a negative or
   non-finite --budget refused, and a stop at the cap printing the cap and the --budget to rerun with;
   bin/lock: take, BUSY, release (only your own), a stale lock raced by 12 takers, many rounds of takers with pauses
@@ -100,7 +100,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   names its loss, left by --safe (twice, the second changing nothing; --undo after it puts every file back), kept by
   --apply as your choice and replaced with --take; a one-character edit kept with its line suggested, a stale
   playbook path fixed, CRLF and a missing final newline kept; a changed plan refused by --plan-hash, a file with
-  uncommitted changes left for you, --undo leaving a file edited after the update, apply without git, a folder never
+  uncommitted changes left for you (not so .claude/settings.local.json where git does not ignore it: the hook added,
+  its other entries kept and backed up), --undo leaving a file edited after the update, apply without git, a folder never
   set up and bad arguments refused;
   its edge cases: lines in a code block, a quote and a line that only begins like a retired one untouched, a block
   line extended by the user `same` (and A4 passes), a dashed second copy removed when the same and kept when not,
@@ -416,15 +417,41 @@ def check_code_review(tmp):
     need(rc == 1 and out.startswith("REVIEW: FINDINGS 1"), f"default checks.py: exit {rc}, {tail(out + err)}")
     st = git(d, "status", "--porcelain")
     need(not st.strip(), f"a review report made the tree dirty: {tail(st)}")
+    # a submodule that git is told to ignore: its new commit alone is no empty range, and beside other work the reviewer sees it
+    dep = d / "dep"
+    git(tmp, "init", "-q", dep)
+    git(dep, "commit", "-q", "--allow-empty", "-m", "test: one")
+    write(d / ".gitmodules", '[submodule "dep"]\n\tpath = dep\n\turl = ./dep\n\tignore = all\n')
+    git(d, "add", "-f", ".gitmodules", "dep")
+    git(d, "commit", "-q", "-m", "test: a submodule")
+    git(dep, "commit", "-q", "--allow-empty", "-m", "test: two")
+    git(d, "add", "-f", "dep")
+    git(d, "commit", "-q", "-m", "test: its new commit")
+    need(not git(d, "diff", "--name-only", "HEAD~1", "HEAD").strip(), "git shows the submodule, so this case proves nothing")
+    rc, out, err = run(base + ["--checks", f'"{sys.executable}" "{chk}" pass'], env=env)
+    need(rc == 0 and out.startswith("REVIEW: PASS"), f"a submodule's new commit alone: exit {rc}, {tail(out + err)}")
+    git(dep, "commit", "-q", "--allow-empty", "-m", "test: three")
+    write(d / "a.txt", "one\ntwo\nthree\n")
+    git(d, "add", "-f", "dep", "a.txt")
+    git(d, "commit", "-q", "-m", "test: both")
+    log = tmp / "review.log"
+    rc, out, err = run(base[:-1] + ["--checks", f'"{sys.executable}" "{chk}" pass'],
+                       env={**env, "CLAUDE_BIN": str(standin_reviewer(tmp)), "STANDIN_LOG": str(log), "STANDIN_MODE": "ok"})
+    prompt = Path(f"{log}.prompt").read_text(encoding="utf-8") if rc == 0 else ""
+    now = git(dep, "rev-parse", "HEAD").strip()
+    need(f"+Subproject commit {now}" in prompt and "+three" in prompt,
+         f"the reviewer is not shown a submodule's new commit: exit {rc}, {tail(out + err)}")
 
 
 STANDIN_REVIEWER = r'''import json, os, sys
 # stand-in for the reviewer program: records the cap it was given, answers like the program does
 argv = sys.argv[1:]
 cap = argv[argv.index("--max-budget-usd") + 1]
-sys.stdin.read()
+prompt = sys.stdin.buffer.read()
 with open(os.environ["STANDIN_LOG"], "a", encoding="utf-8") as f:
     f.write(cap + "\n")
+with open(os.environ["STANDIN_LOG"] + ".prompt", "wb") as f:
+    f.write(prompt)
 base = {"type": "result", "total_cost_usd": 0.01, "num_turns": 2, "session_id": "s",
         "usage": {"input_tokens": 10, "output_tokens": 5}}
 if os.environ.get("STANDIN_MODE") == "cap":   # the documented result of a stop at the cap: no answer in it
@@ -5252,6 +5279,26 @@ def check_update_project(tmp):
     need(pipe.read_text(encoding="utf-8").endswith("- `api/` -> reviewer\n"), "v4: undo overwrote a later edit")
     need(not (d / ".claude" / "settings.local.json").exists(), "v4: undo left the hook file it added")
     need((bdir.parent / ".gitignore").read_text(encoding="utf-8") == "*\n", "v4: the backup folder is not git-ignored")
+    # the settings file of this computer alone, where no ignore list names it: no uncommitted work, its entries kept and backed up
+    (tmp / "no-config").mkdir()
+    write(tmp / "empty-gitconfig", "")
+    with environ(GIT_CONFIG_GLOBAL=str(tmp / "empty-gitconfig"), XDG_CONFIG_HOME=str(tmp / "no-config")):
+        s = age_copy("v4", tmp / "local")
+        cfg = s / ".claude" / "settings.local.json"
+        other = {"matcher": "Write", "hooks": [{"type": "command", "command": "other-program --check"}]}
+        write(cfg, json.dumps({"env": {"OTHER_VALUE": "kept"}, "hooks": {"PreToolUse": [other], "Notification": [other]}}))
+        was = cfg.read_bytes()
+        need("settings.local.json" in git(s, "status", "--porcelain", "--untracked-files=all"), "local: git ignores the file, so this case proves nothing")
+        h = up_plan(s)[1][".claude/settings.local.json#route-gate"]
+        need(h["action"] == "add" and h["safe"] and not h["dirty"] and not h["for_you"], f"local: the hook is not offered: {h}")
+        rc, out, last = up_run(s, "--apply", "--safe")
+        got = json.loads(cfg.read_text(encoding="utf-8"))
+        need(rc == 0 and "0 left for you" in last and "route-gate" in json.dumps(got["hooks"]), f"local: apply exit {rc}: {last}")
+        need(got["env"] == {"OTHER_VALUE": "kept"} and other in got["hooks"]["PreToolUse"] and got["hooks"]["Notification"] == [other],
+             f"local: an entry of the user is lost: {got}")
+        bdir = Path(last.rsplit("backup: ", 1)[-1])
+        need((bdir / ".claude" / "settings.local.json").read_bytes() == was, "local: the file was not backed up as it stood")
+        need(up_run(s, "--undo", bdir)[0] == 0 and cfg.read_bytes() == was, "local: undo did not put the file back")
     e = age_copy("v4", tmp / "nogit", git_repo=False)
     rc, out, last = up_run(e, "--apply", "--backup", tmp / "bk")
     need(rc == 0 and (tmp / "bk" / "update.json").is_file() and (tmp / "bk" / "agent" / "PIPELINE.md").is_file(),
