@@ -38,6 +38,9 @@ you stop what an ended session left.
 A program that hosts a live session, such as a terminal multiplexer, is tagged `hosts a live session, leave it` before
 either tag: among the processes under it is a harness that a later process names in CLAUDE_PID, or one with the program
 name of this session's root (unless that is an interpreter such as node, which may run anything).
+A process started with PLAYBOOK_ENDS_WITH=<pid> in its environment, such as a test's guard, is left out in any scope while
+that process runs. It is listed as ever once that is gone or its id belongs to a process that started later, and when the id is
+its own or a harness's (the session's root, what that runs under, one named in CLAUDE_PID). Linux only: see the next lines.
 On Windows no environment can be read: only servers of the tools in SELF_STARTING are listed, whatever their age, as
 `detached server, session unknown`; it may be another session's or the user's own.
 Still not seen: on Linux a daemon started with a cleaned environment, by a harness that sets no CLAUDE_PID, or through
@@ -49,7 +52,8 @@ line): it sees the user's own processes with their command lines, not other user
 rights), and a loop inside one Git Bash process shows as that bash.exe; a PowerShell loop is listed by its command
 line. When it sees no shell process with a command line at all (not even its caller's), it prints BLIND, never OK.
 Other systems: ERROR. PLAYBOOK_STRAYS_TABLE=<json file> replaces the process table ({"system": "nt"|"linux",
-"procs": [[pid, ppid, name, start epoch seconds, command line or list of arguments, CLAUDE_PID if any], ...],
+"procs": [[pid, ppid, name, start epoch seconds, command line or list of arguments, CLAUDE_PID if any,
+PLAYBOOK_ENDS_WITH if any], ...],
 "temp": [temp folder, ...], "delay": seconds the read takes}): for the self-test only. Ages count to the moment the
 table read starts, not to its end: the Windows query takes seconds, and a process that started just before it must not
 age by the query's own time. Standard library only.
@@ -116,14 +120,29 @@ def linux_table():
     return procs
 
 
-def linux_owner(pid):
-    """The harness process this process says it was started under, None when it names none or cannot be read."""
+def linux_named(pid, variable):
+    """The process id this process's environment holds in `variable`, None when it holds none or cannot be read."""
     try:
         with open(f"/proc/{pid}/environ", "rb") as f:
-            m = re.search(rb"(?:^|\0)CLAUDE_PID=(\d+)(?:\0|$)", f.read())
+            m = re.search(rb"(?:^|\0)" + variable + rb"=(\d{1,10})(?:\0|$)", f.read())
     except OSError:
         return None
     return int(m.group(1)) if m else None
+
+
+def linux_owner(pid):
+    """The harness process this process says it was started under, or None."""
+    return linux_named(pid, b"CLAUDE_PID")
+
+
+def linux_ends_with(pid):
+    """The running process this process says it ends with, or None: one that ended and is not yet waited for runs no more."""
+    other = linux_named(pid, b"PLAYBOOK_ENDS_WITH")
+    try:
+        with open(f"/proc/{other}/stat", "rb") as f:
+            return None if f.read().rsplit(b")", 1)[1].split()[0] in (b"Z", b"X") else other
+    except (OSError, IndexError):
+        return None
 
 
 def windows_table(limit):
@@ -151,7 +170,8 @@ def system_name():
 
 
 def table(limit=120):
-    """(system, the processes, the temp folders, a function: process id -> the harness it was started under or None).
+    """(system, the processes, the temp folders, a function: process id -> the harness it was started under or None,
+    a function: process id -> the process it says it ends with or None).
     `limit`: the seconds the Windows query may take."""
     fake = os.environ.get("PLAYBOOK_STRAYS_TABLE")
     if fake:
@@ -160,12 +180,12 @@ def table(limit=120):
         time.sleep(float(t.get("delay", 0)))  # stands in for a slow process query
         split = windows_args if t["system"] == "nt" else lambda c: [c]
         procs = {int(p): (int(q), str(n), float(st), c if isinstance(c, list) else split(c)) for p, q, n, st, c, *_ in t["procs"]}
-        return t["system"], procs, t.get("temp", []), {r[0]: r[5] for r in t["procs"] if len(r) > 5}.get
+        return t["system"], procs, t.get("temp", []), *({r[0]: r[i] for r in t["procs"] if len(r) > i}.get for i in (5, 6))
     temp = [tempfile.gettempdir(), os.path.realpath(tempfile.gettempdir())]  # on Windows the first may be a short name
     if sys.platform.startswith("linux"):
-        return "linux", linux_table(), temp + ["/tmp", "/var/tmp"], linux_owner
+        return "linux", linux_table(), temp + ["/tmp", "/var/tmp"], linux_owner, linux_ends_with
     if os.name == "nt":
-        return "nt", windows_table(limit), temp, lambda pid: None
+        return "nt", windows_table(limit), temp, lambda pid: None, lambda pid: None
     raise OSError(f"no process table reader for {sys.platform} (Linux and Windows only)")
 
 
@@ -269,9 +289,9 @@ def waits_on(cmdline):
     return text if len(text) <= 120 else text[:117] + "..."
 
 
-def strays(procs, root, min_age_s, me, now, system, in_temp, servers, owner):
+def strays(procs, root, min_age_s, me, now, system, in_temp, servers, owner, ends_with):
     """(scope, [(pid, age, tag)]). `in_temp`: process id -> the temp folder it names; `servers`: the process ids of
-    known self-starting servers (Windows); `owner`: see table()."""
+    known self-starting servers (Windows); `owner`, `ends_with`: see table()."""
     chain, pid = set(), me
     while pid in procs and pid not in chain:
         chain.add(pid)
@@ -337,7 +357,16 @@ def strays(procs, root, min_age_s, me, now, system, in_temp, servers, owner):
             tag += f"orphan {in_temp[p]}  "
         if tag:
             found[p] = found.get(p) or tag
-    rows = [(p, now - procs[p][2], tag) for p, tag in found.items() if p in any_age or now - procs[p][2] >= min_age_s]
+    above, pid = set(), root  # this session's root and what that runs under
+    while pid in procs and pid not in above:
+        above.add(pid)
+        pid = procs[pid][0]
+
+    def guards(p):
+        other = ends_with(p)
+        return other in procs and other != p and other not in live | above and procs[other][2] <= procs[p][2]
+    rows = [(p, now - procs[p][2], tag) for p, tag in found.items()
+            if (p in any_age or now - procs[p][2] >= min_age_s) and not guards(p)]
     return scope, sorted(rows, key=lambda r: -r[1])
 
 
@@ -349,14 +378,14 @@ def age_text(s):
 def look(root=None, min_age=MIN_AGE, limit=120):
     """(system, the processes with their command line as one text and then as arguments, scope, the rows of strays())."""
     now = time.time()  # the snapshot's moment: before the read, which takes seconds on Windows
-    system, procs, temp, owner = table(limit)
+    system, procs, temp, owner, ends_with = table(limit)
     in_temp = {p: t for p, t in ((p, temp_folder(v[3], temp, system)) for p, v in procs.items()) if t}
     servers = {p for p, v in procs.items() if system == "nt" and self_started(v[3])}
     procs = {p: (q, n, st, " ".join(argv), argv) for p, (q, n, st, argv) in procs.items()}
     me = os.getpid()
     if root is None:
         root = find_root(procs, me)
-    scope, rows = strays(procs, root, min_age * 60, me, now, system, in_temp, servers, owner)
+    scope, rows = strays(procs, root, min_age * 60, me, now, system, in_temp, servers, owner, ends_with)
     return system, procs, scope, rows
 
 

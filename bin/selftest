@@ -38,7 +38,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   a project's agent/guards.json: its rows refuse or note a command, a variable or a written file, loosen no generic row;
   17 broken files each told once, with the generic and the valid rows still in force; --rows;
   its lessons (agent/lessons.json, agent/private/lessons.json, bin/route-gate-lessons): a note on any tool's call told once, again
-  after 3 hours and to each helper, a deny every time, a guard row or a route first, the private file found from a worktree,
+  after 3 hours and to each helper, one for the main session alone at no helper, a deny every time, a guard row or a route first, the private file found from a worktree,
   each fault of a file or an entry told once beside the call, or with a refusal, a pattern that never ends cut off and left out, also
   beside another call, with a guard's note and the record of a helper's start kept, and
   --lessons with its exit codes; nothing loaded in a project without such a file;
@@ -68,7 +68,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   a program left behind (its parent ended, its profile or state folder in the temp folder) is listed, one of the user's,
   of a live parent or of another live session is not; a server that detached itself is listed as this session's at any
   age, as an ended session's (also when the harness's process id was reused), not as another live session's,
-  nor is a harness that still runs, unless this session started it; on Windows
+  nor is a harness that still runs, unless this session started it; one that names a running test in PLAYBOOK_ENDS_WITH is
+  listed only once that test is gone, and always when it names a harness, itself or a reused process id; on Windows
   a known tool's server is listed as of an unknown session;
   bin/brief: each profile's `Gets` fields known to it, filled in from labels, sections and a git range, each missing one
   named, one of several steps with its own done-when, the report beside the tasks and never an existing file, wrong usage refused;
@@ -1342,6 +1343,7 @@ LESSON_FAULTS = [  # (entry, words its fault holds)
     (lesson_entry(**{"except": "*"}), "'except' that is no regular"), (lesson_entry(host="("), "'host' that is no regular"), (lesson_entry(host=1), "needs 'host'"),
     (lesson_entry(say=None), "needs 'say'"), (lesson_entry(say="a\nb"), "needs 'say'"), (lesson_entry(say="a\u001b[2Jb"), "needs 'say'"),
     (lesson_entry(say="a\u2028b"), "needs 'say'"), (lesson_entry(say="x" * 201), "needs 'say'"), (lesson_entry(action="ask"), "an 'action' of note, hold or deny"),
+    (lesson_entry(**{"for": "all"}), "a 'for' of main"), (lesson_entry(**{"for": "helper"}), "needs 'for'"), (lesson_entry(**{"for": ["main"]}), "needs 'for'"),
     (lesson_entry(action="allow"), "needs 'action'"), (lesson_entry(miss=None), "needs 'miss'"), (lesson_entry(miss=[]), "needs 'miss'"),
     (lesson_entry(miss=[{"tool": "Bash"}]), "needs 'miss'"), (lesson_entry(miss=[{"tool": "Bash", "text": "x", "why": "y"}]), "needs 'miss'"), (lesson_entry(miss=[{"tool": "Bash", "text": "x"}] * 5), "needs 'miss'"),
     (lesson_entry(fine=None), "needs 'fine'"), (lesson_entry(fine=[{"tool": "Bash", "text": 1}]), "needs 'fine'")]
@@ -1398,6 +1400,14 @@ def check_guard_lessons(tmp):
     need([call(sid="h3")[0], call(sid="h3", tool="Both")[0]] == [0, 2], "a note already told took the place of a hold")
     put(lesson_entry(id="P3"), lesson_entry(id="P2", action="hold"))
     need([call(sid="h2")[0] for _ in range(3)] == [2, 0, 0], "a note on the same call let a held step run")
+    # an entry for the main session alone: never at a helper, of a role or not; its neighbour without the field still is
+    for action, want in (("note", 0), ("hold", 2), ("deny", 2)):
+        put(lesson_entry(id="P2", action=action, **{"for": "main"}), lesson_entry(id="P3", tool="^Both$"))
+        for more in ({"agent_id": "a1"}, {"agent_id": "a2", "agent_type": "qa"}):
+            quiet(call(sid=f"m-{action}", **more), f"a {action} for the main session, {more}")
+        need(call(tool="Both", sid=f"m-{action}", agent_id="a1")[1].startswith("note Lesson (P3)"), "an entry without `for` missed a helper")
+        got = call(sid=f"m-{action}")
+        need(got[0] == want and "Lesson (P2): " in got[1] + got[2], f"a {action} for the main session, in it: {got}")
     # one lesson per call, in file order, the private file last; a deny first, each time
     put(lesson_entry(id="P6"), lesson_entry(id="P7"))
     put(lesson_entry(id="P8"), lesson_entry(id="P9", tool="^Stop$", action="deny"), to=private)
@@ -4121,7 +4131,7 @@ def check_strays(tmp):
         # what depends on this tool's own callers, on other harnesses or on the root: the function itself, tool = 50
         hosts = "hosts a live session, leave it"
         look, loop_30 = load_module("strays").strays, [30, 5, "bash", now - 900, "bash -c until [ -f x ]; do sleep 5; done"]
-        tool = [50, 10, "python3", now, "strays"]
+        tool, test = [50, 10, "python3", now, "strays"], [60, 5, "node", now - 900, "node"]
         for what, root, want, procs in (
                 ("a loop of the live session this one runs under", 10, [],
                  [reaper, other, [10, 40, "harness", now - 8000, "harness"], tool, loop_30 + [40]]),
@@ -4139,9 +4149,26 @@ def check_strays(tmp):
                  [reaper, session, tool, [30, 5, "tmux", now - 900, "tmux", 77], [31, 30, "agent", now - 800, "agent"], [32, 31, "x", now - 5, "x", 31]]),
                 ("a root that is an interpreter", 10, [(30, mine)],
                  [reaper, [10, 5, "node", now - 9000, "node"], tool, [30, 5, "serve", now - 5, "serve", 10], [31, 30, "node", now - 5, "node"]]),
-                ("the root is another user's", 10, [(30, mine)], [reaper, tool, [30, 5, "adb", now - 5, "adb", 10]])):
+                ("the root is another user's", 10, [(30, mine)], [reaper, tool, [30, 5, "adb", now - 5, "adb", 10]]),
+                # the seventh value: the process it says it ends with
+                ("a guard, its test runs", 10, [], [reaper, session, tool, test, [30, 5, "sh", now - 800, "sh", 10, 60], [31, 30, "sleep", now - 700, "sleep", 10, 60]]),
+                ("a guard as old as its test", 10, [], [reaper, session, tool, test, [30, 5, "sh", now - 900, "sh", 10, 60]]),
+                ("a guard's loop below the session's shell", 10, [], [reaper, session, tool, test, [61, 10, "bash", now - 300, "bash"], [30, 61, *loop_30[2:], None, 60]]),
+                ("a guard, its test of a live session it started", 10, [],
+                 [reaper, session, tool, test, [62, 60, "harness", now - 850, "harness", 10], [30, 5, "sh", now - 800, "sh", 10, 60]]),
+                ("a guard, its test gone", 10, [(30, mine)], [reaper, session, tool, [30, 5, "sh", now - 800, "sh", 10, 60]]),
+                ("a guard, its test's id reused", 10, [(30, mine)], [reaper, session, tool, test, [30, 5, "sh", now - 901, "sh", 10, 60]]),
+                ("a guard of an ended session, its test gone", 10, [(30, ended)], [reaper, session, tool, [30, 5, "sh", now - 800, "sh", 77, 60]]),
+                ("a server that ends with the session", 10, [(30, mine)], [reaper, session, tool, [30, 5, "sh", now - 800, "sh", 10, 10]]),
+                ("one that ends with what the session runs under", 10, [(30, mine)],
+                 [reaper, [9, 5, "term", now - 9500, "term"], [10, 9, "harness", now - 9000, "harness"], tool, [30, 5, "sh", now - 800, "sh", 10, 9]]),
+                ("one that ends with another session", 10, [(30, mine)],
+                 [reaper, session, tool, other, [41, 40, "x", now - 50, "x", 40], [30, 5, "sh", now - 800, "sh", 10, 40]]),
+                ("one that ends with another session that has started nothing", 10, [(30, mine)], [reaper, session, tool, other, [30, 5, "sh", now - 800, "sh", 10, 40]]),
+                ("one that ends with itself", 10, [(30, mine)], [reaper, session, tool, [30, 5, "sh", now - 800, "sh", 10, 30]])):
             table, owners = {q[0]: tuple(q[1:5]) for q in procs}, {q[0]: q[5] for q in procs if len(q) > 5}
-            rows = look(table, None if root == 5 else root, 600, 50, now, "linux", {}, set(), owners.get)[1]
+            ends = {q[0]: q[6] for q in procs if len(q) > 6}
+            rows = look(table, None if root == 5 else root, 600, 50, now, "linux", {}, set(), owners.get, ends.get)[1]
             rows = [(pid, tag.strip()) for pid, _, tag in rows]
             need([(p, t if t.split("  ")[-1] in (mine, ended) else "") for p, t in rows if p == 30] == want and len(rows) == len(want), f"{what}: want {want}, got {rows}")
         # the same with real processes; what a live program says it belongs to is read on Linux only
@@ -4167,6 +4194,25 @@ def check_strays(tmp):
                 seen = {int(x.split()[0]): x.split("  ")[2] for x in out.splitlines()[:-1]}
                 need(rc == 1 and {p: seen[p] for p in left[-2:] if p in seen} == want,
                      f"detached servers {left[-2:]}, limit {limit}: exit {rc}, {tail(out + err, 900)}")
+            # one that names a running test: left out until that test has ended, waited for by its parent or not; no number: told
+            test = subprocess.Popen([sys.executable, "-c", "input()"], **dict(quiet, stdin=subprocess.PIPE))
+            try:
+                for ends in (test.pid, "9" * 5000):
+                    rc, out, err = run([sys.executable, "-c", detach, "standin-guard"], env={"CLAUDE_PID": str(os.getpid()), "PLAYBOOK_ENDS_WITH": str(ends)})
+                    need(rc == 0, f"the stand-in did not start: {tail(err)}")
+                    left.append(int(out))
+                for state, want in (("runs", left[-1:]), ("ended, not waited for", left[-2:]), ("gone", left[-2:])):
+                    if state == "ended, not waited for":
+                        test.stdin.close()
+                        os.waitid(os.P_PID, test.pid, os.WEXITED | os.WNOWAIT)
+                    elif state == "gone":
+                        test.wait(timeout=30)
+                    rc, out, err = py("strays", "--root", os.getpid(), timeout=150)
+                    seen = [int(x.split()[0]) for x in out.splitlines()[:-1] if mine in x]
+                    need(rc == 1 and sorted(set(seen) & set(left[-2:])) == sorted(want), f"a guard, its test {state}: want {want}, exit {rc}, {tail(out + err, 900)}")
+            finally:
+                test.kill()
+                test.wait(timeout=30)
     finally:
         for pid in left:
             with contextlib.suppress(OSError):

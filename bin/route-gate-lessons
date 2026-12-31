@@ -5,7 +5,7 @@ comes with the call itself. route-gate loads this only in a project with one of 
 agent/lessons.json (tracked) and agent/private/lessons.json (git-ignored; a linked worktree without one, of a submodule too,
 uses the main checkout's, found through git's own files). They are read from the working tree alone, and add restrictions only.
   {"lessons": [{"id": "P7", "tool": "^Bash$", "pattern": "^make deploy", "except": "--dry-run", "host": "^build",
-                "say": "Run the dry run first: a deploy cannot be taken back.", "action": "note",
+                "say": "Run the dry run first: a deploy cannot be taken back.", "action": "note", "for": "main",
                 "miss": [{"tool": "Bash", "text": "make deploy"}], "fine": [{"tool": "Bash", "text": "make test"}]}]}
 id       the rule it belongs to (P7, CO12); several entries may share one
 tool     a pattern of the tool's name
@@ -16,8 +16,10 @@ host     optional, a pattern of this computer's name, capitals ignored: the entr
 say      one line of at most 200 characters; start it with what to do
 action   note (default): the call runs and the agent gets `Lesson (<id>): <say>`; hold: refused once with that text, the repeat
          runs (a weaker model overlooks a note that comes with a call that worked); deny: refused each time
+for      optional, only "main": the entry acts in the session the user talks to alone, never on a helper's call (one with an
+         `agent_id`), such as one that tells the coordinator what a role is there to do. Left out: on every call
 miss     1 to 4 real calls the entry must fire on; fine: 1 to 4 harmless neighbours it must pass. `route-gate --lessons`
-         replays both, whatever `host` says.
+         replays both, whatever `host` and `for` say.
 A note is told, and a hold refuses, once per session and helper and again after 3 hours, since a summary may have dropped it: the time is kept
 in the session's state file. At most one lesson per call, a deny before a hold before a note, else in file order, the private file last.
 A guard row or a route that acts on the call goes first, and a note waits for the next such call; only a guard's own note does not
@@ -44,7 +46,7 @@ MAX_ENTRIES = 40
 MAX_TEXT = 8000
 AGAIN = 3 * 3600
 TEXTS = {"id": 6, "tool": 200, "say": 200}  # max length
-OPTIONAL = {"pattern": 500, "except": 500, "host": 200, "action": 4}
+OPTIONAL = {"pattern": 500, "except": 500, "host": 200, "action": 4, "for": 4}
 CASES = ("miss", "fine")
 PATTERNS = ("tool", "pattern", "except", "host")
 
@@ -66,6 +68,8 @@ def entry_fault(e):
         return "needs an 'id' such as P1 or CO6"
     if e.get("action", "note") not in ("note", "hold", "deny"):
         return "needs an 'action' of note, hold or deny"
+    if e.get("for", "main") != "main":
+        return "needs a 'for' of main, or none"
     for k in CASES:
         v = e.get(k)
         if not isinstance(v, list) or not 1 <= len(v) <= 4 or not all(
@@ -231,6 +235,8 @@ def judge(call, tool, inp, files, deny_only):
                 mine["faults"].append(f"{name} {fault}")
                 faults.append(f"{name} {fault}: fix it (check: {gate.interpreter()} {os.path.join(gate.PLAYBOOK, 'bin', 'route-gate')} --lessons "
                               "<project folder>). Its valid entries stay in force.")
+    if call.get("agent_id"):
+        entries = [e for e in entries if "for" not in e]
     late = [] if deny_only else [k for k in slow if k not in mine.get("late", [])]
     if late:
         faults += [f"Lesson {k.split(' ')[0]}: its pattern took over {seconds():g} seconds, so that call ran unlooked at and the entry sits "
