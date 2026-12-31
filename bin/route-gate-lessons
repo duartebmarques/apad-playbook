@@ -19,9 +19,9 @@ action   note (default): the call runs and the agent gets `Lesson (<id>): <say>`
 miss     1 to 4 real calls the entry must fire on; fine: 1 to 4 harmless neighbours it must pass. `route-gate --lessons`
          replays both, whatever `host` says.
 A note is told, and a hold refuses, once per session and helper and again after 3 hours, since a summary may have dropped it: the time is kept
-in the session's state file. At most one lesson per call, a deny before a note, else in file order, the private file last.
+in the session's state file. At most one lesson per call, a deny before a hold before a note, else in file order, the private file last.
 A guard row or a route that acts on the call goes first, and a note waits for the next such call; only a guard's own note does not
-keep a deny lesson from refusing. Each lesson that acts is counted like a guard row (bin/breaches).
+keep a deny or a hold from refusing. Each lesson that acts is counted like a guard row (bin/breaches).
 A broken file or entry is told once per session, beside the call or with its refusal by a valid entry; it stops no call and
 guards nothing, the valid entries stay in force.
 A pattern sees the first 8,000 characters of a call. All patterns of one call together have 2 seconds
@@ -246,9 +246,9 @@ def judge(call, tool, inp, files, deny_only):
         return kept[0]
     act = None
     denies = [e for e in entries if e.get("action") == "deny"]
-    notes = [] if deny_only or not state else [e for e in entries if e.get("action") != "deny" and not (
+    once = [] if not state else [e for e in entries if e.get("action") != "deny" and not (
         isinstance(told.get(key(e)), (int, float)) and 0 <= now - told[key(e)] < AGAIN)]
-    due = [e for e in denies + notes if key(e) not in slow]
+    due = [e for e in denies + [e for e in once if e.get("action") == "hold"] + ([] if deny_only else [e for e in once if e.get("action") != "hold"]) if key(e) not in slow]
     if due:
         with Watched(trying) as watch:
             for e in due:

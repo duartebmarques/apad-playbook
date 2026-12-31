@@ -1394,6 +1394,8 @@ def check_guard_lessons(tmp):
         rc, out, err = call(sid=sid, **more)
         need(rc == want and ("Lesson (P2): " in err and "Then repeat this step" in err) == (want == 2) and not out, f"a hold, {sid} {more}: {rc} {tail(out + err)}")
     need(call(sid="h1", now=1e6 + 3 * 3600)[0] == 2, "a hold did not hold again after 3 hours")
+    put(lesson_entry(id="P3"), lesson_entry(id="P2", action="hold"))
+    need([call(sid="h2")[0] for _ in range(3)] == [2, 0, 0], "a note on the same call let a held step run")
     # one lesson per call, in file order, the private file last; a deny first, each time
     put(lesson_entry(id="P6"), lesson_entry(id="P7"))
     put(lesson_entry(id="P8"), lesson_entry(id="P9", tool="^Stop$", action="deny"), to=private)
@@ -1422,6 +1424,9 @@ def check_guard_lessons(tmp):
     need(rc == 2 and "testing-and-evidence" in err and "Lesson" not in said + err, f"a route did not go first: {rc} {said!r} {tail(err)}")
     need(call("pytest -q", "Bash", sid="w")[1].startswith("note Lesson (P2)"), "the note did not wait for the next call")
     need(call("noted twice", "Bash", sid="w")[::2] == (2, "Lesson (P3): Ask the other session first.\n"), "a guard's note let a refused call through")
+    put(lesson_entry(id="P3", tool="^Bash$", pattern="noted", action="hold"))
+    need([call("noted once", "Bash", sid="hw", cwd=proj)[0] for _ in range(2)] == [2, 0], "a guard's note let a held step run")
+    put(lesson_entry(id="P2", tool="^Bash$", pattern="noted|refused|pytest|push"), lesson_entry(id="P3", tool="^Bash$", pattern="noted twice|push -f", action="deny"))
     need(call("git push -f origin topic", "Bash", sid="w")[1].startswith("ask Ask the user (CO6"), "a lesson took the place of a question")
     (proj / "agent" / "guards.json").unlink()
     # faults: told once beside the call, the valid entries in force, the generic rows too
