@@ -3446,6 +3446,17 @@ def check_record_hook(tmp):
     for args in (["show"], ["show", "gone"], ["frob"], ["--frob"], ["show", "demo", "--none"], ["--project", tmp / "gone"], ["--project", tmp]):
         rc, out, _ = py("record", *args, cwd=r.d)
         need(rc == 2 and last_line(out).startswith("record: ERROR — "), f"{args}: exit {rc}, {tail(out)}")
+    # a state that another call is replacing (Windows refuses it for a moment) is read again, never taken for none
+    held, state, tries = load_module("route-gate"), tmp / "held.json", []
+    write(state, '{"read": [], "told": ["x"]}')
+
+    def refused_twice(*args, **more):
+        tries.append(args)
+        if len(tries) < 3:
+            raise PermissionError(13, "in use")
+        return open(*args, **more)
+    held.open = refused_twice
+    need(held.read_state(str(state))["told"] == ["x"] and len(tries) == 3, f"a state in use: read {len(tries)} times")
     # 20 at once lose no line: 10 starts, and the first calls of 10 other helpers; 10 first calls of one helper are one start
     n, calls = len(r.lines()), []
     try:

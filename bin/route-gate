@@ -1796,11 +1796,16 @@ def state_file(call, aid=""):
 
 
 def read_state(path):
-    try:
-        with open(path) as f:
-            return json.load(f)
-    except Exception:
-        return {"read": [], "told": []}
+    for left in range(50, -1, -1):
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except PermissionError:   # Windows, while another call replaces it: no empty state, or all is told once more
+            if not left:
+                raise
+            time.sleep(0.01)
+        except Exception:
+            return {"read": [], "told": []}
 
 
 def keep_state(path, st):
