@@ -21,6 +21,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   opened, never an unrouted step; each helper is told and reads for itself, apart from the coordinator and
   from other helpers; --install keeps the settings' mode and entries, adds the end of a helper and of a turn where the hook is on already, reads a byte order mark and names a wrong `hooks`; a notebook edit counts as a code edit; the first code edit of a session is held once naming the coordinator, never
   in a helper or for a state file, doc or the playbook; a broken call is allowed;
+  a step the agent program refused (its event PermissionDenied): told once at the next call with the reason, to the session or
+  helper it befell, never beside a question, nothing of the call kept, nothing let through; --install sets the event by version;
   the end of a turn (bin/route-gate on Stop, from stand-in process tables and one real detached process): a row of bin/strays
   for a server left running is told once, a second one alone, one with a process id used again anew; nothing without such a
   row, for another live session's, in a turn a hook already held, at a helper's end, on an error, a timeout or a state
@@ -860,6 +862,62 @@ def check_route_gate_install(tmp):
     need(ex.read_bytes() == b"own-line\n.claude/settings.local.json\n" and os.listdir(ex.parent).count("exclude") == 1 and not list(ex.parent.glob("exclude.*")), f"install: the exclude file: {ex.read_bytes()!r}")
     need(rc == 0 and out.startswith("route-gate: already on") and seen() == "",
          f"install: on already, the line missing: exit {rc} {tail(out)}; git shows {tail(seen())}")
+
+
+def check_refusal(tmp):
+    """bin/route-gate: a step the agent program refused is told at the next call, once, with the reason, to whom it befell; it lets
+    nothing pass and keeps nothing of the call. --install sets the event only for a program that has it."""
+    key = "sk-" + "planted0key"
+
+    def refuse(reason, one, sid="r", **extra):
+        r = gate_call(tmp, f"deploy --token {key}", sid, hook_event_name="PermissionDenied", tool_use_id=one, reason=reason, **extra)
+        need(r == (0, "", ""), f"the event was answered: {r}")
+
+    def told(cmd="ls", sid="r", **extra):
+        return gate_call(tmp, cmd, sid, **extra)
+    text = "note Auto mode refused your last step (Bash): %s. Before you go on: 1. list what that step would have changed or read, part by part; "
+    refuse("[Irreversible\x1b[31m\nDestruction].", "t1")
+    kept = "".join(p.read_text() for p in (tmp / "state").rglob("*.json"))
+    need("Destruction" in kept and key not in kept, f"kept: {kept}")
+    need(told(agent_id="h1") == (0, "", "") and told(sid="other") == (0, "", ""), "told to a helper or a session it did not befall")
+    rc, said, err = told()
+    need(rc == 0 and said.startswith(text % "[Irreversible [31m Destruction]") and "never reach the refused effect another way" in said and not err, f"told: {rc} {said} {err}")
+    need(told() == (0, "", ""), "told twice")
+    refuse("one", "t2", agent_id="h1", agent_type="backend")
+    refuse("two", "t3", agent_id="h1", agent_type="backend")
+    need(told() == (0, "", ""), "a helper's refusal told to the main session")
+    said = told(agent_id="h1", agent_type="backend")[1]
+    need("(Bash): one. Before" in said and "(Bash): two. Before" in said and said.count("Auto mode") == 2, f"two at once in a helper: {said}")
+    for none in ("Classifier unavailable", "Auto mode could not evaluate this action and is blocking it for safety"):
+        refuse(none, "t4")
+        need(told() == (0, "", ""), f"told without a verdict: {none}")
+    # beside what holds the next call back it stays held back; beside a question the note waits
+    refuse("three", "t5")
+    rc, said, err = told("git push --force origin main")
+    need(rc == 2 and not said and err.startswith("Refused (CO6") and "(Bash): three. Before" in err, f"beside a refused call: {rc} {said} {err}")
+    refuse("four", "t6")
+    rc, said, err = told("python3 -m pytest -q")
+    need(rc == 2 and "testing-and-evidence.md" in err and "(Bash): four. Before" in err, f"beside a route: {rc} {said} {err}")
+    refuse("five", "t7")
+    rc, said, err = told("git push --force origin topic")
+    need(rc == 0 and said.startswith("ask ") and "five" not in said, f"beside a question: {rc} {said} {err}")
+    need("(Bash): five. Before" in told()[1], "the note was lost beside a question")
+    # --install, by what `--version` says
+    d, exe = tmp / "proj", tmp / ("agent.cmd" if os.name == "nt" else "agent")
+    d.mkdir()
+    for version, has in (("2.1.88 (x)", False), ("2.1.89 (x)", True), ("10.0.0", True), ("none", False)):
+        write(exe, f"@echo {version}\r\n" if os.name == "nt" else f"#!/bin/sh\necho '{version}'\n")
+        exe.chmod(0o755)
+        rc, out, err = py("route-gate", "--install", d, env={"CLAUDE_BIN": str(exe)})
+        cfg = d / ".claude" / "settings.local.json"
+        hooks = json.loads(cfg.read_text(encoding="utf-8"))["hooks"]
+        need(rc == 0 and ("PermissionDenied" in hooks) == has and hooks.get("PermissionDenied", hooks["Stop"]) == hooks["Stop"], f"--install with {version}: exit {rc}, {hooks} {err}")
+        cfg.unlink()
+    write(exe, "@echo 2.1.89\r\n" if os.name == "nt" else "#!/bin/sh\necho 2.1.89\n")
+    py("route-gate", "--install", d)
+    for want in ("switched on", "already on"):   # a project from before: only this event is added
+        out = py("route-gate", "--install", d, env={"CLAUDE_BIN": str(exe)})[1]
+        need(want in out, f"--install on an older hook: {out}")
 
 
 # a stand-in for the harness, started under a name of its own: it leaves a detached server behind, then ends its turn twice
@@ -5251,6 +5309,13 @@ def check_update_edges(tmp):
         h = up_plan(d)[1][".claude/settings.local.json#route-gate"]
         need(h["action"] == "add" and h["safe"] and all(n in h["reason"] for n in named) and silent not in h["reason"], f"edge: a hook without {lost}: {h}")
         need(up_run(d, "--apply", "--safe")[0] == 0 and json.loads((d / ".claude" / "settings.local.json").read_text(encoding="utf-8")) == hook, f"edge: {lost} not added")
+    exe = tmp / ("agent.cmd" if os.name == "nt" else "agent")   # a program that has the event of a refused step
+    write(exe, "@echo 2.1.89\r\n" if os.name == "nt" else "#!/bin/sh\necho 2.1.89\n")
+    exe.chmod(0o755)
+    with environ(CLAUDE_BIN=str(exe)):
+        h = up_plan(d)[1][".claude/settings.local.json#route-gate"]
+        need(h["action"] == "add" and h["safe"] and "does not see a step the agent program refused:" in h["reason"], f"edge: a hook without the event: {h}")
+        need(up_run(d, "--apply", "--safe")[0] == 0 and up_plan(d)[1][".claude/settings.local.json#route-gate"]["action"] == "same", "edge: the event not added")
     commit_all(d)
     need(up_check(d) == ("up-to-date", 0), "edge: not up-to-date after the update")
     write(d / "CLAUDE.md", "\n".join(after[:10] + [after[10][2:]] + after[11:]))  # the second line without its dash
@@ -6334,6 +6399,7 @@ CHECKS = [
     ("lock", check_lock),
     ("lock-race", check_lock_race),
     ("route-gate", check_route_gate),
+    ("refusal", check_refusal),
     ("turn-end", check_turn_end),
     ("wait-guard", check_wait_guard),
     ("guard-rows", check_guard_rows),
@@ -6382,7 +6448,8 @@ def one_check(name, verbose):
     """Runs one check in this process, in a folder of its own; its lines go to stdout, exit 0 = it passed."""
     fn, sub, t0 = dict(CHECKS)[name], Path(tempfile.mkdtemp(prefix="playbook-selftest-")), time.monotonic()
     try:
-        with environ(PLAYBOOK_FAULT_DIR=""):  # planted faults are no crash reports of the session that runs this
+        # planted faults are no crash reports of the session that runs this, and no test asks the agent program installed here
+        with environ(PLAYBOOK_FAULT_DIR="", CLAUDE_BIN=str(sub / "no-agent-program")):
             fn(sub)
         if verbose:
             print(f"PASS {name} ({time.monotonic() - t0:.1f}s)")

@@ -136,7 +136,8 @@ class Refused(Exception):
 
 # ---------------------------------------------------------------- shared code: one definition, in its owner
 FINGERPRINTS = ("norm_text", "norm_line", "fp", "label_of", "read_templates", "load_history")  # bin/stamp-history
-ADOPTION = ("instruction_file", "outside_fences", "hook_state", "HOOK_EVENTS", "claude_skips_agents")  # bin/adoption-check
+ADOPTION = ("instruction_file", "outside_fences", "hook_state", "HOOK_EVENTS", "REFUSED_EVENT", "takes_refusals",
+            "claude_skips_agents")  # bin/adoption-check
 LOCKS = None  # bin/lock, for the per-project lock
 
 
@@ -290,7 +291,7 @@ def hook_misfit(data):
     hooks = json.loads(data.decode("utf-8-sig")).get("hooks", {}) if data is not None else {}
     if not isinstance(hooks, dict):
         return '"hooks" is not an object'
-    events = [(e, hooks.get(e, [])) for e in HOOK_EVENTS]
+    events = [(e, hooks.get(e, [])) for e in (*HOOK_EVENTS, REFUSED_EVENT)]
     return next(('"%s" in "hooks" is not a list' % e for e, entries in events if not isinstance(entries, list)), "") or \
         next(('"hooks" of entry %d in "%s" is not a list' % (n, e) for e, entries in events for n, entry in enumerate(entries, 1)
               if isinstance(entry, dict) and not isinstance(entry.get("hooks", []), list)), "")
@@ -670,6 +671,8 @@ class Plan:
             missing = [e for e in HOOK_EVENTS if data is None or not hook_state(data.decode("utf-8"), e)]
         except UnicodeDecodeError:
             state, missing = None, HOOK_EVENTS
+        if state and not hook_state(data.decode("utf-8"), REFUSED_EVENT) and takes_refusals():
+            missing.append(REFUSED_EVENT)
         if not missing:
             self.item(HOOK, "hook", "same", 0, "current", id=iid, have=sha(data))
             return
@@ -680,7 +683,8 @@ class Plan:
             return
         gaps = [(end, loss) for event, end, loss in (
             ("SubagentStop", "a helper end", "its step would stay open in the record of stages (bin/record)"),
-            ("Stop", "the end of a turn", "a server a session leaves running is not told to it (bin/strays)")) if event in missing]
+            ("Stop", "the end of a turn", "a server a session leaves running is not told to it (bin/strays)"),
+            (REFUSED_EVENT, "a step the agent program refused", "the session is not told how to go on from it")) if event in missing]
         unseen = "the routing hook does not see " + " or ".join(end for end, _ in gaps)
         wrong = hook_misfit(data)
         if wrong:
