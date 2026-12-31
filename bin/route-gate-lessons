@@ -1,0 +1,300 @@
+"""route-gate-lessons — the part of bin/route-gate that says a project's lessons at the call they are about; no tool of its own.
+
+A lesson written in a notes file is read at the start and forgotten at the step it is about. An entry here is one line that
+comes with the call itself. route-gate loads this only in a project with one of the files (UTF-8 JSON, at most 64 KB, 40 entries):
+agent/lessons.json (tracked) and agent/private/lessons.json (git-ignored; a linked worktree without one uses the main
+checkout's, found through git's own files). They are read from the working tree alone, and add restrictions only.
+  {"lessons": [{"id": "P7", "tool": "^Bash$", "pattern": "^make deploy", "except": "--dry-run", "host": "^build",
+                "say": "Run the dry run first: a deploy cannot be taken back.", "action": "note",
+                "miss": [{"tool": "Bash", "text": "make deploy"}], "fine": [{"tool": "Bash", "text": "make test"}]}]}
+id       the rule it belongs to (P7, CO12); several entries may share one
+tool     a pattern of the tool's name
+pattern  optional, a pattern of the text of the call: the raw command of Bash and PowerShell, else the tool's input as one
+         JSON line (`"key": "value"`, keys in the order of the call). `^` and `$` fit at each line. Left out: every call of the tool
+except   optional, a pattern of the same text: a call it fits is left alone
+host     optional, a pattern of this computer's name, capitals ignored: the entry holds only there
+say      one line of at most 200 characters; start it with what to do
+action   note (default): the call runs and the agent gets `Lesson (<id>): <say>`; deny: refused each time with that text
+miss     1 to 4 real calls the entry must fire on; fine: 1 to 4 harmless neighbours it must pass. `route-gate --lessons`
+         replays both, whatever `host` says.
+A note is told once per session and helper and again after 3 hours, since a summary may have dropped it: the time is kept
+in the session's state file. At most one lesson per call, a deny before a note, else in file order, the private file last.
+A guard row or a route that acts on the call goes first, and a note waits for the next such call; only a guard's own note does not
+keep a deny lesson from refusing. Each lesson that acts is counted like a guard row (bin/breaches).
+A broken file or entry is told once per session beside the call, which runs; it guards nothing, the valid entries stay in force.
+A pattern sees the first 8,000 characters of a call. All patterns of one call together have 2 seconds
+(PLAYBOOK_LESSONS_SECONDS: another limit): a watchdog that needs no answer from the pattern then ends the hook with exit 1, on which
+the call runs. The next call says which entry it was, and that entry sits out for the rest of the session.
+PLAYBOOK_LESSONS_NOW: the time in seconds, for the self-test only.
+"""
+import json
+import os
+import re
+import sys
+import time
+
+gate = None  # bin/route-gate, set by the loader
+
+MAX_ENTRIES = 40
+MAX_TEXT = 8000
+AGAIN = 3 * 3600
+TEXTS = {"id": 6, "tool": 200, "say": 200}  # max length
+OPTIONAL = {"pattern": 500, "except": 500, "host": 200, "action": 4}
+CASES = ("miss", "fine")
+PATTERNS = ("tool", "pattern", "except", "host")
+
+
+def entry_fault(e):
+    """What is wrong with an entry, or None; whether its patterns compile is pattern_fault()'s to say."""
+    if not isinstance(e, dict):
+        return "is no object"
+    for k in e:
+        if k not in TEXTS and k not in OPTIONAL and k not in CASES:
+            return f"has the unknown key {str(k)[:40]!r}"
+    for k, most in (*TEXTS.items(), *OPTIONAL.items()):
+        if k in OPTIONAL and k not in e:
+            continue
+        v = e.get(k)
+        if not isinstance(v, str) or not v.strip() or len(v) > most or not v.isprintable():
+            return f"needs {k!r} as one line of 1 to {most} characters"
+    if not re.match(r"[A-Z]{1,3}\d{1,3}$", e["id"]):
+        return "needs an 'id' such as P1 or CO6"
+    if e.get("action", "note") not in ("note", "deny"):
+        return "needs an 'action' of note or deny"
+    for k in CASES:
+        v = e.get(k)
+        if not isinstance(v, list) or not 1 <= len(v) <= 4 or not all(
+                isinstance(c, dict) and set(c) == {"tool", "text"} and isinstance(c["tool"], str) and c["tool"]
+                and isinstance(c["text"], str) and len(c["text"]) <= MAX_TEXT for c in v):
+            return f'needs {k!r} as 1 to 4 calls {{"tool": "...", "text": "..."}} of at most {MAX_TEXT} characters'
+    return None
+
+
+def pattern_fault(e):
+    for k in PATTERNS:
+        try:
+            re.compile(e.get(k, ""), re.M)
+        except (re.error, OverflowError, RecursionError) as x:
+            return f"has a {k!r} that is no regular expression ({x})"
+    return None
+
+
+def read(path):
+    """(the entries of one file whose form is right, its first fault or None)"""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(gate.GUARDS_MAX + 1)
+    except OSError as x:
+        return [], f"cannot be read ({type(x).__name__})"
+    if len(raw) > gate.GUARDS_MAX:
+        return [], f"is larger than {gate.GUARDS_MAX // 1024} KB"
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (ValueError, RecursionError) as x:
+        return [], f"is no UTF-8 JSON (line {getattr(x, 'lineno', '?')})"
+    if not isinstance(data, dict) or set(data) != {"lessons"} or not isinstance(data["lessons"], list):
+        return [], 'must hold only the list "lessons"'
+    good, first = [], None
+    for i, e in enumerate(data["lessons"], 1):
+        fault = entry_fault(e) if i <= MAX_ENTRIES else f"is one too many: at most {MAX_ENTRIES} entries count"
+        if not fault:
+            good.append(e)
+        first = first or fault and f"entry {i} {fault}"
+        if i > MAX_ENTRIES:
+            break
+    return good, first
+
+
+def checked(path):
+    """read() with each pattern tried too: slower, so once per state of the file in a session."""
+    entries, first = read(path)
+    good = []
+    for e in entries:
+        fault = pattern_fault(e)
+        if not fault:
+            good.append(e)
+        first = first or fault and f"entry {e['id']} {fault}"
+    return good, first
+
+
+def key(e):
+    return f"{e['id']} {e['say']}"
+
+
+def fires(e, tool, text):
+    """Whether the entry fits a call; `text` is asked for only once the tool's name fits."""
+    if not re.search(e["tool"], tool, re.M):
+        return False
+    if "pattern" in e and not re.search(e["pattern"], text(), re.M):
+        return False
+    return not ("except" in e and re.search(e["except"], text(), re.M))
+
+
+def here(e):
+    if "host" not in e:
+        return True
+    if hasattr(os, "uname"):
+        name = os.uname().nodename
+    else:
+        import platform
+        name = platform.node()
+    return bool(re.search(e["host"], name, re.I | re.M))
+
+
+def seconds():
+    return float(os.environ.get("PLAYBOOK_LESSONS_SECONDS") or 2)
+
+
+class Watched:
+    """Ends this process with exit 1 when the patterns tried in the `with` block take too long: a pattern cannot be
+    stopped from within Python, and other threads wait for it. `trying` notes the entry for the next call."""
+    def __init__(self, path=None):
+        self.path, self.f = path, None
+
+    def __enter__(self):
+        import faulthandler
+        try:
+            self.f = open(self.path or os.devnull, "wb", buffering=0)
+        except OSError:  # no usable state folder: watched all the same
+            self.path, self.f = None, open(os.devnull, "wb", buffering=0)
+        faulthandler.dump_traceback_later(seconds(), exit=True, file=self.f)
+        return self
+
+    def trying(self, e):
+        if self.path:
+            self.f.seek(0)
+            self.f.truncate()
+            self.f.write(json.dumps(key(e)).encode("ascii") + b"\n")
+
+    def __exit__(self, *exc):
+        import faulthandler
+        faulthandler.cancel_dump_traceback_later()
+        self.f.close()
+        if self.path:
+            try:
+                os.remove(self.path)
+            except OSError:
+                pass
+
+
+def ran_out(path):
+    """The key of the entry the watchdog ended an earlier call for, '' for none: only then a word of its own follows."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            first, rest = f.readline(), f.read(200)
+        return json.loads(first) if "Timeout" in rest else ""
+    except (OSError, ValueError):
+        return ""
+
+
+def judge(call, tool, inp, files, deny_only):
+    """(the entry that acts or None, what else to tell once). `files`: (shown name, path) of each file there is."""
+    aid = re.sub(r"[^A-Za-z0-9_-]", "", str(call.get("agent_id") or ""))[:60]
+    now = float(os.environ.get("PLAYBOOK_LESSONS_NOW") or time.time())
+    state = trying = None
+    st = {}
+    try:
+        state, trying = gate.state_file(call, aid), gate.state_file(call, f"{aid}.trying" if aid else "trying")
+        st = gate.read_state(state)
+    except OSError as x:  # no usable state folder: nothing is told, what is refused stays refused
+        gate.fault_record(x)
+    mine = st.get("lessons") if isinstance(st.get("lessons"), dict) else {}
+    st["lessons"] = mine
+    told, seen, slow = (mine.setdefault(k, {}) for k in ("told", "files", "slow"))
+    faults, entries, changed = [], [], False
+    for name, path in files:
+        try:
+            s = os.stat(path)
+            sign = [s.st_mtime_ns, s.st_size]
+        except OSError:
+            sign = None
+        new = sign is None or seen.get(path) != sign
+        good, fault = (checked if new else read)(path)
+        entries += good
+        if new and not deny_only:
+            seen[path], changed = sign, True
+            if fault and f"{name} {fault}" not in mine.setdefault("faults", []):
+                mine["faults"].append(f"{name} {fault}")
+                faults.append(f"{name} {fault}: fix it (check: {gate.interpreter()} {os.path.join(gate.PLAYBOOK, 'bin', 'route-gate')} --lessons "
+                              "<project folder>). Its valid entries stay in force.")
+    late = trying and ran_out(trying)
+    if late and late not in slow:
+        slow[late], changed = now, True
+        mine["late"] = mine.get("late", []) + [late]
+    if mine.get("late") and not deny_only:
+        faults += [f"Lesson {k.split(' ')[0]}: its pattern took over {seconds():g} seconds, so that call ran unlooked at and the entry sits "
+                   "out for this session. Make the pattern simpler." for k in mine.pop("late")]
+        changed = True
+
+    kept = []
+
+    def text():
+        if not kept:
+            cmd = inp.get("command") if tool in ("Bash", "PowerShell") else None
+            kept.append((cmd if isinstance(cmd, str) else json.dumps(inp, ensure_ascii=False))[:MAX_TEXT])
+        return kept[0]
+    act = None
+    denies = [e for e in entries if e.get("action") == "deny"]
+    notes = [] if deny_only or not state else [e for e in entries if e.get("action") != "deny" and not (
+        isinstance(told.get(key(e)), (int, float)) and 0 <= now - told[key(e)] < AGAIN)]
+    due = [e for e in denies + notes if key(e) not in slow]
+    if due:
+        with Watched(trying) as watch:
+            for e in due:
+                watch.trying(e)
+                try:
+                    if here(e) and fires(e, tool, text):
+                        act = e
+                        break
+                except (re.error, OverflowError, RecursionError):
+                    continue  # told as a fault of its file
+    if act and act.get("action") != "deny":
+        told[key(act)], changed = now, True
+    if not state:
+        faults = []
+    elif changed:
+        try:
+            gate.keep_state(state, st)
+        except OSError as x:  # what cannot be kept would be told at every call
+            gate.fault_record(x)
+            faults, act = [], act if act and act.get("action") == "deny" else None
+    return act, faults
+
+
+def say(call, tool, inp, root, files, deny_only):
+    """(exit code, text) for a call; the entry that acts is counted."""
+    row, told = judge(call, tool, inp, files, deny_only)
+    if not row:
+        return 0, "\n".join(told)
+    action, said = row.get("action", "note"), f"Lesson ({row['id']}): {row['say'].strip()}"
+    gate.count(call, root, {row["id"]: action})
+    return (2, said) if action == "deny" else (0, "\n".join(told + [said]))
+
+
+def show(folder):
+    """`route-gate --lessons`: each entry with its own test replayed; 0 all right, 1 one fails its test, 2 a broken file."""
+    if not os.path.isdir(folder):
+        print(f"lessons: ERROR — no folder {folder}")
+        return 2
+    files = gate.lesson_files(gate.project_root(os.path.abspath(folder), ""))
+    count, failed, broken = 0, 0, 0
+    for name, path in files:
+        entries, fault = checked(path)
+        if fault:
+            broken += 1
+            print(f"route-gate: {name} {fault}", file=sys.stderr)
+        for e in entries:
+            count += 1
+            # the name first: a pattern that never ends leaves it as the last word
+            print(f"{e['id']} {e.get('action', 'note')} on {e['tool']} ({name}): ", end="", flush=True)
+            wrong = []
+            with Watched():
+                for kind, want in (("miss", True), ("fine", False)):
+                    for i, c in enumerate(e[kind], 1):
+                        if fires(e, c["tool"], lambda: c["text"]) != want:
+                            wrong.append(f"{kind} {i} {'does not fire' if want else 'fires'}")
+            print("; ".join(wrong) if wrong else "ok", flush=True)
+            failed += bool(wrong)
+    print("lessons: " + (f"ERROR — {broken} broken file{'s' * (broken > 1)}" if broken else
+                         f"FAIL — {failed} of {count} entries fail their own test" if failed else f"OK — {count} entries"))
+    return 2 if broken else 1 if failed else 0

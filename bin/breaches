@@ -7,8 +7,8 @@ usage: python3 bin/breaches [--project DIR]                          counts per 
        python3 bin/breaches line [--project DIR]                     one line (at most 300 characters) for a session start
 --project DIR   the project folder (default: the current folder).
 bin/route-gate adds a line for each guard row that acts; `add` records what no row saw. A rule id for `add` is one the
-playbook defines, or one written in the project's CLAUDE.md, agent/guards.json or a .md file in or one folder below
-agent/; any other is refused.
+playbook defines, or one written in the project's CLAUDE.md, agent/guards.json, a file of lessons (bin/route-gate-lessons) or a .md file in
+or one folder below agent/; any other is refused.
 Output without a command, most broken first, then the verdict line:
   <id>  <count> (deny <n>, ask <n>, note <n>, noticed <n>)  last <date>  guard row: yes|no
   breaches: OK — <n> breaches, <m> rules, guards on|off                     exit 0
@@ -16,9 +16,10 @@ Output without a command, most broken first, then the verdict line:
   breaches: ERROR — <why>                                            exit 2
 `line` prints one line and exits 0:
   guards: on (<n> rows); most broken: <id> <n>, ...; needs a mechanism: <id> <n>, ...
+A lesson that acts is counted like a guard row, and its rule has one: `guard row: yes`.
 "needs a mechanism" lists every rule with 2 or more breaches and no guard row (cut at the limit with `+<n> more`). It
 says `guards: OFF` when the settings of the project or of the user name no route-gate hook (a hook another program
-injects is not seen), `agent/guards.json broken` when that file has a fault, `CO6 relaxed for ...` for a permission
+injects is not seen), `<file> broken` when agent/guards.json or a file of lessons has a fault, `CO6 relaxed for ...` for a permission
 in force there, and `unattended until <time or command>, ...` while bin/route-gate refuses what it would ask.
 
 The file: breaches/<repository>.tsv in the folder agentic-pipeline-playbook of the user's local data folder, as for
@@ -190,10 +191,27 @@ def guards(project):
     return gate.ROWS + rows, allowed, fault, on
 
 
+def lessons(project):
+    """(the rule ids the project's lessons hold, the names of its broken files of lessons)"""
+    gate = load("route-gate")
+    files = gate.lesson_files(project)
+    ids, broken = set(), []
+    if files:
+        part = gate.load_tool("route-gate-lessons")
+        part.gate = gate
+        for name, path in files:
+            entries, fault = part.checked(path)
+            ids |= {e["id"] for e in entries}
+            broken += [name] if fault else []
+    return ids, broken
+
+
 def known_rule(rule, project):
     if not ID_RE.match(rule):
         return False
     if rule in load("report-defect").playbook_rules():
+        return True
+    if rule in lessons(project)[0]:
         return True
     agent = os.path.join(project, "agent")
     files = [os.path.join(project, "CLAUDE.md"), os.path.join(agent, "guards.json")]
@@ -216,7 +234,8 @@ def ranked(table):
 def session_line(project):
     table = counts(project)
     rows, allowed, fault, on = guards(project)
-    guarded = {r["id"] for r in rows}
+    learnt, unread = lessons(project)
+    guarded = {r["id"] for r in rows} | learnt
     head = [f"guards: {'on' if on else 'OFF (no route-gate hook in the settings)'} ({len(rows)} rows)"]
     gate = load("route-gate")
     until = gate.unattended(project)
@@ -225,6 +244,7 @@ def session_line(project):
         head.append(f"unattended until {until}: questions are refused, `{end if len(end) < 160 else 'bin/route-gate --attended'}` ends it")
     if fault:
         head.append("agent/guards.json broken (bin/route-gate --rows)")
+    head += [f"{name} broken (bin/route-gate --lessons)" for name in unread]
     for p in allowed:
         more = f" +{len(p['remotes']) - 1}" if len(p["remotes"]) > 1 else ""
         head.append(f"{p['id']} relaxed for leased pushes to own topic branches of {p['remotes'][0][:60]}{more}")
@@ -247,7 +267,7 @@ def session_line(project):
 def report(project):
     table = counts(project)
     rows, _, _, on = guards(project)
-    guarded = {r["id"] for r in rows}
+    guarded = {r["id"] for r in rows} | lessons(project)[0]
     for r in ranked(table):
         c = table[r]
         print(f"{r}  {total(c)} ({', '.join(f'{a} {c[a]}' for a in ACTIONS)})  last {c['last'][:10]}  "

@@ -37,6 +37,10 @@ It works only in temporary folders, opens no window and changes nothing outside 
   project that names nothing, and a broken agent/helpers.json, told once;
   a project's agent/guards.json: its rows refuse or note a command, a variable or a written file, loosen no generic row;
   17 broken files each told once, with the generic and the valid rows still in force; --rows;
+  its lessons (agent/lessons.json, agent/private/lessons.json, bin/route-gate-lessons): a note on any tool's call told once, again
+  after 3 hours and to each helper, a deny every time, a guard row or a route first, the private file found from a worktree,
+  each fault of a file or an entry told once beside the call, a pattern that never ends cut off and left out, and
+  --lessons with its exit codes; nothing loaded in a project without such a file;
   its one permission: a lease-protected push to an own topic branch passes; a bare force, `+`, --mirror, a tag, another's branch, another repository or address, an unresolved branch or folder (a variable is followed in one narrow form) still asks; a broad,
   unrecorded or unreadable entry loosens nothing and is told; the integration branch (main, master, the remote's default,
   one the project names) is refused for every form of force and deletion, with the permission too; a rule without its permission: the question says so;
@@ -1322,6 +1326,155 @@ def check_guard_project(tmp):
     need(rc == 2 and "P1" in err, f"one bad row switched a valid one off: exit {rc}, {tail(err)}")
     rc, out, err = py("route-gate", "--rows", proj, env=gate_env(tmp))
     need(rc == 2 and "row 1" in err and "P1 Test network: deny (agent/guards.json)" in out, f"--rows: exit {rc}, {tail(out + err)}")
+
+
+def lesson_entry(**more):
+    e = dict({"id": "P1", "tool": "^ListAgents$", "say": "Ask the other session first.",
+              "miss": [{"tool": "ListAgents", "text": "{}"}], "fine": [{"tool": "Bash", "text": "ls"}]}, **more)
+    return {k: v for k, v in e.items() if v is not None}
+
+
+LESSON_FAULTS = [  # (entry, words its fault holds)
+    ("x", "is no object"), (lesson_entry(off="CO6"), "unknown key 'off'"), (lesson_entry(id=None), "needs 'id'"), (lesson_entry(id="no id"), "an 'id' such as"),
+    (lesson_entry(tool=None), "needs 'tool'"), (lesson_entry(tool="("), "'tool' that is no regular"), (lesson_entry(pattern=""), "needs 'pattern'"),
+    (lesson_entry(pattern="["), "'pattern' that is no regular"), (lesson_entry(**{"except": 5}), "needs 'except'"),
+    (lesson_entry(**{"except": "*"}), "'except' that is no regular"), (lesson_entry(host="("), "'host' that is no regular"), (lesson_entry(host=1), "needs 'host'"),
+    (lesson_entry(say=None), "needs 'say'"), (lesson_entry(say="a\nb"), "needs 'say'"), (lesson_entry(say="a\u001b[2Jb"), "needs 'say'"),
+    (lesson_entry(say="a\u2028b"), "needs 'say'"), (lesson_entry(say="x" * 201), "needs 'say'"), (lesson_entry(action="ask"), "an 'action' of note or deny"),
+    (lesson_entry(action="allow"), "needs 'action'"), (lesson_entry(miss=None), "needs 'miss'"), (lesson_entry(miss=[]), "needs 'miss'"),
+    (lesson_entry(miss=[{"tool": "Bash"}]), "needs 'miss'"), (lesson_entry(miss=[{"tool": "Bash", "text": "x", "why": "y"}]), "needs 'miss'"), (lesson_entry(miss=[{"tool": "Bash", "text": "x"}] * 5), "needs 'miss'"),
+    (lesson_entry(fine=None), "needs 'fine'"), (lesson_entry(fine=[{"tool": "Bash", "text": 1}]), "needs 'fine'")]
+
+
+def check_guard_lessons(tmp):
+    """The lessons of a project (bin/route-gate-lessons): told or refused at the call they are about."""
+    proj, sub = tmp / "proj", tmp / "proj" / "sub"
+    proj.mkdir()
+    git(proj, "init", "-q")
+    git(proj, "commit", "-q", "--allow-empty", "-m", "x")
+    sub.mkdir()
+    shared, private, count = proj / "agent" / "lessons.json", proj / "agent" / "private" / "lessons.json", iter(range(10 ** 6))
+
+    def put(*entries, to=shared):
+        write(to, json.dumps({"lessons": list(entries)}))
+
+    def call(cmd="", tool="ListAgents", sid=None, now=1e6, cwd=sub, seconds=60, inp=None, **extra):
+        env = gate_env(tmp, PLAYBOOK_LESSONS_NOW=str(now), PLAYBOOK_LESSONS_SECONDS=str(seconds))
+        return gate_call(tmp, cmd, sid=sid or f"n{next(count)}", tool=tool, cwd=cwd, env=env, inp=inp, **extra)
+
+    def quiet(got, why):
+        need(got == (0, "", ""), f"{why}: {got}")
+    first = "note Lesson (P1): Ask the other session first."
+    quiet(call(), "a project without lessons")
+    need(not list((tmp / "state").rglob("*lessons*")), "the part was loaded in a project without lessons")
+    # a note: once, again after 3 hours, for each helper of its own
+    put(lesson_entry())
+    need(call(sid="a") == (0, first, ""), "a call of a tool without a command or a file got no note")
+    quiet(call(sid="a", now=1e6 + 3 * 3600 - 1), "a note told twice within 3 hours")
+    need(call(sid="a", agent_id="h1") == (0, first, ""), "a helper was not told")
+    quiet(call(sid="a", agent_id="h1"), "a helper was told twice")
+    need(call(sid="a", agent_id="h2") == (0, first, ""), "a second helper was not told")
+    need(call(sid="a", now=1e6 + 3 * 3600) == (0, first, ""), "a note was not told again after 3 hours")
+    quiet(call(sid="a", now=1e6 + 3 * 3600 + 5), "the second telling was not kept")
+    quiet(call("ls", "Bash"), "another tool's call")
+    # what is matched: the raw command, else the input as JSON; each line; except; the host
+    name = os.uname().nodename if hasattr(os, "uname") else __import__("platform").node()
+    put(lesson_entry(id="P2", tool="^Bash$", pattern="^deploy .*x$", **{"except": "--dry"}), lesson_entry(id="P3", tool="^mcp__", pattern='"to": "é'),
+        lesson_entry(id="P4", tool="^Here$", host=f"^{re.escape(name.swapcase())}$"), lesson_entry(id="P5", tool="^Here$", host="^no-such-host$"))
+    need(call("cd /x\ndeploy 'a' x\nls", "Bash")[1].startswith("note Lesson (P2)"), "a line of a command")
+    quiet(call("deploy --dry x", "Bash"), "`except`")
+    quiet(call("echo deploy x", "Bash"), "a near miss")
+    need(call(tool="mcp__mail", inp={"n": 1, "to": "é"})[1].startswith("note Lesson (P3)"), "the input as a JSON line")
+    need(call(tool="Here", sid="host")[1].startswith("note Lesson (P4)"), "`host` with this computer's name")
+    quiet(call(tool="Here", sid="host"), "`host` with another name")
+    # one lesson per call, in file order, the private file last; a deny first, each time
+    put(lesson_entry(id="P6"), lesson_entry(id="P7"))
+    put(lesson_entry(id="P8"), lesson_entry(id="P9", tool="^Stop$", action="deny"), to=private)
+    need([call(sid="o")[1][:16] for _ in range(4)] == [f"note Lesson (P{i})" for i in (6, 7, 8)] + [""], "the order of the notes")
+    for _ in range(3):
+        need(call(tool="Stop", sid="o") == (2, "", "Lesson (P9): Ask the other session first.\n"), "a deny did not refuse each time")
+    # from a linked worktree the private file of the main checkout; its own goes before that
+    tree = tmp / "tree"
+    git(proj, "worktree", "add", "-q", tree)
+    need(call(cwd=tree)[1].startswith("note Lesson (P8)"), "the private file was not found from a worktree")
+    put(lesson_entry(id="P10"), to=tree / "agent" / "private" / "lessons.json")
+    need(call(cwd=tree)[1].startswith("note Lesson (P10)"), "a worktree's own private file")
+    shutil.rmtree(tree / "agent")
+    private.unlink()
+    # a guard row and a route go first, the note waits; a deny lesson refuses beside a guard's note, never in place of a question
+    write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(id="P20", pattern="^noted", action="note"), guard_row(id="P21", pattern="^refused")]}))
+    put(lesson_entry(id="P2", tool="^Bash$", pattern="noted|refused|pytest|push"), lesson_entry(id="P3", tool="^Bash$", pattern="noted twice|push -f", action="deny"))
+    need("(P20 " in call("noted", "Bash", sid="w")[1] and "(P21 " in call("refused", "Bash", sid="w")[2], "a guard row did not go first")
+    rc, said, err = call("pytest -q", "Bash", sid="w")
+    need(rc == 2 and "testing-and-evidence" in err and "Lesson" not in said + err, f"a route did not go first: {rc} {said!r} {tail(err)}")
+    need(call("pytest -q", "Bash", sid="w")[1].startswith("note Lesson (P2)"), "the note did not wait for the next call")
+    need(call("noted twice", "Bash", sid="w")[::2] == (2, "Lesson (P3): Ask the other session first.\n"), "a guard's note let a refused call through")
+    need(call("git push -f origin topic", "Bash", sid="w")[1].startswith("ask Ask the user (CO6"), "a lesson took the place of a question")
+    (proj / "agent" / "guards.json").unlink()
+    # faults: told once beside the call, the valid entries in force, the generic rows too
+    good = lesson_entry(id="P2", tool="^Stop$", action="deny")
+    files = [("{", "is no UTF-8 JSON (line 1)"), ("[" * 60000, "is no UTF-8 JSON"), ('{"lessons": [' + " " * 70000 + "]}", "is larger than 64 KB")] + [
+        (f, 'must hold only the list "lessons"') for f in ("[]", "{}", '{"lessons": {}}', '{"lessons": [], "rows": []}')]
+    for n, (data, words) in enumerate(files + [([e, good], w) for e, w in LESSON_FAULTS] + [([good] * 41, "one too many")]):
+        write(shared, data) if isinstance(data, str) else put(*data)
+        rc, said, err = call("ls", "Bash", sid=f"f{n}")
+        need(rc == 0 and said.startswith("note agent/lessons.json ") and words in said and "\n" not in said and "\x1b" not in said and not err,
+             f"fault {n} ({words}) not told: {rc} {said!r} {tail(err)}")
+        quiet(call("ls", "Bash", sid=f"f{n}"), f"fault {n} told twice, or it stopped a call")
+        need(call(tool="Stop", sid=f"f{n}")[0] == (0 if isinstance(data, str) else 2), f"fault {n}: the valid entry beside it")
+        rc, out, err = py("route-gate", "--lessons", sub, env=gate_env(tmp))
+        need(rc == 2 and words in err and last_line(out) == "lessons: ERROR — 1 broken file" and "Traceback" not in err, f"--lessons, fault {n}: {rc} {tail(out + err)}")
+    write(shared, "{")
+    write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(id="P20", pattern="^noted", action="note")]}))
+    need("(P20 " in call("noted", "Bash", sid="b")[1] and "is no UTF-8 JSON" in call("ls", "Bash", sid="b")[1], "a fault got lost behind a guard's note")
+    os.utime(shared, (1, 1))
+    quiet(call("ls", "Bash", sid="b"), "the same fault told again once the file had another time")
+    (proj / "agent" / "guards.json").unlink()
+    need(call("git push -f origin topic", "Bash")[1].startswith("ask "), "a broken file switched a generic row off")
+    # no usable state folder: what is refused stays refused, nothing is told again and again
+    put(good, lesson_entry(tool="^Bash$"), "x")
+    write(tmp / "file", "")
+    lost = gate_env(tmp, XDG_STATE_HOME=str(tmp / "file"), LOCALAPPDATA=str(tmp / "file"))
+    need(gate_call(tmp, "", tool="Stop", cwd=proj, env=lost)[0] == 2, "without a state folder a deny let the call through")
+    quiet(gate_call(tmp, "ls", cwd=proj, env=lost), "without a state folder")
+    # a pattern that never ends: this call runs, the next one names the entry, which then sits out; the others hold
+    put(lesson_entry(id="P4", tool="^Slow$", pattern="(a+)+$"), lesson_entry(id="P5", tool="^Slow$"))
+    slow = {"x": "a" * 60}
+    rc, said, err = call(tool="Slow", sid="s", seconds=0.2, inp=slow)
+    need((rc, said) == (1, ""), f"a pattern that never ends: exit {rc}, {said!r} {tail(err)}")
+    rc, said, err = call(tool="Slow", sid="s", inp=slow)
+    need(rc == 0 and "Lesson P4: its pattern took over" in said and said.endswith("Lesson (P5): Ask the other session first."), f"after it: {rc} {said!r} {tail(err)}")
+    quiet(call(tool="Slow", sid="s", inp=slow), "the slow entry was tried again, or told twice")
+    put(lesson_entry(tool="^Long$", pattern="end"))
+    quiet(call(tool="Long", inp={"x": "a" * 9000 + "end"}), "text past the first 8,000 characters")
+    # --lessons: 0, 1, 2
+    put(lesson_entry(host="^no-such-host$"), lesson_entry(id="P2", action="deny"))
+    for change, code, last, more in ((None, 0, "lessons: OK — 2 entries", "P2 deny on ^ListAgents$ (agent/lessons.json): ok"),
+                                     ({"miss": [{"tool": "Bash", "text": "x"}]}, 1, "lessons: FAIL — 1 of 3 entries fail their own test", "miss 1 does not fire"),
+                                     ({"fine": [{"tool": "Bash", "text": "x"}, {"tool": "ListAgents", "text": "x"}]}, 1, "lessons: FAIL — 1 of 3 entries fail their own test", "fine 2 fires")):
+        if change:
+            put(lesson_entry(host="^no-such-host$"), lesson_entry(id="P2"), lesson_entry(id="P3", **change))
+        rc, out, err = py("route-gate", "--lessons", sub, env=gate_env(tmp, CLAUDE_PROJECT_DIR=str(tmp)))
+        need(rc == code and last_line(out) == last and more in out and not err, f"--lessons: {rc} {tail(out + err)}")
+    put(lesson_entry(id="P4", pattern="(a+)+$", miss=[{"tool": "ListAgents", "text": "a" * 60 + "b"}]))
+    rc, out, _ = py("route-gate", "--lessons", sub, env=gate_env(tmp, PLAYBOOK_LESSONS_SECONDS="0.2"))
+    need(rc == 1 and last_line(out).startswith("P4 note on"), f"--lessons with a pattern that never ends: {rc} {tail(out)}")
+    need(py("route-gate", "--lessons", tmp / "gone", env=gate_env(tmp))[0] == 2, "--lessons with no such folder")
+    # the counter: each lesson that acts is one breach; an id only a file of lessons has can be added; it has its mechanism
+    shared.unlink()
+    env = {"env": gate_env(tmp, XDG_STATE_HOME=str(tmp / "c"), LOCALAPPDATA=str(tmp / "c"))}
+    need(py("breaches", "add", "P31", "--project", proj, **env)[0] == 2, "an id no file holds was taken")
+    put(lesson_entry(id="P30", action="deny"))
+    put(lesson_entry(id="P31"), to=private)
+    for _ in range(2):
+        gate_call(tmp, "", tool="ListAgents", cwd=proj, **env)
+        need(py("breaches", "add", "P31", "--project", tree, **env)[0] == 0, "an id of the private file was not taken from a worktree")
+    rc, out, _ = py("breaches", "--project", proj, **env)
+    need("P30  2 (deny 2, " in out and "P31  2 (deny 0, ask 0, note 0, noticed 2)" in out and out.count("guard row: yes") == 2, f"the counts: {tail(out)}")
+    write(private, "{")
+    out = py("breaches", "line", "--project", proj, **env)[1]
+    need("agent/private/lessons.json broken" in out and "needs a mechanism: P31 2" in out, f"line with a broken file: {out!r}")
+    need(py("route-gate", "--lessons", tmp / "state", env=gate_env(tmp))[::2] == (0, ""), "--lessons without a file")
 
 
 HELPERS = {"slow": [r"^(\S*/)?(proj (check|browser)|check)\b(?!.*--(only|list)\b)"], "screens": ["^web/"]}
@@ -5965,6 +6118,7 @@ CHECKS = [
     ("guard-rows", check_guard_rows),
     ("guard-project", check_guard_project),
     ("guard-branches", check_guard_branches),
+    ("guard-lessons", check_guard_lessons),
     ("guard-helpers", check_guard_helpers),
     ("guard-permission", check_guard_permission),
     ("guard-deletion", check_guard_deletion),
