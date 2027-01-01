@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""land: bring the current topic branch onto the integration branch as one commit: review, self-test, checks, commit, push.
+"""land: bring the current topic branch onto the integration branch as one commit: review, self-test, checks, commit, push;
+then the folder that has the integration branch checked out follows where that is safe.
 
 usage: python3 land --message FILE [--repo DIR] [--task NAME] [--answers FILE] [--dry-run]
 --message FILE  the message of the one commit. Keep it and the answers outside the repository, or ignored.
@@ -18,8 +19,14 @@ Steps; the first that fails ends the landing, and no option leaves one out:
              {"checks": [{"name": "web", "command": "sh web.sh", "when": "web/*"}], "hosted": "ci.yml", "review": "deep"}
              `when`: a pattern or a list of them for the paths changed, `*` also matches `/`; none: always due.
 4 commit     one commit on top of the integration branch, made without a branch checked out, with the project's hooks; it
-             must hold exactly the tested files. Then the push, with the hooks. The integration branch here is not moved.
-5 hosted     the runs of the workflow file "hosted" for that commit (needs `gh`).
+             must hold exactly the tested files. Then the push, with the hooks. Only step 5 moves the integration branch here.
+5 checkout   the worktree that has the integration branch checked out follows by fast-forward. It stays as it is with a changed
+             tracked file, a commit of its own, an index lock, an unfinished merge or the like, a file in the way, or something
+             at the place of a submodule that comes, goes or turns into something else. A submodule whose recorded commit
+             changed follows if it was clean, on no branch and at the one recorded before. A first Ctrl-C waits for the
+             folder, a second ends git there, and so does a limit for each step. It prints `checkout: OK — <folder> at
+             <commit>` or `checkout: left — <folder>: <why>`; what stayed behind is in the last line too. No failure.
+6 hosted     the runs of the workflow file "hosted" for that commit (needs `gh`).
 It never forces, skips no hook and deletes no branch; at its end the topic branch is checked out again.
 Last line, exit code:
   land: OK — <what>      0
@@ -28,15 +35,19 @@ Last line, exit code:
 Nothing was pushed, unless the line begins with where the commit is.
 Logs and the review: land/ and run-checks/ in the checkout's git folder, a review kept 7 days. Standard library only.
 """
-import argparse, collections, fnmatch, json, os, re, shutil, signal, subprocess, sys, time
+import argparse, collections, fnmatch, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
+STEP_LIMIT = 900   # seconds for one git command in the user's folder, its hooks and filters included
+SUBMODULE = "160000"   # git's file mode for one
+OWN_FOLDER = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+              "GIT_PREFIX", "GIT_NAMESPACE")
 ANSWER = re.compile(r"(\S+) (.+?):(\d+) kept: (?!<why>$)(.*\S.*)")
 ENDS = [getattr(signal, s) for s in ("SIGTERM", "SIGHUP") if hasattr(signal, s)]
-pushed = []   # where the commit is, once it may be on the remote: every verdict from then on begins with it
+pushed = []   # where the commit is, once it may be on the remote, and what stayed behind: every verdict from then on begins with it
 
 
 class Stop(Exception):
@@ -173,6 +184,252 @@ def review(repo, rng, level, folder, answers):
     return f"{len(findings)} findings, each answered" if findings else "no findings", " (the earlier review of these commits)" if again else ""
 
 
+class There:
+    """Git in a folder of the user's: no variable of the landing's own folder reaches it, nor the terminal's Ctrl-C, and none
+    of its steps lasts longer than STEP_LIMIT."""
+
+    def __init__(self, runner):
+        self.runner, self.limit = runner, float(os.environ.get("PLAYBOOK_LAND_STEP_LIMIT") or STEP_LIMIT)
+        self.env = {k: v for k, v in os.environ.items() if k not in OWN_FOLDER}
+        self.own = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+
+    def end(self, p):
+        """This git with all it started: asked first, as git then takes its locks away."""
+        if os.name == "nt":
+            self.runner.end(p.pid)
+        else:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+                p.wait(10)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                pass
+            self.runner.end(p.pid)
+        p.wait()
+
+    def run(self, folder, *args, over=lambda: ""):
+        """(exit code, output, errors, '' or why it was ended)"""
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:   # no pipe: what a hook leaves running would keep it open
+            p = subprocess.Popen(["git", "-C", str(folder), *args], stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=self.env, **self.own)
+            why, until = "", time.monotonic() + self.limit
+            try:
+                while not why:
+                    try:
+                        p.wait(0.2)
+                        break
+                    except subprocess.TimeoutExpired:
+                        why = over() or (f"it took longer than {self.limit:g} s" if time.monotonic() > until else "")
+            finally:
+                if p.poll() is None:
+                    self.end(p)
+            said = []
+            for f in (out, err):
+                f.seek(0)
+                said.append(f.read().decode("utf-8", "replace").strip())
+            return p.returncode, *said, why
+
+    def git(self, folder, *args):
+        code, out, err, why = self.run(folder, *args)
+        if code or why:
+            raise Error(f"git {args[0]}: {why or (err.splitlines() or [f'exit {code}'])[0]}")
+        return out
+
+    def yes(self, folder, *args):
+        return not self.run(folder, *args)[0]
+
+    def files(self, folder):
+        """What git's status says of the files there, submodules left out."""
+        return self.git(folder, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all").splitlines()
+
+
+def hindered(there, folder):
+    """Why nothing may be moved in this folder now, or ''."""
+    own = Path(there.git(folder, "rev-parse", "--absolute-git-dir"))
+    if (own / "index.lock").exists():
+        return "another git command is at work there, or one that was killed left its index.lock"
+    if any((own / f).exists() for f in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer")):
+        return "a merge, rebase or the like is not finished there"
+    changed = [ln.split(None, 1)[-1] for ln in there.files(folder) if not ln.startswith("??")] \
+        or there.git(folder, "diff", "--cached", "--name-only", "--ignore-submodules=none").splitlines()
+    return f"it has changes that are not committed ({', '.join(changed[:5])})" if changed else ""
+
+
+def full(path):
+    """Something is there, and it is no empty folder."""
+    return os.path.lexists(path) and (path.is_symlink() or not path.is_dir() or any(path.iterdir()))
+
+
+def changes(there, folder, old, new):
+    """('' or why git must not take the files of this folder from one commit to the other, [(name, commit, commit)] of the
+    submodules whose record moves, [what to say of those added or taken away]). Git deletes a submodule's folder that turns
+    into something else, work and all, so whatever is not known to be safe is a reason."""
+    raw = there.git(folder, "diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none", old, new)
+    moved, said = [], []
+    if "\ufffd" in raw:
+        return "the commit changes a file whose name cannot be read", moved, said
+    for before, after, was, to, name in re.findall(r":(\d+) (\d+) (\w+) (\w+) \w\0([^\0]+)\0", raw):
+        path = Path(folder, name)
+        if any(os.path.lexists(Path(folder, up, ".git")) for up in Path(name).parents if up.name):
+            return f"{name} lies in a repository of its own", moved, said
+        if before == after == SUBMODULE:
+            moved.append((name, was, to))
+        elif SUBMODULE in (before, after):
+            if full(path):
+                return f"submodule {name} is {'added' if after == SUBMODULE else 'taken away or replaced'}, and something is at its place", moved, said
+            said.append(f"submodule {name} is new, not set up here" if after == SUBMODULE else f"submodule {name} is taken away")
+        elif int(after) and path.is_dir() and not path.is_symlink() and full(path):
+            return f"{name} is a folder here, and a file in the commit", moved, said
+    return "", moved, said
+
+
+def submodules(there, folder, moved):
+    """([(folder, commit)] of the submodules to move, outer ones first, {folder: why it stays})."""
+    moves, stay = [], {}
+    for name, was, to in moved:
+        sub = Path(folder, name)
+        if not (sub / ".git").exists():   # not set up here
+            continue
+        at, branch = there.git(sub, "rev-parse", "HEAD"), there.run(sub, "symbolic-ref", "-q", "--short", "HEAD")[1]
+        if at == to:
+            continue
+        why = f"it is on branch {branch}" if branch else hindered(there, sub) if at == was else "it is not at the commit recorded before"
+        for get in ((), ("origin", to)):   # the second where no branch holds the commit
+            if not why and not there.yes(sub, "cat-file", "-e", f"{to}^{{commit}}"):
+                there.run(sub, "fetch", "-q", "--no-recurse-submodules", *get)
+        if not why and not there.yes(sub, "cat-file", "-e", f"{to}^{{commit}}"):
+            why = "its new commit could not be fetched"
+        inner = []
+        if not why:
+            why, inner, _ = changes(there, sub, was, to)
+        if why:
+            stay[sub] = why
+        else:
+            deeper = submodules(there, sub, inner)
+            moves += [(sub, to), *deeper[0]]
+            stay.update(deeper[1])
+    return moves, stay
+
+
+def behind(there, folder, commit):
+    """The set-up submodules that are not at the commit recorded for them."""
+    found = []
+    for entry in there.git(folder, "ls-tree", "-r", "-z", commit).split("\0"):
+        if entry.startswith(SUBMODULE):
+            sub, to = Path(folder, entry.partition("\t")[2]), entry.split()[2]
+            if (sub / ".git").exists():
+                found += behind(there, sub, to) if there.git(sub, "rev-parse", "HEAD") == to else [sub]
+    return found
+
+
+def unbroken(there, steps, cut):
+    """Runs each (folder, commit, git arguments), which brings the folder to the commit. An interruption, noted in `cut`,
+    waits for the last one; a second ends the step at work. -> ({folder: why it is not there}, [hooks that were ended])"""
+    failed, hooks, told = {}, [], []
+
+    def at(folder):
+        return there.run(folder, "rev-parse", "HEAD")[1]
+    before = {s: signal.getsignal(s) for s in (signal.SIGINT, *ENDS)}
+    try:
+        for s, was in before.items():
+            if was != signal.SIG_IGN:
+                signal.signal(s, lambda *_: cut.append(True))
+        for folder, commit, *args in steps:
+            if any(f in Path(folder).parents for f in failed):   # inside one that stayed
+                continue
+            files, already = there.files(folder), len(cut)
+
+            def over():
+                if cut and (at(folder) == commit or len(cut) > max(1, already)):   # HEAD is moved last: then only a hook is at work
+                    return "it was interrupted"
+                if cut and not told:
+                    told.append(True)
+                    try:
+                        say("interrupted: waiting until the folder is whole; interrupt again to end this")
+                    except (OSError, ValueError):   # the terminal is gone
+                        pass
+                return ""
+            _, _, err, why = there.run(folder, *args, over=over)
+            if at(folder) == commit:
+                hooks += [f"a hook in {folder} was ended: {why}"] if why else []
+                continue
+            words = " ".join(ln.replace("error: ", "") for ln in err.splitlines() if not ln.startswith("hint:"))
+            why = f"git was ended: {why}" if why else f"git refused: {' '.join(words.split())[:300]}"
+            part = [ln.split(None, 1)[-1] for ln in there.files(folder) if ln not in files]
+            failed[Path(folder)] = why + (f"; part of its files are written ({', '.join(part[:5])})" if part else "; its files are as they were")
+    finally:
+        for s, was in before.items():
+            signal.signal(s, was)
+    return failed, hooks
+
+
+def has(there, entry, branch):
+    """This worktree, as git lists it, has the branch checked out, or is in the middle of a rebase or bisect of it."""
+    if "detached" not in entry:
+        return f"branch refs/heads/{branch}" in entry
+    own = Path(there.run(entry[0].partition(" ")[2], "rev-parse", "--absolute-git-dir")[1])
+    return any((own / f).is_file() and (own / f).read_bytes().strip() in (branch.encode(), f"refs/heads/{branch}".encode())
+               for f in ("rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"))
+
+
+def catch_up(runner, repo, branch, new):
+    """The worktree that has the integration branch checked out goes to the pushed commit, or stays and it says why.
+    The landing's own folder is never that one: a topic branch belongs to it."""
+    try:
+        there = There(runner)
+        listed = [e.splitlines() for e in there.git(repo, "worktree", "list", "--porcelain").split("\n\n")]
+        folders = [e[0].partition(" ")[2] for e in listed if has(there, e, branch)]
+    except Exception as e:   # the landing itself is done
+        say(f"checkout: left — the folder that has {branch} was not found: {e}, bring it up to date by hand")
+        pushed.append(f"the folder that has {branch} stayed behind")
+        return
+    for folder in folders:
+        cut, moved, stay, notes = [], False, {}, []
+
+        def why_not():
+            if not os.path.isdir(folder):
+                return "it is not there"
+            if sum(map(os.path.isdir, folders)) > 1:
+                return f"{branch} is checked out in another folder too"
+            if there.run(folder, "symbolic-ref", "-q", "HEAD")[1] != f"refs/heads/{branch}":
+                return hindered(there, folder) or f"it has just left {branch}"
+            if not there.yes(folder, "merge-base", "--is-ancestor", "HEAD", new):
+                return f"its {branch} has commits of its own"
+            return hindered(there, folder)
+        try:
+            if os.path.isdir(folder):
+                folder = there.git(folder, "rev-parse", "--show-toplevel")   # of a submodule, git lists its git folder
+            why = why_not()
+            if not why:
+                why, records, notes = changes(there, folder, there.git(folder, "rev-parse", "HEAD"), new)
+            if not why:
+                moves, stay = submodules(there, folder, records)
+                why = why_not()   # a fetch may have taken long
+            if not why:
+                failed, hooks = unbroken(there, [
+                    (folder, new, "merge", "-q", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", new),
+                    *((s, c, "checkout", "-q", "--detach", "--no-recurse-submodules", "--no-overwrite-ignore", c) for s, c in moves)], cut)
+                why = failed.pop(Path(folder), "")
+                moved = not why
+                notes += hooks
+            if moved:
+                stay.update(failed)
+                late = behind(there, folder, new)
+                notes += [f"submodule {s.relative_to(folder).as_posix()} stays: {stay.get(s, 'it is not at the recorded commit')}, "
+                          "bring it up to date by hand" for s in late]
+                pushed.extend(f"submodule {s.relative_to(folder).as_posix()} in {folder} stayed behind" for s in late)
+        except Exception as e:
+            why, moved = f"{type(e).__name__}: {e}", there.run(folder, "rev-parse", "HEAD")[1] == new
+            if moved:
+                notes.append(f"its submodules were not looked at: {why}")
+                pushed.append(f"submodules in {folder} may have stayed behind")
+        if moved:
+            say(f"checkout: OK — {folder} at {new[:7]}" + "".join(f"; {n}" for n in notes))
+        else:
+            say(f"checkout: left — {folder}: {why}, bring it up to date by hand")
+            pushed.append(f"{folder} stayed behind")
+        if cut:
+            raise KeyboardInterrupt
+
+
 def main(argv):
     if argv[:1] in (["-h"], ["--help"]):
         say(__doc__.strip())
@@ -252,7 +509,7 @@ def main(argv):
         + (", agent/land.json among them" if "agent/land.json" in paths else "")
         + (f'; this change itself sets where it lands, before: "onto": "{before[0]}", "remote": "{before[1]}"' if before != (main_, remote) else ""))
     if a.dry_run:
-        say(f"would run: code-review --level {level}, self-test{''.join(', ' + c['name'] for c in due)}, commit, push to {remote}/{main_}"
+        say(f"would run: code-review --level {level}, self-test{''.join(', ' + c['name'] for c in due)}, commit, push to {remote}/{main_}, then bring the folder that has {main_} checked out to it where that is safe"
             + (f", hosted {hosted}" if hosted else ""))
         say("land: OK — dry run: nothing reviewed, tested or pushed")
         return 0
@@ -310,6 +567,7 @@ def main(argv):
             say(said[-2000:])
             raise Stop("the push failed" + (f", {place} does not have the commit" if there is False else ""))
         say(f"push: OK — {place}")
+        catch_up(runner, repo, main_, new)   # before the hosted run, which may take long
         if hosted:
             say(f"hosted: waiting for {hosted}")
             no = run_checks("hosted", "--hosted", hosted)

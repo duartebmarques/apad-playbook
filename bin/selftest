@@ -128,6 +128,10 @@ It works only in temporary folders, opens no window and changes nothing outside 
   fails each stop it with no branch moved, and so do an answer for another review, a hidden new file, a submodule at another
   commit and an agent/land.json whose branch or remote is missing or unknown, whatever a rule file names; a target the
   landing itself sets is said; a landing is one commit of the tested files; a red hosted run is its verdict; ended from outside, it puts the branch back and says where the commit is; the level agent/land.json names;
+  the folder that has the integration branch checked out is moved to the commit before the hosted run, whole also after
+  Ctrl-C, and a clean submodule on no branch with it; a changed file, one in the way, a commit of its own, an index lock, an
+  unfinished merge, work in a submodule that turns into something else, main in two folders or a folder that is gone leaves
+  it as it is, and the line says why, as does the last one; a git that hangs is ended by a second Ctrl-C or its limit;
   bin/report-defect: SKIP and no record without PLAYBOOK_FAULT_DIR, one exact record with it (also for a product
   named in PLAYBOOK_FAULT_PRODUCT), ERROR and no record for an absolute path, drive, .., spaces, free text, a missing
   argument or folder; a crash planted in a copy of each Python tool (and the lock hook) keeps its line and exit code
@@ -5719,8 +5723,8 @@ class GateRepo:
         return f.read_bytes().decode("ascii").splitlines() if f.exists() else []
 
 
-def check_land(tmp):
-    """bin/land: each step that says no ends the landing before the push; what lands is one commit of the tested files."""
+def land_repo(tmp):
+    """-> (a repository with the gate on, its bare remote, the reviewer's log, the file of planted findings, the environment)."""
     r, far, log, planted = GateRepo(tmp), tmp / "far.git", tmp / "reviews.log", tmp / "findings.txt"
     here = tmp / "tools"
     here.mkdir()
@@ -5743,6 +5747,12 @@ def check_land(tmp):
     r.ok("init", "-q", "--bare", "-b", "main", str(far))
     r.ok("remote", "add", "origin", far.as_posix())
     r.ok("push", "-q", "origin", "main")
+    return r, far, log, planted, env
+
+
+def check_land(tmp):
+    """bin/land: each step that says no ends the landing before the push; what lands is one commit of the tested files."""
+    r, far, log, planted, env = land_repo(tmp)
 
     def tip(where="refs/heads/main"):
         return r.ok("--git-dir", str(far), "rev-parse", where)
@@ -5959,6 +5969,410 @@ def check_land(tmp):
         need(not r.ok("status", "--porcelain"), "after a killed landing: files are left changed")
         said = ended("late", far / "hooks" / "post-receive", signal.SIGTERM)
         need(said == f"land: ERROR — {tip()[:7]} is on origin/main; interrupted" and tip("main^{tree}") == r.ok("rev-parse", "late^{tree}"), f"ended after the push: {said}")
+
+
+def check_land_checkout(tmp):
+    """bin/land brings the folder that has main checked out to the pushed commit, or leaves it wholly as it is and says why."""
+    r, far, log, planted, env = land_repo(tmp)
+    from stat import S_IWRITE
+
+    def drop(folder):   # git's objects are read-only, which Windows keeps to
+        for f in folder.rglob("*"):
+            if f.is_file() and not f.is_symlink():
+                f.chmod(S_IWRITE | 0o400)
+        shutil.rmtree(folder)
+    home = tmp / "o utro é"   # the folder with main; the landing runs in r.d
+    message = tmp / "message.txt"
+
+    def start(name, files, base="origin/main"):   # a topic branch with these files
+        r.ok("fetch", "-q", "origin")
+        r.ok("checkout", "-q", "-B", name, base)
+        for path, text in files.items():
+            r.put(path, text)
+        need(r.commit()[0] == 0, f"{name}: no commit")
+
+    def told(out):
+        need((" stayed behind" in last_line(out)) == any(w in out for w in ("checkout: left", " stays: ", " not looked at: ")), f"the last line on what stayed: {out}")
+
+    def land(code=0, **more):   # -> (its lines, its lines on the checkout)
+        rc, out, err = py("land", "--repo", r.d, "--message", message, env={**env, **more})
+        need(rc == code and "push: OK" in out, f"exit {rc}, {out or tail(err)}")
+        told(out)
+        return out.splitlines(), [ln for ln in out.splitlines() if ln.startswith("checkout: ")]
+
+    def at(folder=None, what="HEAD"):
+        return r.ok("rev-parse", what, cwd=folder or home)
+
+    def looks():
+        return at(), r.ok("symbolic-ref", "HEAD", cwd=home), r.ok("status", "--porcelain", "--ignore-submodules=none", cwd=home), \
+            {f.name: f.read_bytes() for f in home.iterdir() if f.is_file() and f.name != ".git"}
+
+    def moved(case, said, rest=""):
+        tip = at(far, "main")
+        need(len(said) == 1 and said[0].startswith("checkout: OK — ") and f"{home.parent.name}/{home.name} at {tip[:7]}{rest}" in said[0], f"{case}: {said}")
+        need(at() == tip and r.ok("symbolic-ref", "--short", "HEAD", cwd=home) == "main", f"{case}: the folder is not at the commit")
+
+    def stays(case, was, said, why):
+        need(len(said) == 1 and said[0].startswith("checkout: left — ") and f"{home.parent.name}/{home.name}: " in said[0] and why in said[0]
+             and said[0].endswith(", bring it up to date by hand"), f"{case}: {said}")
+        need(looks() == was and at() != at(far, "main"), f"{case}: the folder was changed: {looks()}")
+
+    def reset():
+        r.ok("reset", "-q", "--hard", "origin/main", cwd=home)
+
+    # main checked out in the landing's own folder, where the topic branch takes its place; then nowhere at all
+    start("own", {"app.js": "own\n"}, "main")
+    was = at(r.d, "main")
+    need(land()[1] == [] and at(r.d, "main") == was, "the landing in the folder itself")
+    r.ok("branch", "-q", "-f", "main", "origin/main")
+    start("none", {"app.js": "none\n"})
+    was = at(r.d, "main")
+    need(land()[1] == [] and at(r.d, "main") == was, "no folder has main")
+    # clean, a file of nobody's in it; git's own settings of a merge do not matter
+    r.ok("worktree", "add", "-q", str(home), "main")
+    write(home / "mine.txt", "x\n")
+    start("clean", {"app.js": "clean\n", "new.js": "n\n"})
+    r.ok("config", "branch.main.mergeoptions", "--squash")
+    r.ok("config", "merge.ff", "no")
+    moved("clean", land()[1])
+    r.ok("config", "--unset", "branch.main.mergeoptions")
+    r.ok("config", "--unset", "merge.ff")
+    need((home / "app.js").read_bytes() == b"clean\n" and r.ok("status", "--porcelain", cwd=home) == "?? mine.txt", "clean: its files")
+    (home / "mine.txt").unlink()
+    # git's variables of the landing are not for that folder
+    start("variables", {"app.js": "variables\n"})
+    own = Path(r.ok("rev-parse", "--absolute-git-dir"))
+    moved("git's variables", land(GIT_DIR=str(own), GIT_WORK_TREE=str(r.d), GIT_INDEX_FILE=str(own / "index"))[1])
+    need(not r.ok("status", "--porcelain", cwd=home), "git's variables: the folder's files")
+    # a changed tracked file, one the landing does not touch
+    write(home / "check.sh", "# mine\n")
+    start("changed", {"app.js": "changed\n"})
+    was = looks()
+    stays("a changed file", was, land()[1], "not committed (check.sh)")
+    reset()
+    # a file in the way, unknown to git, then one that git ignores
+    write(home / "way.js", "mine\n")
+    start("way", {"way.js": "theirs\n", "app.js": "way\n"})
+    was = looks()
+    stays("a file in the way", was, land()[1], "way.js")
+    (home / "way.js").unlink()
+    reset()
+    write(r.d / ".git" / "info" / "exclude", "hid.js\n")
+    write(home / "hid.js", "mine\n")
+    start("ignored", {"app.js": "ignored\n"})
+    r.put("hid.js", "theirs\n")
+    r.ok("add", "-f", "hid.js")
+    r.ok("commit", "-q", "-m", "x")
+    was = looks()
+    stays("an ignored file in the way", was, land()[1], "hid.js")
+    (home / "hid.js").unlink()
+    write(r.d / ".git" / "info" / "exclude", "")
+    reset()
+    # a commit of its own
+    r.ok("commit", "-q", "--allow-empty", "--no-verify", "-m", "mine", cwd=home)
+    start("diverged", {"app.js": "diverged\n"})
+    was = looks()
+    stays("a commit of its own", was, land()[1], "commits of its own")
+    reset()
+    # another git command at work there, and a merge that is not finished
+    start("locked", {"app.js": "locked\n"})
+    lock = Path(r.ok("rev-parse", "--absolute-git-dir", cwd=home)) / "index.lock"
+    write(lock, "")
+    was = looks()
+    stays("an index lock", was, land()[1], "another git command is at work there")
+    lock.unlink()
+    reset()
+    side = r.ok("commit-tree", "-p", "HEAD~1", "-m", "side", "HEAD^{tree}", cwd=home)
+    r.ok("merge", "-q", "--no-ff", "--no-commit", side, cwd=home)
+    start("merging", {"app.js": "merging\n"})
+    was = looks()
+    stays("a merge half-way", was, land()[1], "is not finished there")
+    reset()
+    # a rebase and a bisect of main, both on no branch meanwhile
+    for name, begin, give_up in (("rebase", ("-c", "sequence.editor=echo break >", "rebase", "-q", "-i", "HEAD~1"), ("rebase", "--abort")),
+                                 ("bisect", ("bisect", "start", "HEAD", "HEAD~2"), ("bisect", "reset"))):
+        r.ok(*begin, cwd=home)
+        need(r.git("symbolic-ref", "-q", "HEAD", cwd=home)[0], f"{name}: main is checked out, so this case proves nothing")
+        start(name, {"app.js": f"{name}\n"})
+        was, said = at(), land()[1]
+        need(len(said) == 1 and f"{home.name}: a merge, rebase or the like is not finished there" in said[0] and at() == was, f"a {name} of main: {said}")
+        r.ok(*give_up, cwd=home)
+        reset()
+
+    # the branch in two folders; a folder that is gone
+    r.ok("worktree", "add", "-q", "-f", str(tmp / "second"), "main")
+    start("twice", {"app.js": "twice\n"})
+    was, said = looks(), land()[1]
+    need(len(said) == 2 and all("main is checked out in another folder too" in ln for ln in said) and looks() == was, f"main in two folders: {said}")
+    r.ok("worktree", "remove", "--force", str(tmp / "second"))
+    reset()
+    home.rename(tmp / "away")
+    start("gone", {"app.js": "gone\n"})
+    said = land()[1]
+    need(len(said) == 1 and said[0].startswith("checkout: left — ") and f"{home.name}: it is not there, bring" in said[0], f"a folder that is gone: {said}")
+    (tmp / "away").rename(home)
+    reset()
+    # a repository of somebody's in the folder, where the commit has a file; a folder where the commit has a file
+    r.ok("init", "-q", str(home / "emb"))
+    start("embedded", {"emb/x.js": "x\n"})
+    was = looks()
+    stays("a repository in the way", was, land()[1], "emb/x.js lies in a repository of its own")
+    need(not (home / "emb" / "x.js").exists(), "a file was written into another repository")
+    drop(home / "emb")
+    (home / "box").mkdir()
+    write(home / "box" / "mine.js", "mine\n")
+    start("boxed", {"box": "x\n"})
+    was = looks()
+    stays("a folder in the way", was, land()[1], "box is a folder here")
+    drop(home / "box")
+    reset()
+
+    # a submodule: its record moves in each landing; `two` are commits that the folder's own copy has to fetch
+    dep = tmp / "dep.git"
+    r.ok("init", "-q", "-b", "main", str(dep))
+
+    def release(text):
+        write(dep / "lib.js", text)
+        r.ok("add", "-A", cwd=dep)
+        r.ok("commit", "-q", "-m", "x", cwd=dep)
+        return r.ok("rev-parse", "HEAD", cwd=dep)
+
+    def bump(name):   # a topic branch that records the newest commit of the submodule
+        to = release(f"{name}\n")
+        start(name, {"app.js": f"{name}\n"})
+        r.ok("submodule", "-q", "update", cwd=r.d)
+        r.ok("fetch", "-q", "origin", cwd=r.d / "dep")
+        r.ok("checkout", "-q", to, cwd=r.d / "dep")
+        need(r.commit()[0] == 0, f"{name}: no commit")
+        return to
+    release("zero\n")
+    allow = ("-c", "protocol.file.allow=always", "submodule", "-q")
+    start("part", {"app.js": "part\n"})
+    r.ok(*allow, "add", dep.as_posix(), "dep")
+    r.commit()
+    moved("a new submodule", land()[1], "; submodule dep is new, not set up here")
+    bump("sub-unused")
+    said = land()[1]
+    moved("a submodule not set up there", said)
+    need("submodule" not in said[0], f"a submodule not set up there: {said}")
+    need(not (home / "dep" / ".git").exists(), "a submodule was set up that nobody asked for")
+    r.ok(*allow, "update", "--init", cwd=home)
+    to = bump("sub-clean")
+    moved("a clean submodule", land()[1])
+    need(at(home / "dep") == to and not r.ok("status", "--porcelain", "--ignore-submodules=none", cwd=home), "a clean submodule: it did not follow")
+    was = at(home / "dep")
+    write(home / "dep" / "lib.js", "mine\n")
+    bump("sub-changed")
+    moved("a changed submodule", land()[1], "; submodule dep stays: it has changes that are not committed (lib.js), bring it up to date by hand")
+    need(at(home / "dep") == was and (home / "dep" / "lib.js").read_bytes() == b"mine\n", "a changed submodule lost its change")
+    r.ok("fetch", "-q", "origin", cwd=home / "dep")
+    r.ok("checkout", "-q", "-f", at(home, "HEAD:dep"), cwd=home / "dep")
+    r.ok("commit", "-q", "--allow-empty", "-m", "mine", cwd=home / "dep")
+    was = at(home / "dep")
+    bump("sub-own")
+    moved("a submodule with a commit of its own", land()[1], "; submodule dep stays: it is not at the commit recorded before, bring it up to date by hand")
+    need(at(home / "dep") == was, "a submodule's own commit is no longer checked out")
+    r.ok("fetch", "-q", "origin", cwd=home / "dep")
+    r.ok("checkout", "-q", at(home, "HEAD:dep"), cwd=home / "dep")
+    # on a branch it stays there; the next landing, which does not touch it, names it again
+    r.ok("checkout", "-q", "-b", "work", cwd=home / "dep")
+    was = at(home / "dep")
+    bump("sub-branch")
+    moved("a submodule on a branch", land()[1], "; submodule dep stays: it is on branch work, bring it up to date by hand")
+    need((at(home / "dep"), r.ok("symbolic-ref", "--short", "HEAD", cwd=home / "dep")) == (was, "work"), "a submodule on a branch was moved")
+    start("sub-late", {"app.js": "late\n"})
+    moved("a submodule left earlier", land()[1], "; submodule dep stays: it is not at the recorded commit, bring it up to date by hand")
+
+    def follow():   # the folder's submodule at its record, on no branch
+        r.ok("fetch", "-q", "origin", cwd=home / "dep")
+        r.ok("checkout", "-q", "--detach", at(home, "HEAD:dep"), cwd=home / "dep")
+    follow()
+    # its git folder is not where it says
+    dot = home / "dep" / ".git"
+    points = dot.read_text(encoding="utf-8")
+    dot.unlink()   # hidden on Windows, where a hidden file is not written over
+    write(dot, "gitdir: nowhere\n")
+    start("sub-broken", {"app.js": "odd\n"})
+    moved("a broken submodule", land()[1], "; its submodules were not looked at: Error: git rev-parse: ")
+    write(dot, points)
+    # a file in the way inside it, that git ignores there
+    write(Path(r.ok("rev-parse", "--absolute-git-dir", cwd=home / "dep")) / "info" / "exclude", "hid.js\n")
+    write(home / "dep" / "hid.js", "mine\n")
+    write(dep / "hid.js", "theirs\n")
+    was = at(home / "dep")
+    bump("sub-way")
+    said = land()[1]
+    moved("a file in the way in a submodule", said, "; submodule dep stays: git refused: ")
+    need("hid.js" in said[0] and at(home / "dep") == was and (home / "dep" / "hid.js").read_bytes() == b"mine\n", f"a file in the way in a submodule: {said}")
+    (home / "dep" / "hid.js").unlink()
+    follow()
+    # its new commit cannot be had
+    was = at(home / "dep")
+    bump("sub-unfetched")
+    dep.rename(tmp / "dep.away")
+    moved("a commit that cannot be fetched", land()[1], "; submodule dep stays: its new commit could not be fetched, bring")
+    need(at(home / "dep") == was, "a commit that cannot be fetched: the submodule moved")
+    (tmp / "dep.away").rename(dep)
+    # another commit of it staged there
+    r.ok("add", "-f", "dep", cwd=home)
+    r.ok("fetch", "-q", "origin", cwd=home / "dep")
+    need(r.ok("diff", "--cached", "--name-only", cwd=home) == "dep", "nothing is staged, so this case proves nothing")
+    start("sub-staged", {"app.js": "staged\n"})
+    was = looks()
+    stays("a staged submodule", was, land()[1], "not committed (dep)")
+    reset()
+    follow()
+
+    # the commit turns it into something else, or something else into one: work at its place stays, in whatever form
+    def commits_there():
+        r.ok("commit", "-q", "--allow-empty", "-m", "mine", cwd=home / "dep")
+    kinds = [("file", lambda d: write(d, "x\n"), lambda: write(home / "dep" / "mine.txt", "x\n")),
+             ("folder", lambda d: write(d / "x.js", "x\n"), lambda: write(home / "dep" / "lib.js", "mine\n")),
+             ("nothing", lambda d: None, commits_there),
+             ("link", lambda d: d.symlink_to("app.js"), commits_there)][:3 if os.name == "nt" else 4]
+    back = at(far, "main")   # the remote is put back there after each
+    embedded = home / "dep" / ".git"   # its git folder inside it, as a clone made by hand has
+    store = Path(r.ok("rev-parse", "--absolute-git-dir", cwd=home / "dep"))
+    r.ok("config", "--unset", "core.worktree", cwd=home / "dep")
+    embedded.unlink()
+    store.rename(embedded)
+    for kind, make, work in kinds:
+        work()
+        start(f"turn-{kind}", {"app.js": f"{kind}\n"})
+        r.ok("rm", "-q", "-r", "-f", "dep")
+        if (r.d / "dep").exists():
+            drop(r.d / "dep")
+        make(r.d / "dep")
+        r.commit()
+        was, inner = looks(), sorted(f.as_posix() for f in (home / "dep").rglob("*"))
+        stays(f"a submodule becomes a {kind}", was, land()[1], "submodule dep is taken away or replaced, and something is at its place")
+        need(sorted(f.as_posix() for f in (home / "dep").rglob("*")) == inner, f"a submodule becomes a {kind}: work in it is gone")
+        r.ok("update-ref", "refs/heads/main", back, cwd=far)
+        r.ok("fetch", "-q", "origin")
+    need(back == at(), "the folder moved in between")
+    drop(home / "dep")
+    (home / "dep").mkdir()
+    write(home / "two" / "mine.txt", "x\n")
+    start("turn-in", {"app.js": "in\n"})
+    (r.d / "two").mkdir()
+    r.ok("update-index", "--add", "--cacheinfo", f"160000,{at(dep)},two")
+    r.ok("commit", "-q", "-m", "x")
+    was = looks()
+    stays("a folder becomes a submodule", was, land()[1], "submodule two is added, and something is at its place")
+    drop(home / "two")
+    r.ok("update-ref", "refs/heads/main", back, cwd=far)
+    r.ok("fetch", "-q", "origin")
+    if (r.d / "two").exists():
+        (r.d / "two").rmdir()
+    start("turn-none", {"app.js": "none\n"})
+    r.ok("rm", "-q", "-r", "-f", "dep")
+    r.commit()
+    moved("a submodule not set up is taken away", land()[1], "; submodule dep is taken away")
+    r.ok("update-ref", "refs/heads/main", back, cwd=far)
+    r.ok("fetch", "-q", "origin")
+    reset()
+    r.ok(*allow, "update", "--init", cwd=home)
+    # the folder with main is itself a submodule, as a nested tool is: git lists its git folder in place of it
+    nest, first, kept = tmp / "nest", r.d, home
+    r.ok("init", "-q", str(nest))
+    r.ok(*allow, "add", "-b", "main", far.as_posix(), "tool", cwd=nest)
+    home, r.d = nest / "tool", tmp / "nested topic"
+    r.ok("worktree", "add", "-q", "-b", "nested", str(r.d), cwd=home)
+    need(r.gate("install")[0] == 0, "nested: the gate")
+    start("nested-topic", {"app.js": "nested\n"})
+    moved("main in a submodule's folder", land()[1])
+    home, r.d = kept, first
+    reset()
+    # a filter of the folder that hangs: git is ended with it, and the line says how the folder is
+    there, go, end = tmp / "there", tmp / "go", tmp / "end"
+    wait = f"n=0; while [ ! -e '{go}' ] && [ ! -e '{end}' ] && [ $n -lt 900 ]; do sleep 0.1; n=$((n+1)); done; [ -e '{go}' ] || echo x > '{tmp / 'ran-out'}'"
+    write(tmp / "filter.sh", f"case $PWD in */'o utro'*) echo x > '{there}'; {wait};; esac\ncat\n")
+    r.ok("config", "filter.slow.smudge", f"sh '{tmp / 'filter.sh'}'")
+
+    def cut_off(case, why, said, was):
+        need(len(said) == 1 and said[0].startswith("checkout: left — ") and f"git was ended: {why}; " in said[0]
+             and ("its files are as they were" in said[0]) == (looks()[2] == was[2]), f"{case}: {said}, {looks()[2]}")
+        need(looks()[:2] == was[:2] and not (tmp / "ran-out").exists(), f"{case}: the folder's branch moved, or the filter was waited for")
+        end.touch()   # should the filter have outlived git
+        lock.unlink(missing_ok=True)   # on Windows git is killed unasked
+        r.ok("clean", "-q", "-f", cwd=home)
+        r.ok("config", "filter.slow.smudge", "cat")
+        reset()
+        r.ok("config", "filter.slow.smudge", f"sh '{tmp / 'filter.sh'}'")
+        r.ok("submodule", "-q", "update", cwd=home)
+        there.unlink()
+        end.unlink(missing_ok=True)
+    start("hang", {".gitattributes": "slow.js filter=slow\n", "slow.js": "hang\n"})
+    r.ok("submodule", "-q", "update", cwd=r.d)
+    was = looks()
+    cut_off("a filter that hangs", "it took longer than 5 s", land(PLAYBOOK_LAND_STEP_LIMIT="5")[1], was)
+    if os.name == "nt":   # no Ctrl-C can be sent to one program there, and no `gh` without .exe is found
+        return
+    # before the hosted run, and its verdict stays the landing's
+    start("hosted", {"app.js": "hosted\n", "agent/land.json": '{"onto": "main", "remote": "origin", "hosted": "ci.yml"}'})
+    out, said = land(1, END="failure")
+    moved("a red hosted run", said)
+    need(out.index(said[0]) < out.index("hosted: waiting for ci.yml"), f"the folder waited for the hosted run: {out}")
+    start("plain", {"agent/land.json": '{"onto": "main", "remote": "origin"}'})
+    land()
+
+    # Ctrl-C as a terminal sends it, to the whole group, while git writes the folder's files: a filter says it is there and waits.
+    # Then while a hook of the folder is at work that would never end: it is ended, the submodule still follows.
+    def interrupted(there, go=None, twice=False):
+        p = subprocess.Popen([sys.executable, "-B", str(BIN / "land"), "--repo", str(r.d), "--message", str(message)], env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            while not there.exists() and p.poll() is None:
+                time.sleep(0.05)
+            if not there.exists():
+                raise Failed(f"the landing never got there: {p.communicate()[0].decode('utf-8', 'replace')}")
+            os.killpg(p.pid, signal.SIGINT)
+            first = b""
+            if twice:   # the second one once the first was seen
+                while b"interrupt again" not in first:
+                    line = p.stdout.readline()
+                    need(line, f"it did not wait for the folder: {first}")
+                    first += line
+                os.killpg(p.pid, signal.SIGINT)
+            if go:
+                write(go, "x")
+            out = first.decode("utf-8", "replace").splitlines() + p.communicate(timeout=TIMEOUT)[0].decode("utf-8", "replace").splitlines()
+        finally:
+            write(tmp / "end", "x")
+            p.kill()
+        need(out[-1].startswith(f"land: ERROR — {at(far, 'main')[:7]} is on origin/main; ") and out[-1].endswith("; interrupted"), f"interrupted: {out}")
+        told("\n".join(out))
+        need(r.ok("symbolic-ref", "--short", "HEAD") not in ("main", ""), "interrupted: the topic branch is not back")
+        return [ln for ln in out if ln.startswith("checkout: ")]
+    to = bump("cut")
+    r.put("slow.js", "s\n")
+    r.put("zz.js", "z\n")
+    r.commit()
+    moved("Ctrl-C while the files are written", interrupted(there, go))
+    need(at(home / "dep") == to and not r.ok("status", "--porcelain", "--ignore-submodules=none", cwd=home), "Ctrl-C while the files are written: half-way")
+    for f in (there, end):
+        f.unlink()
+    # twice while the filter hangs
+    go.unlink()
+    start("cut-twice", {"slow.js": "twice\n"})
+    was = looks()
+    cut_off("a second Ctrl-C", "it was interrupted", interrupted(there, twice=True), was)
+    hook = r.d / ".git" / "hooks" / "post-merge"
+    write(hook, f"#!/bin/sh\necho x > '{there}'\n{wait}\n")
+    hook.chmod(0o755)
+    to = bump("hook")
+    said = interrupted(there)
+    moved("Ctrl-C during a hook", said, "; a hook in ")
+    need(said[0].endswith("was ended: it was interrupted"), f"Ctrl-C during a hook: {said}")
+    need(at(home / "dep") == to and not r.ok("status", "--porcelain", "--ignore-submodules=none", cwd=home), "Ctrl-C during a hook: half-way")
+    need(not (tmp / "ran-out").exists(), "the hook was waited for")
+    # one that breaks the submodule too: the folder is at the commit all the same, and the interruption still counts
+    for f in (there, end):
+        f.unlink()
+    write(hook, hook.read_text(encoding="utf-8").replace("echo x", f"echo 'gitdir: nowhere' > '{dot}'\necho x", 1))
+    bump("hook-breaks")
+    moved("a hook that breaks a submodule", interrupted(there), "; its submodules were not looked at: Error: git ")
+    hook.unlink()
 
 
 NOT_RUN = ("Refused: main takes only code that passed the self-test, and it has not run on %s as it is now. Run \"git selftest\" (in "
@@ -6774,6 +7188,7 @@ CHECKS = [
     ("brief", check_brief),
     ("run-checks", check_run_checks),
     ("land", check_land),
+    ("land-checkout", check_land_checkout),
     ("state-folder", check_state),
     ("state-tools", check_state_tools),
     ("stages", check_stages),
