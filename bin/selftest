@@ -6436,6 +6436,24 @@ def check_gate_setup(tmp):
     m.ok("config", "--unset", "merge.ff")
     need(m.gate("refresh") == (0, "gate: on") and m.git("config", keys[0])[1] == "--no-ff", "merge.ff gone again")
     need(t.git("config", "branch.trunk.mergeOptions")[1] == "--no-ff", "trunk")
+    # remove takes gate.main out where the gate set it; the project's own, or one no record tells apart, stays and is named
+    stays = "gate: gate.main=%s stays: nothing records that the gate set it"
+    for what in ("install", "join"):
+        g = GateRepo(tmp, f"trunk {what}", branch="trunk", on=False)
+        before = g.ok("config", "--local", "--list")
+        need(g.gate(what) == (0, "gate: on") and g.git("config", "gate.main")[1] == "trunk", f"{what} on trunk")
+        g.ok("config", "merge.ff", "false")  # takes the gate's merge settings back, not its main
+        need(g.gate("refresh")[0] == 0 and g.git("config", "gate.main")[1] == "trunk", "merge.ff took gate.main out")
+        g.ok("config", "--unset", "merge.ff")
+        need(g.gate("remove") == (0, "gate: off"), "remove on trunk")
+        need(g.ok("config", "--local", "--list").replace("gate.state=off", "").strip() == before, f"remove left settings: {g.ok('config', '--local', '--list')}")
+    g.gate("install")
+    g.ok("config", "gate.main", "release")  # the project's own word since
+    g.gate("remove")
+    need(g.git("config", "gate.main")[1] == "release" and not g.git("config", "gate.setmain")[1], "remove took the project's later gate.main")
+    g.gate("install")
+    rc, said = g.git("-c", "alias.gate=!sh \"$GATE\" remove", "gate", GATE=(BIN / "gate").as_posix())
+    need(rc == 0 and said.splitlines()[-2:] == [stays % "release", "gate: off"] and g.git("config", "gate.main")[1] == "release", f"the project's own gate.main: {said}")
     # who installs it
     new = tmp / "new project"
     write(tmp / "trunk-gitconfig", "[init]\n\tdefaultBranch = trunk\n")
@@ -6517,6 +6535,53 @@ def check_gate_join(tmp):
         need(not [k for k in after if k in ours or k.startswith(".git/commit-gate")], f"{name}: remove left {sorted(after)}")
         need(listed_after.replace("gate.state=off", "").strip() == listed, f"{name}: remove left settings: {listed_after}")
         need(r.gate("install")[0] == 4, f"{name}: install joined by itself after a removal")
+    # beside an alias of its own, here or the user's: a refusal names a command that records, from any folder of the project
+    for where in ("--local", "--global"):
+        r = GateRepo(tmp, f"way{where}", on=False)
+        r.env["GIT_CONFIG_GLOBAL"] = str(tmp / f"gitconfig{where}")
+        r.ok("config", where, "alias.selftest", "!echo theirs")
+        need(r.gate("join") == (5, "gate: partly on — without selftest") and r.commit()[0] == 0, f"{where}: the join")
+        r.put("sub/a.js", "a\n")
+
+        def follow(said):  # runs the command between the backticks as it is written
+            named = re.search(r"[Rr]un `([^`]+)`", said)
+            need(named and "git selftest" not in said, f"{where}: names no command of ours: {said}")
+            rc, out, err = run([find_bash(), "-c", named[1]], cwd=r.d / "sub", env=r.env)
+            return rc, (out + err).strip()
+        got = r.commit()
+        r.refused(got, "has not run on sub/a.js")
+        rc, said = follow(got[1])
+        need(rc == 0 and "gate: self-test passed" in said and len(r.record()) == 1, f"{where}: the command it names: {rc}, {said}")
+        got = r.commit()
+        need(got[0] == 0, f"{where}: refused again: {got}")
+        r.put("sub/a.js", "b\n")
+        need(r.commit("--no-verify")[0] == 0, "a commit without the hooks")
+        r.ok("init", "-q", "--bare", str(tmp / f"far{where}"))
+        push = ("push", "-q", (tmp / f"far{where}").as_posix(), "main")
+        got = r.git(*push)
+        r.refused(got, "has not passed the self-test (sub/a.js)")
+        need(follow(got[1])[0] == 0 and r.git(*push)[0] == 0, f"{where}: the push after the command it names")
+        r.put("check.sh", "echo x >>gen.js\n")  # what the run itself says, and the refusal after it
+        r.put("gen.js", "x\n")
+        need("gen.js" in follow(follow(r.commit()[1])[1])[1] and "While the last self-test ran, gen.js changed" in r.commit()[1], f"{where}: a file each run changes")
+        need("git selftest" not in r.commit()[1] and r.git("selftest") == (0, "theirs"), f"{where}: the alias")
+    # core.hooksPath that names git's own folder: one that does not exist yet, one below the home folder
+    for name, value, there in (("new folder", ".git/hooks", False), ("new, slash", ".git/hooks/", False), ("home", "~" + "/home/.git/hooks", True), ("new, home", "~" + "/new, home/.git/hooks", False)):
+        r = GateRepo(tmp, name, on=False)
+        r.env["HOME"] = tmp.as_posix()
+        shutil.rmtree(r.d / ".git" / "hooks", ignore_errors=True)
+        if there:
+            (r.d / ".git" / "hooks").mkdir()
+        r.ok("config", "core.hooksPath", value)
+        need(r.gate("join") == (0, "gate: on") and r.gate("status") == (0, "gate: on"), f"{name}: git's own hooks folder: {r.gate('status')}")
+        r.put("k.txt", gate_samples()["text"]["refuse"][0])
+        r.refused(r.commit(), "k.txt line 1 adds")
+    for name, value in (("another", "hooks"), ("another home", "~" + "/hooks")):  # not git's own
+        r = GateRepo(tmp, name, on=False)
+        r.env["HOME"] = tmp.as_posix()
+        shutil.rmtree(r.d / ".git" / "hooks", ignore_errors=True)
+        r.ok("config", "core.hooksPath", value)
+        need(r.gate("join") == (5, f"gate: partly on — without {lost_all}") and not list((r.d / ".git").glob("hooks/*")), f"{name}: {r.gate('status')}")
     # nothing of its own there: the same as install, also after a removal
     r, same = GateRepo(tmp, "plain", on=False), GateRepo(tmp, "installed")
     for _ in range(2):
