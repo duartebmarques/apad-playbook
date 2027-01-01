@@ -6,7 +6,6 @@
 - TE6 WHEN you support an operating system you have no machine for -> test on a virtual machine of it; run hosted CI by hand only to confirm a commit that already passed. Why: remote runs are slow and alert the owner.
   Check: a check written where it cannot run is marked unproven and run on the first machine that can.
 - TE7 WHEN a failure looks transient -> retry once, keep the first failure's output, report a pass as not reproduced, not fixed; to reproduce, loop the trigger by script, until the first fault (for a rate: N runs), save each fault's log. Why: a passing retry proves no cause; logs rotate.
-- TE8 WHEN you trim tests -> keep the cases for malformed input, cancellation, cleanup and permission errors. Why: these catch the worst regressions.
 - TE9 WHEN you write notes or a report -> label each statement observed, derived, inferred or unknown; a log or success status proves its own event, not its effect or lasting past a restart; a reviewer's finding stays inferred until a run confirms. Why: guesses harden into facts.
 - TE10 WHEN you call a user-reported bug fixed -> replay their failure end to end and see it pass; where logs or internal state disagree with the user, trust the user. Why: state can look right while it fails.
 - TE11 WHEN a pipeline will consume scarce human time or input -> first push a toy input through every stage, warnings on, until the last consumer accepts it and rejects mismatches loudly. Why: a silent stage can discard input.
@@ -17,5 +16,6 @@
 - TE16 WHEN a test checks a terminal program or screen -> drive it through a pseudo-terminal, send keys only at the expected prompt, assert on a file it writes; else capture the screen before it stops and diff with a reference. Why: screens re-render and clear on exit.
   Check: start with notices dismissed; test them alone; one shown mid-test refocuses the screen.
 - TE17 WHEN a test harness starts processes -> stop them in a cleanup block on every exit path (`finally`, `trap cleanup EXIT`); state that must survive a kill also needs SG2's marker. Why: failed runs leave servers running.
+  Check: one helper starts the product's server, on port 0; it refuses the default port (the user's copy), also when settings name none.
 - TE18 WHEN checks fail -> make each print why (state, timings, log tail); when it names load or order (TE7 finds it), fix that instead of quieting the machine or locking out other work. Why: users' machines are loaded too.
   Check: waits end on the event (their limit, 90 s, only on a hang); none compares elapsed time; stand-ins live until ended.
