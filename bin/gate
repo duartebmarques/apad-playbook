@@ -2,13 +2,15 @@
 # commit-gate — keeps keys out of a project's commits and code that failed or missed its self-test off main.
 # usage: git selftest   runs the self-test command of agent/TOOLS.md and records the result; its exit code,
 #        0 = also when there is no command yet, 2 = could not run
-#        gate install | refresh | status | remove   in a project, started by git, which brings its own sh and tools:
+#        gate install | join | refresh | status | remove   in a project, started by git, which brings its own sh and tools:
 #          GATE=<playbook>/bin/gate git -C <project> -c alias.gate='!sh "$GATE" install' gate
 #        last line, exit code: `gate: on` 0 | `gate: needs a refresh` 1 | an error 2 | `gate: off`, `gate: not installed` 3
-#        | `gate: own hooks — …` 4 (hooks, core.hooksPath or a selftest alias of the project's own: nothing is touched)
-#        | `gate: partly on — without <names>` 5 (switched on, then another program put its own pre-commit, pre-merge-commit
-#        or pre-push hook or `selftest` alias in place of ours: the others go on; `fast-forward`: the user's own merge.ff or branch.main.mergeOptions lets main
+#        | `gate: own hooks — …` 4 (not on, and hooks, core.hooksPath or a selftest alias of the project's own: nothing is touched)
+#        | `gate: partly on — without <names>` 5 (on, but the pre-commit, pre-merge-commit or pre-push hook or the `selftest`
+#        alias is another program's, since before a join or put there later: the others go on; core.hooksPath set to another
+#        folder: without all three hooks, as git runs none of ours; `fast-forward`: the user's own merge.ff or branch.main.mergeOptions lets main
 #        move without a hook, which the push then checks). `gate: off — <why>` 3: hooks cannot run there.
+#        join is install beside what the project has of its own: it puts in what is free and writes over nothing.
 #        refresh acts only where the gate is on; remove answers `gate: off` with 0 and is remembered.
 # This one file, copied, is each of the three hooks (pre-commit, pre-merge-commit, pre-push), and the program of the alias
 # beside the record (a hook can be replaced by another program's), so a project needs neither the playbook nor Python. The hooks start no project code: they search added lines for keys and read the record.
@@ -289,12 +291,12 @@ unset_ours() { # what mine() set, where it still is as it was set
 }
 mine() { git config --local "$1" "$2" && git config --local --add gate.set "$1" || exit 2; }
 
-setup() { # install | refresh | status
-  gate='' main='' alias='' path='' lost='' same=1 set='' free='' pull='' apart='' ff='' put=''
+setup() { # install | join | refresh | status
+  own='' aside='' gate='' main='' alias='' path='' lost='' same=1 set='' free='' pull='' apart='' ff='' put=''
   while IFS=$T read -r scope l; do
     case $scope:$l in
       command:*) ;; # the caller's own `-c`, not the project's
-      *:core.hookspath*) path=1 ;;
+      *:core.hookspath*) own=core.hooksPath path=${l#* } ;;
       *:'alias.selftest '*) alias=${l#* }; case $alias in "$ALIAS") ;; "$ALIAS_1") alias='' ;; *) lost=' selftest' ;; esac ;;
       local:'gate.state '*) gate=${l#* } ;;
       local:'gate.main '*) main=${l#* } ;;
@@ -306,12 +308,13 @@ setup() { # install | refresh | status
   done <<EOT
 $(git config --show-scope --get-regexp '^(core\.hookspath|alias\.selftest|gate\.(state|main)|branch\..*\.mergeoptions|(pull|merge)\.ff|gate\.set)$')
 EOT
+  [ -z "$own" ] || [ "$path" -ef "$common/hooks" ] || aside=1 # git looks for hooks elsewhere: none of ours would run
   for h in $HOOKS; do
     f=$common/hooks/$h l=''
-    if { [ -e "$f" ] || [ -L "$f" ]; } && ! ours "$f"; then lost="$lost $h"; continue; fi
+    if [ -n "$aside" ] || { { [ -e "$f" ] || [ -L "$f" ]; } && ! ours "$f"; }; then lost="$lost $h"; continue; fi
     [ -x "$f" ] && cmp -s "$0" "$f" || same=''
   done
-  [ "$1$gate" = installoff ] || [ "$gate" != off ] || { echo 'gate: off'; exit 3; }
+  case $1$gate in installoff | joinoff) ;; *off) false ;; esac || { echo 'gate: off'; exit 3; }
   cmp -s "$0" "$common/commit-gate/gate" || same=''
   if [ -n "$ff" ]; then # the user's own choice for every merge: nothing of ours beside it
     [ -z "$put" ] || same=''
@@ -323,11 +326,11 @@ EOT
     done
     [ -n "$pull" ] || same=''
   fi
-  own=''
-  case $lost in *pre-commit*pre-merge-commit*pre-push*) own="hooks of its own" ;; ?*) [ "$gate" = on ] || own="its own$lost" ;; esac
-  [ -z "$path" ] || own='core.hooksPath'
-  [ -z "$own" ] || { echo "gate: own hooks — this project has $own, which stays as it is"; exit 4; }
-  [ "$1" = install ] || [ "$gate" = on ] || { echo 'gate: not installed'; exit 3; }
+  if [ "$1" != join ] && [ "$gate" != on ]; then
+    case $own$lost in core.hooksPath*) ;; *pre-commit*pre-merge-commit*pre-push*) own='hooks of its own' ;; ?*) own="its own$lost" ;; esac
+    [ -z "$own" ] || { echo "gate: own hooks — this project has $own, which stays as it is"; exit 4; }
+    [ "$1" = install ] || { echo 'gate: not installed'; exit 3; }
+  fi
   if [ -z "$same" ] || [ -z "$alias" ] || [ "$gate" != on ]; then
     [ "$1" != status ] || { echo 'gate: needs a refresh'; exit 1; }
     mkdir -p "$common/hooks" "$common/commit-gate" || exit 2
@@ -377,7 +380,7 @@ case ${0##*/}:${1-}:$# in
   pre-commit::0 | pre-merge-commit::0) on_commit "${0##*/}" ;;
   pre-push:*) on_push ;;
   *:selftest:1) self_test ;;
-  *:install:1 | *:refresh:1 | *:status:1) setup "$1" ;;
+  *:install:1 | *:join:1 | *:refresh:1 | *:status:1) setup "$1" ;;
   *:remove:1) remove ;;
-  *) say 'usage: git selftest (no arguments), or gate install | refresh | status | remove'; exit 2 ;;
+  *) say 'usage: git selftest (no arguments), or gate install | join | refresh | status | remove'; exit 2 ;;
 esac

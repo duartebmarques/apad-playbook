@@ -123,7 +123,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   saved on another branch; without a self-test command the key search alone; each form of key and key file refused by
   file and line and never shown, a mistake let through for one file version; binary and large files do not stop a
   commit, a search that cannot finish does; files the self-test itself changes are named with the way out; a hanging self-test ended with what it started; install, refresh, status
-  and remove, hooks of the project's own untouched, partly on when another program replaces one later, off where none can run, on in a new project and not in an adopted one;
+  and remove, hooks of the project's own untouched, join beside an own hook, alias or hooks folder and out again, partly on when another program replaces one later, off where none can run, on in a new project and not in an adopted one;
   bin/land, on a bare remote: a medium finding nobody answered, a high one, a review, self-test, due check, hook or push that
   fails each stop it with no branch moved, and so do an answer for another review, a hidden new file, a submodule at another
   commit and an agent/land.json whose branch or remote is missing or unknown, whatever a rule file names; a target the
@@ -6344,12 +6344,13 @@ def check_gate_setup(tmp):
             continue  # Windows has no execute permission to lose
         need(r.gate("status") == (1, "gate: needs a refresh"), f"status: {r.gate('status')}")
         need(r.gate("refresh") == (0, "gate: on") and r.gate("status")[0] == 0, "refresh did not repair it")
-    # a hooks folder of the project: none of ours acts, and nothing is touched
+    # switched on, then a hooks folder is set: git runs none of ours, which is said, and nothing is touched
     r.ok("config", "core.hooksPath", ".husky")
     before = git_files(r)
-    for what in ("install", "refresh", "status"):
-        rc, said = r.gate(what)
-        need(rc == 4 and said.startswith("gate: own hooks — this project has core.hooksPath") and git_files(r) == before, f"{what} with a hooks folder: {rc}, {said}")
+    for what in ("install", "join", "refresh", "status"):
+        need(r.gate(what) == (5, "gate: partly on — without pre-commit pre-merge-commit pre-push") and git_files(r) == before, f"{what} with a hooks folder set later: {r.gate(what)}")
+    r.ok("config", "core.hooksPath", ".git/hooks")  # another name for the place where ours are
+    need(r.gate("status") == (0, "gate: on"), f"a hooks folder that is git's own: {r.gate('status')}")
     r.ok("config", "--unset", "core.hooksPath")
     need(r.gate("refresh")[0] == 0, "refresh after the hooks folder went")
     # another program puts a hook or an alias in place of ours later: the rest goes on, is refreshed, and goes with the switch
@@ -6462,6 +6463,65 @@ def check_gate_setup(tmp):
         up.write_bytes(up.read_bytes() + b"# old\n")
         rc, out, err = py("update-project", old, "--apply", "--safe")
         need("update  the commit gate's copy: gate: on" in out.splitlines() and last_line(out).startswith("update-project: ") and up.read_bytes() == (BIN / "gate").read_bytes(), f"update-project: {out}{err}")
+
+
+def check_gate_join(tmp):
+    """bin/gate join: beside hooks, a hooks folder and an alias of the project's own, which stay byte for byte; remove takes out ours alone."""
+    hooks, names = ".git/hooks/", ["pre-commit", "pre-merge-commit", "pre-push"]
+    lost_all = " ".join(names)
+    mine = "#!/bin/sh\n# mine\necho ran >>\"$(git rev-parse --git-common-dir)/mine-ran\"\n"
+    cases = (  # name, files, settings, what install names, what join goes without, is pre-commit free
+        ("hook", [hooks + "pre-push"], {}, "its own pre-push", "pre-push", True),
+        ("first hook", [hooks + "pre-commit"], {}, "its own pre-commit", "pre-commit", False),
+        ("hooks", [hooks + h for h in names], {}, "hooks of its own", lost_all, False),
+        ("alias", [], {"alias.selftest": "!true"}, "its own selftest", "selftest", True),
+        ("folder", [".husky/pre-commit"], {"core.hooksPath": ".husky"}, "core.hooksPath", lost_all, False),
+        ("all", [hooks + "pre-push", ".husky/pre-commit"], {"core.hooksPath": ".husky", "alias.selftest": "!true"}, "core.hooksPath", "selftest " + lost_all, False),
+    )
+    for name, files, settings, has, without, free in cases:
+        r = GateRepo(tmp, name, on=False)
+        for f in files:
+            write(r.d / f, mine)
+            os.chmod(r.d / f, 0o755)
+        for k, v in settings.items():
+            r.ok("config", k, v)
+
+        def project():  # its git settings, and each file outside git's own store: content, mode, time
+            kept = [p for p in sorted(r.d.rglob("*")) if p.is_file() and p.relative_to(r.d).parts[:2] != (".git", "objects") and p != r.d / ".git" / "config"]
+            return r.ok("config", "--local", "--list"), {p.relative_to(r.d).as_posix(): (p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns) for p in kept}
+        listed, before = project()
+        for what in ("install", "status"):
+            rc, said = r.gate(what)
+            need(rc == 4 and said == f"gate: own hooks — this project has {has}, which stays as it is" and project() == (listed, before), f"{name}: {what} before the join: {rc}, {said}")
+        want = (5, f"gate: partly on — without {without}")
+        got = r.gate("join")
+        need(got == want, f"{name}: join: {got}")
+        joined = project()
+        need({k: joined[1].get(k) for k in before} == before, f"{name}: join changed a file of the project")
+        need(all(r.ok("config", k) == v for k, v in settings.items()), f"{name}: join changed a setting of the project")
+        ours = {hooks + h for h in names if h not in without.split()} | {".git/commit-gate/gate"}
+        need(set(joined[1]) - set(before) == ours, f"{name}: join put in {sorted(set(joined[1]) - set(before))}")
+        for what in ("join", "install", "refresh", "status"):
+            need(r.gate(what) == want and project() == joined, f"{name}: {what} after the join: {r.gate(what)}")
+        r.put("k.txt", gate_samples()["text"]["refuse"][0])
+        if free:
+            r.refused(r.commit(), "k.txt line 1 adds")
+        else:  # git runs the project's own hook there, as before
+            need(r.commit()[0] == 0 and (r.d / ".git" / "mine-ran").exists(), f"{name}: the project's own hook does not run")
+            (r.d / ".git" / "mine-ran").unlink()
+        if "alias.selftest" not in settings:
+            r.tested()
+        need(r.gate("remove") == (0, "gate: off"), f"{name}: remove")
+        listed_after, after = project()
+        need({k: after.get(k) for k in before if k != ".git/index"} == {k: v for k, v in before.items() if k != ".git/index"}, f"{name}: remove changed a file of the project")
+        need(not [k for k in after if k in ours or k.startswith(".git/commit-gate")], f"{name}: remove left {sorted(after)}")
+        need(listed_after.replace("gate.state=off", "").strip() == listed, f"{name}: remove left settings: {listed_after}")
+        need(r.gate("install")[0] == 4, f"{name}: install joined by itself after a removal")
+    # nothing of its own there: the same as install, also after a removal
+    r, same = GateRepo(tmp, "plain", on=False), GateRepo(tmp, "installed")
+    for _ in range(2):
+        need(r.gate("join") == (0, "gate: on") and sorted(r.ok("config", "--local", "--list").splitlines()) == sorted(same.ok("config", "--local", "--list").splitlines()), "join where nothing is the project's own")
+        r.gate("remove")
 
 
 def records(d):
@@ -6666,6 +6726,7 @@ CHECKS = [
     ("gate-generated", check_gate_generated),
     ("gate-hang", check_gate_hang),
     ("gate-setup", check_gate_setup),
+    ("gate-join", check_gate_join),
     ("report-defect", check_report_defect),
 ]
 
