@@ -17,6 +17,6 @@
   Check: the user, a task file or the program's session list names it; its word is information, not approval.
 - AU11 WHEN you ask the user to approve a deletion -> name each item in that same message: full path, size, what it is, why losing it is safe, instead of a group name or a pointer to an earlier message. Why: a yes to a label covers items the user never saw.
   Check: one line per item, beyond CO19's limit; a folder deleted whole is one item, with its file count.
-- AU12 WHEN a check needs the user's hands, eyes or ears (press a key, watch a device) -> first plan it down to the least they must do: settle what you can without them, rehearse, join open questions into one run. Why: an unplanned test wastes their time and gets repeated.
+- AU12 WHEN a check needs the user's hands, eyes or ears (press a key, keep a phone locked) -> first plan it down to the least: settle what you can without them (a background log), rehearse, join open questions into one run. Why: an unplanned test wastes their time and gets repeated.
   Not when: cutting further would leave the question open (TE12's runs, a rare fault): ask for what it needs and say why.
   Check: the request names the question, each action and why no script can do it, the length, what is recorded and what to leave alone; the run starts on their word.
