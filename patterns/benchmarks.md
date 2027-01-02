@@ -8,3 +8,6 @@
 - BM7 WHEN a small regression has no known cause -> profile both builds briefly before bisecting commits, and rerun only the unresolved cases. Why: bisecting a tiny signal takes hours.
 - BM8 WHEN a reference measurement drifts from its baseline -> stop and investigate instead of adopting the drifted run as the new baseline. Why: drift means the setup changed.
 - BM9 WHEN agents here run benchmarks and their harness has pre-tool hooks -> set `python3 <playbook>/bin/lock hook` as the pre-tool hook of shell and helper-launch tools in git-ignored settings to block them during the hold; `HOLD_OVERRIDE=1 <command>` only to stop or repair, reported. Why: voluntary pauses fail.
+- BM10 WHEN you will stress a machine or change its settings where another session works -> message it the need, length and effect, ask what it runs and has waiting; agree: now (often no harm), a time, or its real work as the load. Why: a free lock hides a working session.
+  Not when: an ordinary build or test: CO4 is enough. For an A/B comparison (BM3) agree on the time alone.
+  Check: it hears the start and the end; no answer is no yes: do other work, ask again, then do the shortest run that answers the question.

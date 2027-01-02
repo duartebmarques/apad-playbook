@@ -21,7 +21,7 @@ The user's current instruction > the project's rules (its CLAUDE.md or AGENTS.md
 - design what a tool prints, cut cost or time, run heavy jobs, add a cache -> patterns/token-efficiency.md (TK)
 - put a folder under version control, bump a version, edit an unversioned tool, or work in a fork -> patterns/version-control.md (VC)
 - write or run tests, debug a failure, prove a fix, write notes or a report, or decide if a feature is done -> patterns/testing-and-evidence.md (TE)
-- measure speed or resource use, compare two builds or settings, or chase a slowdown -> patterns/benchmarks.md (BM)
+- measure speed or resources, stress a machine, compare builds, or chase a slowdown -> patterns/benchmarks.md (BM)
 - write or change code, handle input, start a subprocess, or target several operating systems -> patterns/code-quality-and-change-hygiene.md (CQ)
 - merge onto the integration branch, tag a release, set up or run a review, or pick upstream commits into a fork -> patterns/code-review.md (CR)
 - package, deploy or install the product, release, edit CI configuration, or install third-party code that runs unattended -> patterns/deploy-pipeline.md (DP)
