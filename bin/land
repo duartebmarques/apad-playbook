@@ -18,6 +18,10 @@ Steps; the first that fails ends the landing, and no option leaves one out:
              In a project with open task files (bin/task) it also has to be known which task this is: by --task, by the record
              (bin/record), or by the one task file changed; else it stops. The file must say by then that it is done
              (`bin/task close`) or what is left (`bin/task part`). A task left out is not closed.
+             When the state lies in private notes (bin/state-folder), a branch that changes agent/tasks/, agent/ideas/ or
+             agent/STATUS.md stops here; taking them out, and the one line that points to the notes, pass. A branch that
+             takes that line out of STATUS.md brings the plan back into the project: it passes while agent/private/work/README.md
+             begins with `agent-work: back` or has a line `agent-work-back: begun`, which changes nothing for bin/state-folder.
 2 review     bin/code-review over the whole change. A review of the same files before and after is used again, whatever the
              commits are called by now (amended, squashed, rebased onto the same files), so answers fit it.
              "review": "deep" in agent/land.json: at that level, else quick.
@@ -43,7 +47,7 @@ Last line, exit code:
 Nothing was pushed, unless the line begins with where the commit is.
 Logs and the review: land/ and run-checks/ in the checkout's git folder, a review kept 7 days. Standard library only.
 """
-import argparse, collections, fnmatch, json, os, re, shutil, signal, subprocess, sys, tempfile, time
+import argparse, collections, fnmatch, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -444,6 +448,28 @@ def catch_up(runner, repo, branch, new):
             raise KeyboardInterrupt
 
 
+def moved_plan(repo, paths, base, tip, main_, asked):
+    """Ends the landing of a change to state files that lie in private notes by now: nobody would read it."""
+    state = load("state-folder")
+    kind, at = state.look(repo)
+
+    def points(commit):
+        return (asked("show", f"{commit}:agent/STATUS.md").splitlines() or [""])[0].strip() == state.POINTER
+    out = points(base) and not points(tip)
+    if out:   # the branch takes the pointer out: right only where the notes say that the plan goes back
+        if state.going_back(repo):
+            return
+        kind, at = ("absent", "") if kind == "project" else (kind, at)
+    old = [f for f in paths if re.match(r"agent/(tasks/|ideas/|STATUS\.md$)", f) and (out and f == "agent/STATUS.md" or asked("ls-tree", tip, "--", f)
+           and asked("show", f"{tip}:{f}").strip() != state.POINTER)] if kind != "project" else []
+    if old:
+        there = [f for f in old if asked("ls-tree", base, "--", f)]
+        ways = [f"git restore --source={main_} --staged --worktree -- {shlex.join(there)}"] if there else []
+        ways += [f"git rm -- {shlex.join(f for f in old if f not in there)}"] if len(there) < len(old) else []
+        raise Stop(f"the state of this project lies in its private notes, and this branch writes it in the old place: {', '.join(old[:8])}"
+                   + (" and more" if len(old) > 8 else "") + f"; put what is new into {at or 'the notes, on a computer that has them'}, then: {'; '.join(ways)}; commit, and land again")
+
+
 def tasks_of(repo, a, paths, base, asked):
     """(bin/task as a module, its project, [(name, title, "none" or "part", is it news: of a part its `Left:`)]); ends the landing when it is not known
     which task this is, or its file does not say what is done."""
@@ -598,6 +624,7 @@ def main(argv):
     say(f"branch: OK — {topic}, {len(paths)} files on {remote}/{main_} {base[:7]}"
         + (", agent/land.json among them" if "agent/land.json" in paths else "")
         + (f'; this change itself sets where it lands, before: "onto": "{before[0]}", "remote": "{before[1]}"' if before != (main_, remote) else ""))
+    moved_plan(repo, paths, base, tip, f"{remote}/{main_}", asked)
     began = time.time()
     tasks, project, lands = tasks_of(repo, a, paths, base, asked)
 
@@ -643,6 +670,7 @@ def main(argv):
     # 4 commit and push
     if (asked("symbolic-ref", "-q", "--short", "HEAD"), git("rev-parse", "HEAD"), git(*state)) != (topic, tip, ""):
         raise Stop("the checkout changed during the checks: commit or undo that and run this again")
+    moved_plan(repo, paths, base, tip, f"{remote}/{main_}", asked)   # the plan may have moved in those minutes
     try:
         git("update-ref", "--no-deref", "-m", f"land: left {topic}", "HEAD", base)   # the files and the index stay the tested ones
         code, said = call(["git", "commit", "-q", "-F", message], repo)

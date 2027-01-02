@@ -68,6 +68,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   bin/task: tests/claim-samples.json; what next names, by facts: interrupted, the smallest rest, planned, a wish, an idea; not what
   waits or another session has; a killed session's task taken up by the next; six takers at once, one wins; a fourth task
   refused; tests/task-samples.json: what a file, its landings and the user's marks make of a task; taken over in the user's words and told to the old session; a key not kept, the size cap, no git, the state elsewhere;
+  a plan that moved into private notes: second versions, late hand-overs and strays told, the old place stopped by bin/land and refused
+  by the guard, from each checkout and without the notes;
   bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
   OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
   a program left behind (its parent ended, its profile or state folder in the temp folder) is listed, one of the user's,
@@ -1374,8 +1376,8 @@ def check_guard_rows(tmp):
     """Each generic guard row of bin/route-gate: hits and near misses, the form of its message, every call."""
     gate = load_module("route-gate")
     names = {r["name"] for r in gate.ROWS}
-    tested = {n for n, _, _ in GUARD_CASES} | {"self-matching wait", "stop by name", "integration branch", "new permission"}
-    # the last four: wait-guard, guard-branches, guard-grants
+    tested = {n for n, _, _ in GUARD_CASES} | {"self-matching wait", "stop by name", "integration branch", "new permission", "moved plan"}
+    # the last ones: wait-guard, guard-branches, guard-grants, moved-plan
     need(names == tested, f"rows without cases, or cases without a row: {sorted(names ^ tested)}")
     for cases, ps in ((GUARD_CASES, False), (GUARD_CASES_PS, True)):
         for name, hit, miss in cases:
@@ -2883,6 +2885,7 @@ def check_guard_stateless(tmp):
     """Without a usable state folder every row still acts as it says; only the counter and what is told once are lost."""
     proj = tmp / "proj"
     need(run(["git", "init", "-q", "-b", "main", proj], env=GIT_ENV)[0] == 0, "git init failed")
+    write(proj / "agent" / "STATUS.md", load_module("state-folder").POINTER + "\n")   # its state lies in notes that are not here
     write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(id="P4", name="Committed", pattern="^git bisect", action="ask")]}))
     commit_all(proj)
     git(proj, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -2890,7 +2893,7 @@ def check_guard_stateless(tmp):
     commands = {"integration branch": "git push -f origin main", "force-push": "git push -f origin topic", "remote deletion": "git push origin :topic", "local branch": "git branch -D $b",
                 "history rewrite": "git filter-branch --all", "unread push": "$(" * 99 + "git push", "new permission": "echo '- allowed: x' >> agent/RULES.md",
                 "git hooks": "git commit --no-verify", "git hooks path": "git config core.hooksPath /dev/null", "commit gate": "git config gate.allow x", "self-matching wait": "pgrep -f foo",
-                "stop by name": "pkill -f foo", "Committed": "git bisect start", **{a: f"run-{a}" for a in ("deny", "ask", "note")}}
+                "stop by name": "pkill -f foo", "moved plan": "echo x > agent/tasks/x.md", "Committed": "git bisect start", **{a: f"run-{a}" for a in ("deny", "ask", "note")}}
     want = dict({r["name"]: r["action"] for r in load_module("route-gate").ROWS}, Committed="ask", deny="deny", ask="ask", note="note")
     need(set(want) == set(commands), f"rows without a command here: {sorted(set(want) ^ set(commands))}")
     write(tmp / "file", "no folder")
@@ -2954,7 +2957,7 @@ def check_breaches(tmp):
     need(py("route-gate", "--install", proj, env=env)[0] == 0, "--install failed")
     write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(id="P7")]}))
     rc, out, _ = py("breaches", "line", cwd=proj, env=env)
-    need(out.startswith("guards: on (14 rows);") and "needs a mechanism" not in out, f"line with the hook and a row for P7: {out!r}")
+    need(out.startswith("guards: on (15 rows);") and "needs a mechanism" not in out, f"line with the hook and a row for P7: {out!r}")
     write(proj / "agent" / "guards.json", "{")
     rc, out, _ = py("breaches", "line", cwd=proj, env=env)
     need("agent/guards.json broken" in out and "needs a mechanism: P7 2" in out, f"line with a broken file: {out!r}")
@@ -4012,7 +4015,7 @@ def check_task(tmp):
         commit_all(proj)
         git(proj, "worktree", "add", "-q", "--detach", tree)
         rc, out = say("s1", "list")
-        rows = {ln.split("  ")[0]: ln for ln in out.splitlines()[:-1]}
+        rows = {ln.split("  ")[0]: ln for ln in out.splitlines()[:-1] if ln[:1] != " "}
         need(list(rows) == ["small", "big", "ask", "win", "plan", "notes"], f"list: {out}")
         need("1 open in Done-when" in rows["small"] and "2 open in Done-when" in rows["big"] and "waits for the user" in rows["ask"] and "waits for " in rows["win"] and "not begun" in rows["plan"], f"list: {out}")
         out = picks("s1", "small")
@@ -4111,6 +4114,35 @@ def check_task(tmp):
         kill("b1")
         row = next(ln for ln in say("s3", "list")[1].splitlines() if ln.startswith("both  "))
         need("interrupted" in row and "1 open" in row, f"the older copy counts: {row}")
+        write(tasks / "both (from tablet).md", "# Task: both\n")
+        with tool.record.turn(str(file.parent)):   # claimed while it was alone
+            tool.add_claim(str(file.parent), time.time(), "left", "both (from tablet)")
+        out = say("s3", "list")[1]
+        need("second version of both: " in out and "\nboth (from" not in out, f"a second version here, the task in another worktree: {out}")
+        with tool.record.turn(str(file.parent)):
+            tool.add_claim(str(file.parent), time.time(), "take", "both (from tablet)", sid="b8", pid=sleepers["s3"].pid, born=tool.lock.born(sleepers["s3"].pid), space=tool.record.space())
+        need("\nboth (from tablet)  another session has it" in say("s2", "list")[1], "a second version that a session works on is hidden")
+        with tool.record.turn(str(file.parent)):
+            tool.add_claim(str(file.parent), time.time(), "left", "both (from tablet)")
+        (tasks / "both (from tablet).md").unlink()
+        # joined and removed here, while an older checkout still has the file: given up, and still this session's own
+        task("joined", "State: in progress\nDone-when:\n- [x] one\n")
+        write(tree / "agent" / "tasks" / "joined (from tablet).md", "# Task: joined\n")
+        with tool.record.turn(str(file.parent)):
+            tool.add_claim(str(file.parent), time.time(), "left", "joined (from tablet)")
+        need("second version of joined" not in say("j1", "list")[1], "a copy in an older checkout is told as a second version here")
+        with tool.record.turn(str(file.parent)):
+            tool.add_claim(str(file.parent), time.time(), "take", "joined (from tablet)", sid="j1")
+        rc, out = say("j1", "close", "joined")
+        need(rc == 0, f"close is refused for a copy in an older checkout: {out}")
+        with tool.record.turn(str(file.parent)):
+            tool.add_claim(str(file.parent), time.time(), "left", "joined (from tablet)")
+        (tree / "agent" / "tasks" / "joined (from tablet).md").unlink()
+        (tasks / "joined.md").unlink()
+        for log, last in (("- 2100-01-02 10:00 a\n- 2100-01-02 b\n", "2100-01-02 b"), ("- 2100-01-02 b\n- 2100-01-02 a\n- 2100-01-01 c\n", "2100-01-02 b"),
+                          ("- 2100-01-02 11:00 b\n- 2100-01-02 10:00 a\n", "2100-01-02 11:00 b")):
+            need(tool.task_in(str(write(tasks / "said.md", "# Task: said\n\nLog:\n" + log) or tasks / "said.md"))["said"] == last, f"the last Log line of {log!r}")
+        (tasks / "said.md").unlink()
         need(say("b2", "take", "both")[0] == 0, "take here failed")   # taken over from here: the file there goes on to count, from each side
         for at in (proj, tree):
             row = next(ln for ln in say("b2", "list", at=at)[1].splitlines() if ln.startswith("both  "))
@@ -5110,6 +5142,136 @@ def check_state(tmp):
     for args in (["--project"], ["x"], ["--project", tmp, "x"], ["--projekt", tmp], ["--project", ""]):
         rc, out, err = py("state-folder", *args)
         need(rc == 2 and out.startswith("state-folder: ERROR — ") and out.count("\n") == 1, f"{args}: exit {rc}, {out}{err}")
+
+
+def check_moved_plan(tmp):
+    """State files that lie in private notes by now: bin/task tells what would be missed, bin/land and the guard stop the old place."""
+    r, far, log, planted, env = land_repo(tmp)
+    env = {**env, "CLAUDE_CODE_SESSION_ID": "s1", "CLAUDE_PID": "", "PLAYBOOK_LOCK_DIR": str(tmp / "conf" / "locks")}
+    where, gate = load_module("state-folder"), load_module("route-gate")
+    notes = r.d / "agent" / "private"
+    work, hand = notes / "work", notes / "handoff"
+
+    def task(*args, code=0):
+        rc, out, err = py("task", *args, "--project", r.d, env=env)
+        need(rc == code, f"task {args}: exit {rc}, {out or tail(err)}")
+        return out
+
+    def land(why, code, *args):
+        was = r.ok("--git-dir", str(far), "rev-parse", "main")
+        rc, out, err = py("land", "--repo", r.d, "--message", tmp / "message.txt", *args, env=env)
+        need(rc == code and why in out and (not code or r.ok("--git-dir", str(far), "rev-parse", "main") == was), f"want {why!r}: exit {rc}, {out or tail(err)}")
+        return out
+
+    def guard(tool, cwd=r.d, **inp):
+        with environ(CLAUDE_PROJECT_DIR=str(r.d)):
+            hits = gate.find_hits(tool, inp, str(cwd))[0]
+        need(all((h["id"], h["action"]) == ("BF1", "deny") for h in hits), f"{inp}: {hits}")
+        return hits[0]["instead"] if hits else ""
+
+    def topic(name, files=(), gone=()):
+        r.ok("fetch", "-q", "origin")
+        r.ok("checkout", "-q", "-B", name, "origin/main")
+        for path, text in dict(files).items():
+            r.put(path, text)
+        for path in gone:
+            (r.d / path).unlink()
+        need(r.commit()[0] == 0, f"{name}: no commit")
+    old = {"agent/tasks/x.md": "# Task: x\nState: in progress\n", "agent/ideas/BACKLOG.md": "- [todo] a\n", "agent/STATUS.md": "# STATUS\n"}
+    topic("before", {**old, ".gitignore": "agent/private/\n"})
+    land("land: OK", 0, "--no-task")
+    # the plan moves while a landing is at work: its self-test writes the marker
+    topic("meanwhile", {"agent/tasks/x.md": "# Task: x\nState: in progress\nGoal: y\n", "agent/land.json": json.dumps(
+        {"onto": "main", "remote": "origin", "checks": [{"name": "move", "command": f"mkdir -p agent/private/work && echo '{where.MARKER}' > agent/private/work/README.md"}]})})
+    if os.name != "nt":   # there a check runs in another shell
+        land("the state of this project lies in its private notes", 1, "--no-task")
+        shutil.rmtree(notes)
+    r.ok("checkout", "-q", "before")
+    file = str(r.d / "agent" / "tasks" / "x.md")
+    need(not guard("Write", file_path=file, content="x") and not guard("Bash", command=f"echo x >> '{file}'"), "the project's own files are refused")
+    need("second version" not in task("list"), "nothing is missed yet")
+    # the notes have the marker
+    need(run(["git", "init", "-q", "-b", "main", notes], env=GIT_ENV)[0] == 0, "git init failed")
+    write(work / "README.md", where.MARKER + "\n")
+    write(work / "tasks" / "x.md", "# Task: x\nState: in progress\nLeft: the end\nDone-when:\n- one\n- 2100-01-03 is over\n\nLog:\n- 2100-01-02 10:00 second\n- 2100-01-02 09:00 before\n- 2100-01-01 first\n")
+    write(work / "tasks" / "phone.md", f"# Task: p\nState: in progress\nWaits for: {'windows' if os.name == 'nt' else 'linux' if sys.platform.startswith('linux') else 'macos'}\nDone-when:\n- a\n- b\n- c\n")
+    write(work / "tasks" / "lone (from tablet).md", "# Task: lone\nState: in progress\n")
+    write(work / "tasks" / "x (from tablet).md", "# Task: x\nState: in progress\nDone-when:\n- one\n")
+    write(hand / "ended.md", "Ended <date>. What goes on: bin/task list. Write nothing here.\n")
+    write(hand / "late.md", "# Hand-over\nStill open: y\n")
+    out = task("list")
+    need("\n    left: the end\n    log: 2100-01-02 10:00 second\n" in out and "3 open tasks" in out and "lone (from tablet)  paused" in out, f"list: {out}")
+    need("second version of x: " in out and "late.md: put what is open" in out and "ended.md" not in out and "old place" not in out, f"list on what is missed: {out}")
+    need(task("next").startswith("go on with phone: "), f"what waited for this computer is not first: {task('next')}")
+    need("second version" in task("close", "x", "--try", "z", code=1), "closed beside a second version")
+    twice = work / "tasks" / "x (from tablet) (from phone).md"
+    write(twice, "# Task: x\n")
+    need(task("list").count("second version of x: ") == 2, "a second version of a second one is not told")
+    twice.unlink()
+    # one a session works on, told by its steps alone: no process, and its claim is old
+    base, rec = r.d / ".git" / "pipeline", load_module("record")
+    with rec.turn(str(base)):
+        load_module("task").add_claim(str(base), time.time() - 7200, "take", "x (from tablet)", sid="s7")
+        rec.add(str(base), "x (from tablet)", time.time(), "start", run=rec.run_of("x"), stage="build", role="backend", sid="s7")
+    need("\nx (from tablet)  another session has it" in task("list"), f"one that a session works on is folded away: {task('list')}")
+    need("second version" in task("close", "x", "--try", "z", code=1), "closed while another session works on its second version")
+    (base / "t-x (from tablet).jsonl").unlink()
+    with rec.turn(str(base)):
+        load_module("task").add_claim(str(base), time.time(), "left", "x (from tablet)")
+    (work / "tasks" / "x (from tablet).md").unlink()
+    r.put("agent/tasks/new one.md", "# Task: new\n")
+    r.put("agent/STATUS.md", "# STATUS\nmore\n")
+    out = task("list")
+    need("nobody reads it: " in out and "agent/tasks/new one.md" in out and "agent/STATUS.md" in out and "BACKLOG" not in out, f"strays: {out}")
+    (r.d / "agent" / "tasks" / "new one.md").unlink()
+    r.ok("checkout", "-q", "--", "agent/STATUS.md")
+    # the guard: an editor and a shell, from every checkout, and the new place is named
+    tree = tmp / "tree"
+    r.ok("worktree", "add", "-q", "-b", "side", str(tree), "origin/main")
+    for at in (r.d, tree):
+        f = at / "agent" / "tasks" / "x.md"
+        need(Path(guard("Write", file_path=str(f), content="x")[len("write to "):]) == Path(os.path.realpath(work)) / "tasks" / "x.md", f"an editor in {at.name}: {guard('Write', file_path=str(f), content='x')}")
+        need(guard("Edit", file_path=str(at / "agent" / "ideas" / "BACKLOG.md"), old_string="a", new_string="b"), f"an edit of the list in {at.name}")
+        need(guard("Bash", command=f"echo x >> '{f.as_posix()}'") and guard("Bash", cwd=at, command="sed -i s/a/b/ agent/tasks/x.md"), f"a shell in {at.name}")
+    need(guard("Bash", cwd=r.d / "agent" / "tasks", command="echo x > y.md"), "a shell inside the old folder")
+    for tool, inp in (("Write", dict(file_path=str(work / "tasks" / "x.md"), content="x")), ("Write", dict(file_path=str(r.d / "agent" / "ideas" / "BACKLOG.md"), content=where.POINTER + "\n")),
+                      ("Write", dict(file_path=str(r.d / "src" / "tasks" / "x.md"), content="x")), ("Bash", dict(command="cat agent/tasks/x.md")), ("Bash", dict(command="git rm -q agent/tasks/x.md"))):
+        need(not guard(tool, **inp), f"refused: {inp}")
+    r.ok("worktree", "remove", "--force", str(tree))
+    # a landing: what still changes the old place stops with both ways, taking it out passes
+    topic("late", {"agent/tasks/x.md": "# Task: x\nState: done\n", "agent/tasks/y z.md": "# Task: y\n"})
+    for more in ((), ("--no-task",), ("--dry-run", "--no-task")):
+        out = land("the state of this project lies in its private notes", 1, *more)
+        need("git restore --source=origin/main --staged --worktree -- agent/tasks/x.md; git rm -- 'agent/tasks/y z.md'; commit" in out, f"the ways: {out}")
+    r.ok("restore", "--source=origin/main", "--staged", "--worktree", "--", "agent/tasks/x.md")
+    r.ok("rm", "-q", "--", "agent/tasks/y z.md")
+    r.put("app.js", "late\n")
+    r.commit()
+    land("land: OK", 0, "--no-task")
+    topic("tidy", {"agent/STATUS.md": where.POINTER + "\n", "agent/ideas/BACKLOG.md": where.POINTER + "\n"}, ["agent/tasks/x.md"])
+    land("land: OK", 0, "--no-task")
+    # a computer without the notes
+    notes.rename(tmp / "elsewhere")
+    topic("absent", {"agent/tasks/x.md": "# Task: x\n"})
+    land("put what is new into the notes, on a computer that has them", 1, "--no-task")
+    topic("pointless", {"app.js": "x\n"}, ["agent/STATUS.md"])   # the pointer deleted, and nothing else
+    land("writes it in the old place: agent/STATUS.md;", 1, "--no-task")
+    topic("unpointed", {"agent/STATUS.md": "# STATUS\n", "agent/tasks/x.md": "# Task: x\n"})
+    need("put what is new into the notes, on a computer that has them" in land("writes it in the old place: agent/STATUS.md, agent/tasks/x.md", 1, "--no-task"), "the old place is named as the new one")
+    for text, code in (("agent-work: back\n", 0), (where.MARKER + "\n\nagent-work-back: begun\n", 0), (where.MARKER + "\n", 1)):   # the plan comes back into the project
+        write(notes / "work" / "README.md", text)
+        land("land: " if code else "land: OK", code, "--dry-run", "--no-task")
+        need(bool(guard("Write", file_path=file, content="x")) == bool(code), f"the guard on the way back: {text!r}")
+    write(notes / "work" / "README.md", where.MARKER + "\nagent-work-back: begun\n")
+    need(where.look(str(r.d))[0] == "private", "the announcement alone switches")
+    r.put("agent/tasks/back.md", "# Task: back\n")
+    need("old place" not in task("list"), "what comes back is told as written in the old place")
+    (r.d / "agent" / "tasks" / "back.md").unlink()
+    topic("old", {"agent/tasks/x.md": "# Task: x\n"})   # another branch gains nothing by it
+    land("writes it in the old place: agent/tasks/x.md", 1, "--no-task")
+    shutil.rmtree(notes)
+    r.ok("checkout", "-q", "absent")
+    need("not on this computer" in guard("Write", file_path=file, content="x"), "without the notes")
 
 
 def check_state_tools(tmp):
@@ -7796,6 +7958,7 @@ CHECKS = [
     ("land-checkout", check_land_checkout),
     ("state-folder", check_state),
     ("state-tools", check_state_tools),
+    ("moved-plan", check_moved_plan),
     ("stages", check_stages),
     ("idle-check", check_idle_check),
     ("adoption-check", check_adoption),

@@ -109,6 +109,25 @@ def written(lines, control, cwd):
     return out
 
 
+def moved_plan(files, content):
+    """What to say of a write into agent/tasks/ or agent/ideas/ of a project whose state lies in private notes, else False.
+    The one line that points there may be written."""
+    where = gate.load_tool("state-folder")
+    for f in files:
+        top = where.checkout(os.path.dirname(f))
+        rel = os.path.relpath(os.path.join(os.path.realpath(os.path.dirname(f)), os.path.basename(f)), top).replace("\\", "/")
+        if not re.match(r"agent/(tasks|ideas)/.", rel, re.I if os.name == "nt" else 0) or isinstance(content, str) and content.strip() == where.POINTER:
+            continue
+        kind, at = where.look(top)
+        if kind != "project" and where.going_back(top):
+            continue
+        if kind == "private":
+            return {"instead": f"write to {os.path.join(at, *rel.split('/')[1:])}"}
+        if kind == "absent":
+            return {"instead": "tell the user that the notes are not on this computer"}
+    return False
+
+
 # ---- the value of a variable
 SHORT_NAME = r"(?<=\w)~(?=\d)"  # the ~ of a name such as LONGNA~1, which Windows gives a long one: no shell expands it there
 PLAIN_SETS = r"(?:[A-Za-z_]\w*=%s/(?:[\w./-]|%s)*[ \t]*[;\n][ \t\n]*)+" % ("(?:[A-Za-z]:)?" if os.name == "nt" else "", SHORT_NAME)

@@ -19,8 +19,11 @@ Last line, exit code:
   task: REFUSED — <why>                 1: another session has the task, 3 are unfinished, or it is not done; the line names the ways out
   task: ABSENT — <why>                  1: the task files are not on this computer
   task: ERROR — <why>                   2: bad usage, no such task
+`list` adds to a task its line `Left:` and the last line of its Log. Both tell what would else be missed: a second version of a file
+(`<name> (from <device or branch>).md`, which belongs to the task <name>), and, when the state lies in private notes, what was
+written in the project's old place and a hand-over of one device (handoff/*.md beside work/) that holds more than its end line.
 `next` names, in this order: the task this session has, unless it waits; one that was interrupted, latest first; one that is paused and can go on
-on this computer, the smallest rest first, then the one left longest; a planned task; a wish of the user; an agent's idea. It does not
+on this computer: first what waited for something this computer has, then the smallest rest, then the one left longest; a planned task; a wish of the user; an agent's idea. It does not
 name a task another session has, nor one that waits. It knows nothing of a defect that breaks what users rely on now: that
 goes first. A file that does not say what it is gets a line of its own.
 `close` and `part` write the file in the checkout they are called in: commit it with the work, and bin/land takes the task to Done.
@@ -72,6 +75,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
+OLD = ("agent/tasks", "agent/ideas", "agent/STATUS.md")   # what moves into private notes
 LIMIT = 3          # unfinished tasks from which no new one is begun
 HOLDS = 3600       # seconds a claim holds whose process cannot be looked at
 MAX_LINES = 1000
@@ -245,7 +249,7 @@ def task_in(path):
 
 def task_of(text, path):
     text = text.replace("\r\n", "\n")
-    t = {"name": os.path.basename(path)[:-3], "path": path, "rest": None, "log": 0.0, "far": (0, 0)}
+    t = {"name": os.path.basename(path)[:-3], "path": path, "rest": None, "log": 0.0, "far": (0, 0), "also": [], "said": ""}
     m = re.search(r"(?m)^#\s+(?:Task:\s*)?(\S.*)$", text)
     t["title"] = record.clean(m[1]) if m else ""
 
@@ -276,10 +280,18 @@ def task_of(text, path):
             t["log"] = max(t["log"], datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
         except ValueError:
             pass
+    log = re.split(r"(?mi)^#{0,4}[ \t]*\**Log\**:?\**[ \t]*$", text)[-1]
+    dated = [(m[1], m[2] or "", m[0]) for m in re.finditer(r"(?m)^[-*#\s]{0,6}(\d{4}-\d\d-\d\d)(?:[ T]+(\d\d:\d\d))?\b.*$", log)]
+    day = [d for d in dated if d[0] == max(dated)[0]]   # the newest day; within it the order of the Log decides, as a time may be missing
+    timed = [d[1] for d in day if d[1]]
+    down = dated and (dated[0][0] > dated[-1][0] or dated[0][0] == dated[-1][0] and timed and timed[0] > timed[-1])   # newest first
+    t["said"] = record.clean(day[0 if down else -1][2].strip().lstrip("-*# ")) if day else ""
     need, waits = field("Needs you") or "", field("Waits for") or ""
     t["waits"] = [] if re.match(r"(none|no|answered|-|)\W*$", need.lower()) or need.lower().startswith("answered") else ["the user"]
     words = re.split(r"\s+[—–-]+\s+", waits)[0]
-    t["waits"] += [w for w in (x.strip().lower() for x in re.split(r",|\band\b", words)) if w and w != "none" and not here(w)]
+    words = [w for w in (x.strip().lower() for x in re.split(r",|\band\b", words)) if w and w != "none"]
+    t["waits"] += [w for w in words if not here(w)]
+    t["here"] = bool(words) and not t["waits"]   # others may not be able to go on with it
     return t
 
 
@@ -337,6 +349,11 @@ def steps(base, name):
     last = max([record.seconds(r["sign"]) for r in runs] or [0])
     live = [r for r in runs if "end" not in r and not record.gone(record.object_of(record.live_file(base, record.ident(r["run"]))) or {})]
     return last, live
+
+
+def first_of(name):
+    """The task a second version of its file belongs to, else the name itself."""
+    return re.sub(r" \(from .*\)( \d+)?$", "", name)
 
 
 class Project:
@@ -414,6 +431,14 @@ class Project:
                 kind, said, mine = "planned", said if said == "taken" and not mine else "", False
             t["is"] = (kind if kind in ("done", "dropped") else "yours" if mine and not t["waits"] else "waits" if mine else "taken" if said == "taken" or busy else
                        "waits" if t["waits"] else "interrupted" if said == "interrupted" else "paused" if begun else kind)
+        for name in list(self.tasks):   # a second version, unless a session works on it, or it is all there is of the task
+            first = self.tasks.get(first_of(name))
+            if first and first["name"] != name and self.tasks[name]["is"] not in ("taken", "yours"):
+                path = self.tasks.pop(name)["path"]
+                first["also"] += [path] if self.here(path) else []   # an older checkout may still have one that was joined here
+
+    def here(self, path):
+        return record.same(os.path.dirname(path), os.path.join(self.at, "tasks"))
 
     def holds(self, commit, ref="HEAD"):
         """Does this checkout hold the commit? With the task files in private notes there is one file, never an old copy."""
@@ -459,8 +484,27 @@ class Project:
     def unfinished(self):
         """Those that were begun and could go on here, the one to take first in front."""
         cut = sorted(self.of("interrupted"), key=lambda t: -t["last"])
-        rest = sorted(self.of("paused"), key=lambda t: (t["rest"] if t["rest"] is not None else 10 ** 6, t["last"], t["name"]))
+        rest = sorted(self.of("paused"), key=lambda t: (not t["here"], t["rest"] if t["rest"] is not None else 10 ** 6, t["last"], t["name"]))
         return cut + rest
+
+    def missed(self):
+        """Lines on what no task file says: second versions, and with the state in private notes what lies where nobody looks."""
+        out = [f"second version of {name}: {path}: join it into the task's file, then remove it" for name, t in self.tasks.items() for path in t["also"]]
+        if self.kind != "private":
+            return out
+        state, notes = load("state-folder"), os.path.dirname(self.at)
+        top, folder = state.checkout(self.path), os.path.join(notes, "handoff")
+        for n in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+            rows = [ln for ln in record.text_of(os.path.join(folder, n)).splitlines() if ln.strip()]
+            if n.endswith(".md") and n.lower() != "readme.md" and rows and not (len(rows) == 1 and rows[0].startswith("Ended ")):
+                out.append(f"a hand-over written the old way: {os.path.join(folder, n)}: put what is open into the tasks, then leave one line in it: "
+                           "Ended <date>. What goes on: bin/task list.")
+        old = record.git(top, "--no-optional-locks", "-c", "core.quotePath=false", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", *OLD).splitlines()
+        old = [ln.strip().split(None, 1)[-1].strip('"') for ln in old if "D" not in ln[:2]]   # git() cuts the blank before the first line
+        old = [f for f in old if record.text_of(os.path.join(top, f)).strip() != state.POINTER]
+        if old and not state.going_back(top):
+            out.append(f"written in the old place, where nobody reads it: {', '.join(old[:5])}{' and more' if len(old) > 5 else ''}: put it into {self.at}, then take it back there")
+        return out
 
     def wishes(self):
         """(asked, ideas) of the list."""
@@ -553,6 +597,9 @@ class Project:
     def close(self, name, left_to_try):
         path = self.own_file(name)
         t = task_in(path)
+        also = self.tasks[name]["also"] + [u["path"] for n, u in self.tasks.items() if n != name and first_of(n) == name and (u["is"] == "taken" or self.here(u["path"]))]   # one a session works on, too
+        if also:
+            raise Refused(f"there is a second version of it: {', '.join(also)}; join it into {path} and remove it first")
         if t["rest"] and not left_to_try:
             raise Refused(f"{t['rest']} of Done-when are open in {path}: mark each one proven `[x]`; what the user alone can try: --try \"<what>\"; "
                           f"a part is done: bin/task part {name} --left \"<what is left>\"")
@@ -645,7 +692,7 @@ def tell_next(p, take):
         status = os.path.join(p.at, "STATUS.md")
         print("no open task and no wish: " + (f"see the line `Next:` of {status}, or " if os.path.isfile(status) else "") + "ask the user")
     if p.base and not p.of("yours", "interrupted", "paused"):   # work that no task names
-        dirty = [ln for ln in record.git(p.path, "status", "--porcelain").splitlines() if ln.strip()]
+        dirty = [ln for ln in record.git(p.path, "--no-optional-locks", "status", "--porcelain").splitlines() if ln.strip()]
         if dirty:
             print(f"first look at {len(dirty)} uncommitted files here: no task in hand explains them")
     others = [t for t in p.unfinished() + p.of("taken", "waits") if t["name"] != name]
@@ -656,6 +703,8 @@ def tell_next(p, take):
     unclear = p.of("unclear")
     if unclear:
         print(f"no State in {', '.join(t['name'] for t in unclear[:5])}{' and more' if len(unclear) > 5 else ''}: read it and write the line, done or open")
+    for ln in p.missed():
+        print(ln)
     print("A defect that breaks what users rely on now goes before all this.")
     if take and name:
         return f"{name}, taken"
@@ -697,6 +746,11 @@ def main(argv):
         open_ = p.of("yours", "interrupted") + p.unfinished()[len(p.of("interrupted")):] + p.of("taken", "waits", "planned", "unclear")
         for t in open_:
             print(f"{t['name']}  {about(p, t)}  {t['title']}".rstrip())
+            for what, said in (("left", record.clean(t["left"])), ("log", t["said"])):
+                if said:
+                    print(f"    {what}: {said}")
+        for ln in p.missed():
+            print(ln)
         return f"{len(open_)} open tasks"
     if what == "begin":
         name = re.sub(r"\.md$", "", args[1])
@@ -723,6 +777,7 @@ def main(argv):
             raise Usage(f"{flag} \"<one sentence of at most {record.MAX_TEXT} characters>\" says what is left; it may hold no key")
         with record.turn(p.base) if p.base else contextlib.nullcontext():   # the list in private notes is every worktree's
             p.read()
+            name = p.find(name)   # it may have become a second version
             path = p.close(name, words) if what == "close" else p.part(name, words)
         print(f"{path}: commit it with the work" if p.kind == "project" else path)
         return f"{name}, done" if what == "close" else f"{name}, a part is done"

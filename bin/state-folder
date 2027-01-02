@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""state-folder: print the folder in which the state files of a project lie: STATUS.md, ideas/, tasks/ and review/.
+"""state-folder: print the folder in which the state files of a project lie: STATUS.md, ideas/ and tasks/.
 
 usage: python3 state-folder [--project DIR]
 --project DIR   a folder of the project (default: the current folder)
@@ -13,7 +13,8 @@ branch and worktree. In this order:
    link on the way from the main checkout.
 4. Else <checkout>/agent/. When the first line of the STATUS.md there is POINTER (below), the state lies in private notes
    that this computer does not have: that is told, never an empty state.
-RULES.md, TOOLS.md, LEARNINGS.md, KNOWN_ISSUES.md, PIPELINE.md and the JSON files of agent/ always stay in the project.
+RULES.md, TOOLS.md, LEARNINGS.md, KNOWN_ISSUES.md, PIPELINE.md, the JSON files of agent/ and the review's prompt, checks and
+rulings in agent/review/ always stay in the project; a report of bin/brief goes to review/ beside the tasks/ of its task.
 Printed: the folder, then one verdict line:
   state-folder: OK — in the project | in the private notes[, the folder is not there yet]     exit 0
   state-folder: ABSENT — <why>                       exit 1: no folder is printed; the state is not on this computer
@@ -28,6 +29,7 @@ import stat
 import sys
 
 MARKER = "agent-work: 1"
+BACK, BEGUN = "agent-work: back", "agent-work-back: begun"   # the way back: the first line once it is done, a line of its own before
 POINTER = ("The plan and state of this project are kept in its maintainers' private notes "
            "(agent/private/work/, same file names).")
 NOT_HERE = "the state of this project lies in its maintainers' private notes, which are not on this computer"
@@ -117,6 +119,12 @@ def look(path):
             return "private", at
     at = os.path.join(top, "agent")
     return ("absent", "") if first_line(os.path.join(at, "STATUS.md")) == POINTER else ("project", at)
+
+
+def going_back(path):
+    """Do the notes say that the plan is on its way back into the project? Until it is there look() says what it said before."""
+    rows = [ln.strip() for ln in text_of(os.path.join(main_checkout(checkout(path)), "agent", "private", "work", "README.md")).splitlines()]
+    return bool(rows) and (rows[0] == BACK or BEGUN in rows[1:])
 
 
 def main(argv):

@@ -1,5 +1,5 @@
 # state-files (BF)
-- BF1 WHEN work will take more than one commit -> run `python3 <playbook>/bin/task begin <name> --goal "<sentence>"`, fill agent/tasks/<name>.md; mark each Done-when item proven `[x]` with a dated Log line before the next step. Why: a killed session resumes from the Log.
+- BF1 WHEN work will take more than one commit -> run `python3 <playbook>/bin/task begin <name> --goal "<sentence>"`, fill the file it names; mark each Done-when item proven `[x]` with a dated Log line before the next step. Why: a killed session resumes from the Log.
   Check: yours = created by you this session, or its Owner is your role (from the user or agent/RULES.md; none given: `main`).
 - BF2 WHEN you write a date or time -> take it from the clock (`date '+%F %H:%M'`). Why: guessed times are far off.
 - BF3 WHEN you defer or reject an idea -> add `- [todo] [asked|idea] <idea> — <expected gain>` to agent/ideas/BACKLOG.md (`[asked]`: by the user; `[idea]`: by an agent, you included), asked lines first; or mark it `[rejected]` with the reason. Why: the reason prevents a retry.
