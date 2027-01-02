@@ -160,37 +160,24 @@ def unfit(found, root):
 def publishes_notes(ln, lines, control, cwd):
     """What to say of a command that puts notes on a release page which are not fit, or cannot be read here, else False."""
     words, found = ln.words[1:], []   # (is it a file, the text or the file's name); None: it cannot be told
-    api = "api" in words[:3] and "release" not in words[:3]
-    if api and not any(re.search(r"(^|/)releases(/|$)", w) for w in words):
-        return False
     d, i = gate.folder_of(ln, lines, control, cwd), 0
     while i < len(words):
         w, i = words[i], i + 1
-        # -d, -p and, of `gh api`, -i take no value, so they may stand before the letter that does: -dF <file>
-        m = re.match(r"(--[\w-]+)(?:(=)(.*))?$|-[dpi]*([a-zA-Z])(=?)(.*)$", w, re.S)
+        # -d and -p take no value, so they may stand before the letter that does: -dF <file>
+        m = re.match(r"(--[\w-]+)(?:(=)(.*))?$|-[dp]*([a-zA-Z])(=?)(.*)$", w, re.S)
         if not m:
             continue
         name, value, told = m[1] or "-" + m[4], m[3] if m[1] else m[6], bool(m[2] or m[6])
-        if name not in (("-f", "-F", "--field", "--raw-field", "--input") if api else ("-n", "-F", "--notes", "--notes-file")):
-            found += [None] if name in ("--generate-notes", "--notes-from-tag") and value != "false" and not api else []
+        if name not in ("-n", "-F", "--notes", "--notes-file"):
+            found += [None] if name in ("--generate-notes", "--notes-from-tag") and value != "false" else []
             continue
         if not told:
             value, i = "".join(words[i:i + 1]), i + 1
-        if not api:
-            found.append((name in ("-F", "--notes-file"), value))
-        elif name == "--input":
-            try:
-                body = json.loads(gate.text_of(os.path.join(d, value))).get("body") if d else ""
-                found += [(False, body)] if isinstance(body, str) else []
-            except (ValueError, AttributeError):
-                found.append(None)
-        elif value.startswith("body="):
-            file = value[5:6] == "@" and name in ("-F", "--field")
-            found.append((file, value[6:] if file else value[5:]))
-    texts = []
+        found.append((name in ("-F", "--notes-file"), value))
+    texts, new = [], {f for f, _ in written(lines, control, cwd)}  # a file this very command writes is not what it is now
     for f in found:
         path = f and f[0] and os.path.join(d, os.path.expanduser(f[1]))
-        if not f or f[0] and (not d or not os.path.isfile(path)) or not f[0] and re.search(r"\$\(\)|^_ _$|^\$\{?\w+\}?$", f[1]):
+        if not f or f[0] and (not d or not os.path.isfile(path) or gate.absolute(d, f[1]) in new) or not f[0] and re.search(r"\$\(\)|^_ _$|^\$\{?\w+\}?$", f[1]):
             tool = f"{gate.interpreter()} {gate.quoted(os.path.join(gate.PLAYBOOK, 'bin', 'notes-check'))}"
             return {"seen": "this puts notes on a release page that cannot be read before it runs",
                     "instead": f"write them to a file in a step of its own, go on until `{tool} --judged <file>` passes, then give that file by --notes-file"}

@@ -81,8 +81,8 @@ agent/guards.json, of any repository) by an editor tool or a shell command -> as
 (see "Permissions written" below);
 VC2 the notes of a release (which files: bin/notes-check; none: no row acts) -> deny, each time: writing them by an editor tool or a
 command while this session or helper has not opened the guide agents/docs/skills/release-notes.md; notes put on a
-release page (`gh release create|edit`, `gh api .../releases`) which bin/notes-check does not pass or nobody but the author judged.
-A commit is not looked at: bin/land asks, once for each landing. Not seen: a script that writes them, an option in a form
+release page (`gh release create|edit`) which bin/notes-check does not pass or nobody but the author judged.
+A commit is not looked at: bin/land asks, once for each landing. Not seen: a script that writes them, `gh api`, an option in a form
 that only gh can read: bin/land and the release's own `notes-check --judged` catch these;
 VC7 a file written into the folder commit-gate of a git folder, where bin/gate keeps the results of the self-test -> deny;
 VC7 skipping the git hooks on commit, push, pull, merge, rebase or am, and a `git config` that unsets core.hooksPath or
@@ -348,7 +348,7 @@ ROWS = [
      "seen": "this writes the notes of a release, and the guide for them was not opened here", "why": "It says how each line is written",
      "instead": f"open {os.path.join(PLAYBOOK, *NOTES_GUIDE.split('/'))}, write by it, then repeat this"},
     {"id": "VC2", "name": "notes release", "action": "deny", "only": "unfit-release",
-     "pattern": r"^gh ((-R|--repo) \S+ |--repo=\S+ )?(release (create|new|edit)|api)\b",
+     "pattern": r"^gh ((-R|--repo) \S+ |--repo=\S+ )?release (create|new|edit)\b",
      "seen": "this publishes release notes that nobody judged", "why": "Notes are checked, then judged by somebody who did not write them",
      "instead": "have them judged first"},
     {"id": "VC7", "name": "gate record", "action": "deny", "on": "write", "only": "gate-record",

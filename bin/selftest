@@ -1536,24 +1536,21 @@ def check_notes_publish(tmp):
     # a release page
     write(r.d / "n.md", GOOD_NOTES)
     write(r.d / "bad.md", "- No summary here.\n")
-    write(r.d / "body.json", json.dumps({"body": "- No summary here."}))
-    write(r.d / "flag.json", json.dumps({"draft": False}))
     refused(unjudged, "gh release create v1 --notes-file n.md", "gh release edit v1 -F n.md", "gh -R o/r release edit v1 --notes-file=n.md", "gh release create v1 -Fn.md --title x",
-            "gh release create v1 -dF n.md", "gh release create v1 -pFn.md", "gh release create v1 -dpF=n.md", "gh api -X PATCH repos/o/r/releases/5 -iF body=@n.md",
-            "gh api -X PATCH repos/o/r/releases/5 -F body=@n.md")
-    refused("opening: ", "gh release create v1 -F bad.md", "gh release create v1 --notes 'some words'", "gh release create v1 -pn 'some words'", "gh release edit v1 -n 'some words'", "gh api -X PATCH repos/o/r/releases/5 -f body='some words'",
-            "gh api repos/o/r/releases/5 --method PATCH --input body.json")
+            "gh release create v1 -dF n.md", "gh release create v1 -pFn.md", "gh release create v1 -dpF=n.md")
+    refused("opening: ", "gh release create v1 -F bad.md", "gh release create v1 --notes 'some words'", "gh release create v1 -pn 'some words'", "gh release edit v1 -n 'some words'")
     unread = "cannot be read before it runs"
     refused(unread, "gh release create v1 --generate-notes", 'gh release create v1 --notes "$(cat n.md)"', 'gh release create v1 --notes "$NOTES"', "gh release create v1 -F none.md", "cat n.md | gh release create v1 -F -",
-            "gh release create v1 --notes-from-tag", "gh api repos/o/r/releases --input -")
+            "gh release create v1 --notes-from-tag",
+            "printf 'new words' > n.md && gh release edit v1 -F n.md", "cp bad.md n.md; gh release create v1 --notes-file ./n.md")
     passes("gh release view v1", "gh release create v1 --draft", "gh release create v1 -d", "gh release create v1 -dp -t n.md", "gh release create v1 -dt 'Fn.md'", "gh release edit v1 --draft=false", "gh release create v1 --notes ''", "gh release upload v1 n.md", "gh api repos/o/r/releases/latest",
-           "gh api repos/o/r/releases --input flag.json", "gh api repos/o/r/issues/5 -f body='some words'", "gh issue create --body 'some words' -F n.md", "gh release list", "gh release download v1 -p '*.zip'",
+           "gh api repos/o/r/issues/5/comments -f body='see https://github.com/o/r/releases/tag/v1'", "gh issue create --body 'some words' -F n.md", "gh release list", "gh release download v1 -p '*.zip'",
            "echo gh release create v1 --notes x", "gh pr create --title 'gh release edit --notes'", "git commit -m 'gh release create v1 --notes x' -- app.py")
     write(r.d / "agent" / "notes.json", '{"files": ["("]}')
     refused("agent/notes.json", "gh release create v1 -F n.md")
     (r.d / "agent" / "notes.json").unlink()
     judge("j2", 20, GOOD_NOTES)
-    passes("gh release create v1 --notes-file n.md", "gh release edit v1 -F n.md --draft=false", "gh api -X PATCH repos/o/r/releases/5 -F body=@n.md")
+    passes("gh release create v1 --notes-file n.md", "gh release edit v1 -F n.md --draft=false", "printf x > other.md && gh release edit v1 -F n.md")
     # the whole hook, and a project without release notes: no part of this is even loaded
     rc, _, err = gate_call(tmp, "gh release create v1 -F bad.md", cwd=r.d)
     need(rc == 2 and err.startswith("Refused (VC2 notes release): "), f"the hook: exit {rc}, {tail(err)}")
