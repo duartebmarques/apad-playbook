@@ -22,6 +22,8 @@ Steps; the first that fails ends the landing, and no option leaves one out:
              agent/STATUS.md stops here; taking them out, and the one line that points to the notes, pass. A branch that
              takes that line out of STATUS.md brings the plan back into the project: it passes while agent/private/work/README.md
              begins with `agent-work: back` or has a line `agent-work-back: begun`, which changes nothing for bin/state-folder.
+             New release notes on the branch have to pass bin/notes-check and a judge, as its --changes asks of a range; notes
+             that only moved or got their number in the heading do not. A judge that passed them counts in later landings too.
 2 review     bin/code-review over the whole change. A review of the same files before and after is used again, whatever the
              commits are called by now (amended, squashed, rebased onto the same files), so answers fit it.
              "review": "deep" in agent/land.json: at that level, else quick.
@@ -470,6 +472,24 @@ def moved_plan(repo, paths, base, tip, main_, asked):
                    + (" and more" if len(old) > 8 else "") + f"; put what is new into {at or 'the notes, on a computer that has them'}, then: {'; '.join(ways)}; commit, and land again")
 
 
+def notes_pass(repo, span):
+    """Ends the landing of release notes that do not pass bin/notes-check or that nobody judged."""
+    tool = load("notes-check")
+    try:
+        bad = [(name, notes) for name, notes in tool.look_changes(repo, span) if notes.found]
+    except tool.Unfit as e:
+        raise Stop(f"the release notes cannot be checked: {e}; mend that, commit, and land again")
+    if not bad:
+        return
+    say("\n".join("  " + line for name, notes in bad for line in tool.told(name, notes)))
+    wrong = [name for name, notes in bad if any(f["rule"] != "judge" for f in notes.found)]
+    if wrong:
+        raise Stop(f"the release notes in {', '.join(wrong)} do not pass the check: write them by {BIN.parent / tool.GUIDE}, commit, "
+                   f"have them judged by {BIN.parent / tool.JUDGING}, and land again")
+    raise Stop(f"no judge passed the release notes in {', '.join(name for name, _ in bad)}: have a new helper of the role product judge them "
+               f"by {BIN.parent / tool.JUDGING}, after you mended and committed what an earlier one said against them, and land again")
+
+
 def tasks_of(repo, a, paths, base, asked):
     """(bin/task as a module, its project, [(name, title, "none" or "part", is it news: of a part its `Left:`)]); ends the landing when it is not known
     which task this is, or its file does not say what is done."""
@@ -627,6 +647,7 @@ def main(argv):
     moved_plan(repo, paths, base, tip, f"{remote}/{main_}", asked)
     began = time.time()
     tasks, project, lands = tasks_of(repo, a, paths, base, asked)
+    notes_pass(repo, f"{base}..{tip}")
 
     def claimed(name):   # -> (its last claim, was it taken since this landing began, by whomever)
         c = next((c for c in reversed(tasks.claims_in(project.base)) if c["task"] == name), None)

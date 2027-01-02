@@ -141,18 +141,18 @@ def writes_notes(files):
     return any(notes.is_notes(f) and not (source and notes.is_notes(source)) for f, source in files)
 
 
-def unfit(found, root, more=""):
-    """What to say of the first of these (name, text) that bin/notes-check does not pass or nobody judged, else False."""
+def unfit(found, root, judge, more=""):
+    """What to say of the first of these (name, text) that bin/notes-check does not pass or, with `judge`, nobody judged, else False."""
     notes = gate.load_kept("notes-check")
     tool, say = gate.quoted(os.path.join(gate.PLAYBOOK, "bin", "notes-check")), lambda rel: os.path.join(gate.PLAYBOOK, *rel.split("/"))
     for name, text in found:
         try:
-            seen = notes.look(text, [root, os.environ.get("CLAUDE_PROJECT_DIR", "")], judge=True).found
+            seen = notes.look(text, notes.homes(root), judge=judge).found
         except notes.Unfit as e:
             return {"seen": f"the release notes in {name} cannot be checked: {e}", "instead": "mend that first"}
         if seen:
             way = f"have a new helper of the role product judge exactly this text, by {say(notes.JUDGING)}" if seen[0]["rule"] == "judge" else \
-                f"write them by {say(gate.NOTES_GUIDE)} until `{gate.interpreter()} {tool} {name if ' ' not in name else '<file>'}` says OK, then have them judged"
+                f"write them by {say(gate.NOTES_GUIDE)} until `{gate.interpreter()} {tool} {name if ' ' not in name else '<file>'}` says OK" + (", then have them judged" if judge else "")
             return {"seen": f"{name}:{seen[0]['line']} {seen[0]['rule']}: {' '.join(seen[0]['seen'].split())}" + (f" ({len(seen) - 1} more)" if len(seen) > 1 else ""),
                     "instead": way + more}
     return False
@@ -225,7 +225,7 @@ def commits_notes(ln, lines, control, cwd, cmd):
                             lambda n: gate.text_of(os.path.join(top, n)) if taken(n) else gate.git_out(top, "show", f":{n}"))
     if not found or unfinished(ln, cmd, top) or gate.git_out(top, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
         return False
-    return unfit(found, top, "; to save unfinished work, commit it with the subject `wip: ...` on a topic branch")
+    return unfit(found, top, False, "; to save unfinished work, commit it with the subject `wip: ...` on a topic branch")
 
 
 def publishes_notes(ln, lines, control, cwd):
@@ -266,7 +266,7 @@ def publishes_notes(ln, lines, control, cwd):
                     "instead": f"write them to a file in a step of its own, go on until `{tool} --judged <file>` passes, then give that file by --notes-file"}
         text = gate.text_of(path) if f[0] else f[1]
         texts += [(f[1] if f[0] else "the notes", text)] if text.strip() else []
-    return unfit(texts, gate.load_kept("notes-check").project_of(d or cwd)) if texts else False
+    return unfit(texts, gate.load_kept("notes-check").project_of(d or cwd), True) if texts else False
 
 
 # ---- the value of a variable

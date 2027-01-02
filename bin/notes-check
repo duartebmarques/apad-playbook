@@ -4,7 +4,8 @@
 usage: python3 bin/notes-check <file> [--section "<heading>"] [--project DIR] [--words a,b] [--json]
        python3 bin/notes-check --hash <file> [--section ...]      print the 12 hex digits that name this text
        python3 bin/notes-check --judged <file> [--section ...]    the same check, and a judge has to have passed this text
-       python3 bin/notes-check --changes [<commit>..<commit>]     --judged for what a commit, or this range, does to release notes
+       python3 bin/notes-check --changes                          the check of what the next commit does to release notes
+       python3 bin/notes-check --changes <commit>..<commit>       --judged for what this range does to them, as a landing asks
 <file>          a changelog, or a file with the notes of one release; `-`: standard input (named <file> in the output by --as)
 --section       the `## ` heading to judge, with or without the marks (default: the newest, the first one in the file); a
                 file without such a heading is judged as a whole
@@ -13,9 +14,9 @@ usage: python3 bin/notes-check <file> [--section "<heading>"] [--project DIR] [-
 --words a,b     words of the team, beside those of agent/notes.json
 --as NAME       what the output calls the file
 --changes       of each file with release notes that differs between the two commits (none given: between HEAD and the index, what
-                `git commit` takes) the newest section, unless it stood there before, under another heading too, or is empty. For
-                a project's own commit hook, and for landings, which make their commit themselves, in agent/land.json:
-                {"name": "notes", "command": "python3 <playbook>/bin/notes-check --changes origin/main..HEAD", "when": "*"}
+                `git commit` takes) the newest section, unless it stood there before, under another heading too, or is empty.
+                Without a range no judge is asked for, so notes can grow commit by commit. bin/land asks it of the range it
+                lands by itself: one judge for a landing. Without a range it also serves a project's own commit hook.
 One line per finding: `<file>:<line> <rule>: <what was seen>. Instead: <what to write>.`, one per exception
 (`allowed: <file>:<line> <rule>: <reason>`), then the verdict line:
   notes-check: OK — <n> entries, notes <hash>          exit 0 (--changes: OK — <n> changed release notes, or none)
@@ -31,7 +32,8 @@ Project words: agent/notes.json of the project, UTF-8 JSON, both keys optional:
 A word counts whole, in any case, also as a plural or joined by a hyphen. `files`: what holds release notes beside CHANGELOG and
 RELEASE NOTES (any case, a version behind it, the ending of a text or none) at the top of the project or in its docs/, matched
 with the path from the top, forward slashes. Files of that name elsewhere are other projects' (a library's, a sample).
-bin/route-gate refuses, by is_notes(), new_notes() and look() here, to write, commit or publish notes past the guide.
+bin/route-gate refuses, by is_notes(), new_notes() and look() here, to write notes before the guide was opened, to commit those
+that do not pass the check, and to publish those that do not pass it and a judge; bin/land, by look_changes(), to land such.
 An exception holds for one rule on the next line and says why, where a reader of the raw file sees it:
   <!-- notes-check: allow length: the warning about costs needs both halves -->
 It is printed each time. One without a reason, for a rule of the whole text (a missing section, the opening, the number of
@@ -41,7 +43,8 @@ blank lines aside; exceptions count, so one that is added later needs a new judg
 changes the judge compared the notes with: that list is part of the brief alone.
 --judged: the record of stages (bin/record, written by the hook bin/route-gate) has to show a helper of the role product
 that was started with `notes <hash>` in its prompt and ended with `VERDICT: pass — notes <hash>: …`. The hash was in the
-prompt, so the text was there before the judge and is not its own. The record lies in the clone where the judge worked.
+prompt, so the text was there before the judge and is not its own. The record lies in the clone where the judge's session
+began; --changes, as bin/route-gate, also looks into that of the folder $CLAUDE_PROJECT_DIR, where it is set.
 Standard library only; Linux, macOS and Windows.
 """
 import hashlib
@@ -442,6 +445,21 @@ def changes(root, span):
     return new_notes(root, [n for n in said.split("\0") if n], lambda n: git("show", f"{base}:{n}"), lambda n: git("show", f"{tip}:{n}"))
 
 
+def homes(root):
+    """The folders whose record may hold the judge, the project first."""
+    return [root, os.environ.get("CLAUDE_PROJECT_DIR", "")]
+
+
+def look_changes(root, span, words=()):
+    """[(file, its Notes)] of changes(); a judge is asked for in a range of commits, not in what the next commit takes."""
+    return [(name, look(text, homes(root), words=words, judge=bool(span))) for name, text in changes(root, span)]
+
+
+def told(name, notes):
+    """The line for each finding."""
+    return [f"{name}:{f['line']} {f['rule']}: {f['seen']}. Instead: {f['instead'].rstrip('.')}." for f in notes.found]
+
+
 def options(argv):
     got = {"--section": "", "--project": "", "--words": "", "--as": "", "--json": False, "--hash": False, "--judged": False, "--changes": False, "file": None}
     it = iter(argv)
@@ -495,7 +513,7 @@ def main(argv):
             root = project_of(o["--project"] or ".")
             if not os.path.exists(os.path.join(root or ".", ".git")):
                 raise Unfit("--changes needs a git repository")
-            looked = [(n, look(text, [root], words=words, judge=True)) for n, text in changes(root, o["file"] or "")]
+            looked = look_changes(root, o["file"] or "", words)
         else:
             name = o["--as"] or o["file"]
             text = text_of(o["file"])
@@ -516,8 +534,8 @@ def main(argv):
     for name, notes in looked:
         for x in notes.allowed:
             print(f"allowed: {name}:{x['line']} {x['rule']}: {x['reason']}")
-        for f in notes.found:
-            print(f"{name}:{f['line']} {f['rule']}: {f['seen']}. Instead: {f['instead'].rstrip('.')}.")
+        for line in told(name, notes):
+            print(line)
     count = sum(len(notes.found) for _, notes in looked)
     if count:
         print(f"notes-check: FAIL — {count} finding{'s' * (count > 1)}; how to write them: {os.path.join(PLAYBOOK, GUIDE)}")
