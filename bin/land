@@ -40,7 +40,8 @@ Steps; the first that fails ends the landing, and no option leaves one out:
              changed follows if it was clean, on no branch and at the one recorded before. A first Ctrl-C waits for the
              folder, a second ends git there, and so does a limit for each step. It prints `checkout: OK — <folder> at
              <commit>` or `checkout: left — <folder>: <why>`; what stayed behind is in the last line too. No failure.
-6 hosted     the runs of the workflow file "hosted" for that commit (needs `gh`).
+6 hosted     the runs of the workflow file "hosted" for that commit (needs `gh`). Name there only one that a push to the integration
+             branch starts; a job started by hand (TK11) belongs into the self-test or a check, which starts it and waits.
 It never forces, skips no hook and deletes no branch; at its end the topic branch is checked out again.
 Last line, exit code:
   land: OK — <what>      0
