@@ -3,7 +3,7 @@
   Check: screens and server code are two steps, one per role; a job that waits on a process gets SG8 and SG10 named.
 - DL2 WHEN you pick a helper's model -> take the smallest tier that fits (the role's `Tier`), keep the decisions yourself, name the model when launching; with none, use your own. Why: the coordinator's budget is scarcest.
 - DL3 WHEN you start several helpers -> run them one after another in agents/PIPELINE.md order; in parallel only independent jobs you would wait on. Why: parallel bursts cost more and repeat findings.
-- DL4 WHEN a helper must hand back a report -> have it file it and reply at once with verdict line, path and, after a push, the hosted run's address, which you watch (DP11) instead of the helper; relay at most 3 lines. Why: finished work lies unseen while a helper waits.
+- DL4 WHEN a helper must hand back a report -> have it file it and reply at once with verdict line, path and, after a push, its hosted run's address if any, which you watch (DP11), not the helper; relay at most 3 lines. Why: finished work lies unseen while a helper waits.
 - DL5 WHEN you need design, roadmap or step-order advice -> brief an adviser: one narrow question about the class of problem, all facts inline, "advisory only; read no repository", the decisions you want. Why: fact-only briefs are cheap and focused.
 - DL6 WHEN you plan a large refactor or migration -> ask an adviser (DL5) for step order, target structure and top risks before editing code. Why: reordering mid-migration is costly.
 - DL7 WHEN a feature is ready for testing -> start the qa role (agents/qa/PROFILE.md) with a journey, launch command and what to probe, not your conclusion; screenshots to the ux role (agents/ux/skills/screen-review.md). Why: output-only testers find what tests miss.
@@ -15,7 +15,7 @@
 - DL11 WHEN you start a headless model -> cap the run budget; drop parent-session variables and API keys the user did not set. Why: stray keys cost money; parent variables mark it nested.
 - DL12 WHEN a change is finished -> run one independent review and test pass on the final range (`<base>..HEAD`, its stages from `bin/stages`) instead of one per intermediate commit. Why: intermediate reviews judge code later commits replace.
 - DL13 WHEN a change belongs in a repository other than your session's own -> hand it to a helper that first runs CO1 there and commits it, instead of editing it yourself. Why: a session applies only its own project's rules.
-  Not when: it is the playbook and your session is not its own (BF5): every session loads it live, so hand over a BF5 proposal instead.
+  Not when: the playbook, unless your session is its own (BF5: a proposal instead).
   Ex: a session of project A would edit, commit or push repository B.
 - DL14 WHEN a later stage needs evidence an earlier one made (screenshots, logs, test output) -> write it under agent/ (or the folder agent/TOOLS.md names), not a temporary scratch folder. Why: a restart or cleanup clears scratch, and the later stage judges nothing.
   Check: the files are still there after a new session starts.
