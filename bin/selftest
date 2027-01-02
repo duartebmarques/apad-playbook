@@ -68,6 +68,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   bin/task: tests/claim-samples.json; what next names, by facts: interrupted, the smallest rest, planned, a wish, an idea; not what
   waits or another session has; a killed session's task taken up by the next; six takers at once, one wins; a fourth task
   refused; tests/task-samples.json: what a file, its landings and the user's marks make of a task; taken over in the user's words and told to the old session; a key not kept, the size cap, no git, the state elsewhere;
+  bin/test-plan: the tests a change needs by the project's map; whatever map or git leaves unclear needs every test
   a plan that moved into private notes: second versions, late hand-overs and strays told, the old place stopped by bin/land and refused
   by the guard, from each checkout and without the notes;
   bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
@@ -4144,7 +4145,7 @@ def check_task(tmp):
                           ("- 2100-01-02 a\n\n## Later\n- 2100-01-03 x\n", "2100-01-02 a"), ("- 2100-01-02 a\n\nDone-when:\n- 2100-01-03 x\n", "2100-01-02 a")):
             need(tool.task_in(str(write(tasks / "said.md", "# Task: said\n\nLog:\n" + log) or tasks / "said.md"))["said"] == last, f"the last Log line of {log!r}")
         for text, last in (("Done-when:\n- 2100-01-03 x\n", ""), ("## Log\n### 2100-01-02 a\nx\n### Notes\n- 2100-01-01 b\n## Later\n- 2100-01-03 x\n", "2100-01-02 a"),
-                           ("Log:\n## 2100-01-02 a\n## Later\n- 2100-01-03 x\n", "2100-01-02 a"), ("Done-when:\n- 2100-01-03 x\n\n## Log (newest first)\n- 2100-01-02 a\n", "2100-01-02 a")):
+                           ("## Log\n### 2100-01-02 a\n### Log rotation\nx\n", "2100-01-02 a"), ("## Log format\nx\n\nDone-when:\n- x\n\nLog:\n- 2100-01-02 a\n", "2100-01-02 a"), ("Log:\n##  2100-01-02 a\n## Later\n- 2100-01-03 x\n", "2100-01-02 a"), ("Done-when:\n- 2100-01-03 x\n\n## Log (newest first)\n- 2100-01-02 a\n", "2100-01-02 a")):
             write(tasks / "said.md", "# Task: said\n\n" + text)
             need(tool.task_in(str(tasks / "said.md"))["said"] == last, f"the last Log line of {text!r}")
         (tasks / "said.md").unlink()
@@ -5147,6 +5148,106 @@ def check_state(tmp):
     for args in (["--project"], ["x"], ["--project", tmp, "x"], ["--projekt", tmp], ["--project", ""]):
         rc, out, err = py("state-folder", *args)
         need(rc == 2 and out.startswith("state-folder: ERROR — ") and out.count("\n") == 1, f"{args}: exit {rc}, {out}{err}")
+
+
+def check_test_plan(tmp):
+    """bin/test-plan: the tests a change needs, by the map; every test for whatever the map or git leaves unclear."""
+    r = GateRepo(tmp, on=False)
+    good = {"always": ["core"], "rules": [{"files": ["web/*", "*.css"], "tests": ["web"]}, {"files": ["srv/*", "web/api*"], "tests": ["srv", "core"]},
+                                          {"files": ["docs/*", "*.md", "check.sh"], "tests": []}]}
+
+    def plan(want, why, *args, code=0, cwd=None):
+        rc, out, err = run([sys.executable, BIN / "test-plan", *args], cwd=cwd or r.d, env=r.env)
+        need((rc, out) == (code, want and want + "\n") and why in err, f"want {want!r} for {why!r}, got exit {rc}, {out!r} {err!r}")
+
+    def on(**files):   # a topic branch from main with these files; None = deleted
+        r.ok("checkout", "-q", "-f", "-B", "topic", "main")
+        r.ok("clean", "-qfd")
+        for name, text in files.items():
+            name = {"web": "web/a.js", "api": "web/api.js", "srv": "srv/a.py", "doc": "docs/a b.txt", "new": "tools/x.py", "map": "agent/tests.json"}[name]
+            (r.d / name).unlink() if text is None else r.put(name, text)
+
+    for name in ("web/a.js", "web/a.css", "web/api.js", "srv/a.py", "docs/a b.txt", "web/é.js"):
+        r.put(name, "1\n")
+    r.put("agent/tests.json", json.dumps(good))
+    need(r.commit()[0] == 0, "no first commit")
+    plan("all", "no base here", code=0)
+    r.ok("init", "-q", "--bare", "-b", "main", str(tmp / "far.git"))
+    r.ok("remote", "add", "origin", (tmp / "far.git").as_posix())
+    r.ok("push", "-q", "origin", "main")
+    plan("all", "nothing differs from")
+    for files, want in (({"doc": "2\n"}, "none"), ({"web": "2\n"}, "core web"), ({"api": "2\n"}, "core web srv"), ({"srv": "2\n", "doc": "2\n"}, "core srv"), ({"web": None}, "core web")):
+        on(**files)
+        plan(want, f"{len(files)} changed files since ")   # not committed
+        need(r.commit()[0] == 0, "no commit")
+        plan(want, f"{len(files)} changed files since ", cwd=r.d / "docs")
+    for files, why in (({"new": "x\n", "web": "2\n"}, "has tools/x.py"), ({"map": json.dumps(dict(good, always=[])), "doc": "2\n"}, "itself changed"), ({"map": None}, "is missing"),
+                       ({"map": "{"}, "cannot be read")):
+        on(**files)
+        plan("all", why)
+        need(r.commit()[0] == 0, "no commit")
+        plan("all", why)
+    # a rule may ask for every test; a submodule counts, also where its settings hide it
+    r.ok("checkout", "-q", "-f", "main")
+    r.put("agent/tests.json", json.dumps(dict(good, rules=good["rules"] + [{"files": ["check.sh"], "tests": ["all"]}, {"files": ["dep", ".gitmodules"], "tests": ["srv"]}])))
+    r.put(".gitmodules", '[submodule "dep"]\n\tpath = dep\n\turl = ./dep\n\tignore = all\n')
+    r.ok("init", "-q", "-b", "main", "dep")
+    for _ in range(2):
+        r.ok("commit", "-q", "--allow-empty", "-m", "x", cwd=r.d / "dep")
+    r.ok("add", "-f", "dep")
+    need(r.commit()[0] == 0, "no commit with a submodule")
+    r.ok("push", "-q", "origin", "main")
+    r.put("check.sh", "x\n")
+    r.put("web/a.js", "2\n")
+    plan("all", "a rule asks for it: check.sh has the pattern check.sh")
+    r.ok("checkout", "-q", "check.sh", "web/a.js")
+    r.put("docs/a b.txt", "2\n")
+    r.ok("checkout", "-q", "--detach", "HEAD~1", cwd=r.d / "dep")
+    plan("core srv", "2 changed files")
+    r.ok("checkout", "-q", "main", cwd=r.d / "dep")
+    r.ok("checkout", "-q", "docs/a b.txt")
+    good = json.loads((r.d / "agent" / "tests.json").read_text(encoding="utf-8"))
+    # a file that moves needs the tests of both places; one staged and taken back still counts
+    on()
+    r.ok("mv", "web/a.js", "srv/b.py")
+    plan("core web srv", "2 changed files")
+    on(web="2\n")
+    r.ok("add", "-A")
+    r.put("web/a.js", "1\n")
+    plan("core web", "1 changed files")
+    # a branch on another one is judged with all it stands on
+    on(web="2\n")
+    r.commit()
+    r.ok("checkout", "-q", "-b", "upon")
+    r.put("srv/a.py", "2\n")
+    r.commit()
+    plan("core web srv", "2 changed files")
+    plan("core srv", "1 changed files", "--base", "topic")
+    plan("all", "no base here: nowhere", "--base", "nowhere")
+    r.ok("checkout", "-q", "--orphan", "alone")
+    r.commit()
+    plan("all", "no commit in common")
+    r.ok("checkout", "-q", "-f", "upon")
+    # the base is the branch that agent/land.json names
+    r.ok("push", "-q", "origin", "topic:trunk")
+    r.put("agent/land.json", json.dumps({"onto": "trunk", "remote": "origin"}))
+    r.put("agent/tests.json", json.dumps(dict(good, rules=good["rules"] + [{"files": ["agent/*"], "tests": []}])))
+    plan("all", "itself changed")
+    r.ok("checkout", "-q", "agent/tests.json")
+    plan("all", "has agent/land.json")
+    r.commit()
+    r.ok("push", "-q", "origin", "upon:trunk")
+    r.put("srv/a.py", "3\n")
+    plan("core srv", "1 changed files")
+    plan("", "ERROR", "--repo", str(tmp), code=2)
+    # the map as a whole
+    for data, code, said in ((good, 0, "OK — 5 rules; 1 files need every test, as no rule has them: agent/land.json"), (dict(good, rules=[]), 0, "OK — 0 rules"),
+                             (dict(good, rules=[{"files": ["gone/*"], "tests": []}]), 1, "FAIL — no tracked file has the pattern gone/*"), ({"rules": [{"files": "web/*", "tests": []}]}, 1, "FAIL — "),
+                             ({"rules": [{"files": ["web/*"], "tests": ["a b"]}]}, 1, "FAIL — "), ({"rules": [{"files": ["web/*"], "tests": ["all", "web"]}]}, 1, "FAIL — "),
+                             ({"always": ["$(x)"], "rules": []}, 1, "FAIL — "), ({"rules": [], "more": 1}, 1, "FAIL — "), ([], 1, "FAIL — "), ({"rules": [{"files": [], "tests": []}]}, 1, "FAIL — ")):
+        r.put("agent/tests.json", json.dumps(data))
+        rc, out, err = run([sys.executable, BIN / "test-plan", "--check"], cwd=r.d, env=r.env)
+        need(rc == code and out.startswith("test-plan: " + said), f"--check of {data}: exit {rc}, {out!r} {err!r}")
 
 
 def check_moved_plan(tmp):
@@ -7982,6 +8083,7 @@ CHECKS = [
     ("state-folder", check_state),
     ("state-tools", check_state_tools),
     ("moved-plan", check_moved_plan),
+    ("test-plan", check_test_plan),
     ("stages", check_stages),
     ("idle-check", check_idle_check),
     ("adoption-check", check_adoption),

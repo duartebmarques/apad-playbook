@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""test-plan: which tests does this change need? By the project's own map; whatever is unclear needs every test.
+
+usage: python3 test-plan [--repo DIR] [--base REF]    prints one line on standard output, for the self-test command to read:
+         all            every test
+         none           no test: files alone that the map says need none, such as documents
+         <name> ...     these tests, in the order of the map
+       and the reason on standard error: `test-plan: OK — <why>`. Exit 0; 2 with nothing on standard output: bad usage, or no
+       git repository.
+       python3 test-plan --check [--repo DIR]         is the map still true? `test-plan: OK — ...` 0 | `test-plan: FAIL — ...` 1:
+       no map, one that cannot be read, or a pattern that no tracked file has. It also names tracked files that no rule has.
+The map, agent/tests.json:
+  {"always": ["core"], "rules": [{"files": ["web/*", "*.css"], "tests": ["web"]}, {"files": ["docs/*", "*.md"], "tests": []}]}
+`files`: patterns for the whole path from the top of the repository, `*` also matches `/`. A file needs the tests of every rule
+that has it; "tests": ["all"] = every test, as for the test runner itself. `always`: run with any other test, so not for files alone that need none. The names are the project's own.
+The change: what differs from the commit that HEAD and the base have in common, uncommitted and new files included; so a branch
+that stands on another one is judged with all it stands on. The base: --base, else the branch that agent/land.json names, else
+origin/HEAD, origin/main or origin/master.
+Every test, whatever the rules say: a changed file that no rule has; the map itself changed, is missing or cannot be read; no base, or
+nothing in common with it here, as in a shallow clone (a hosted checkout needs its history); nothing changed, as in a run on the integration branch.
+In a self-test command: `T=$(python3 <playbook>/bin/test-plan) && sh run-tests.sh $T`. A chosen run does not see a fault in a part the
+map did not name: run every test before a release, and at set times on the integration branch.
+Standard library only; Linux and Windows.
+"""
+import argparse
+import fnmatch
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+MAP = "agent/tests.json"
+NAME = re.compile(r"(?!(?:all|none)$)[A-Za-z0-9][\w.:/-]*", re.A)   # one word to any shell
+
+
+class Unclear(Exception):
+    """Why every test is needed."""
+
+
+def git(repo, *args):
+    """What git says; Unclear when it does not answer."""
+    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, stdin=subprocess.DEVNULL)
+    if p.returncode:
+        raise Unclear((p.stderr.decode("utf-8", "replace").strip().splitlines() or [f"git {args[0]} gave no answer"])[-1][:200])
+    return p.stdout.decode("utf-8", "surrogateescape")
+
+
+def read_map(top):
+    """(always, [(patterns, tests)])"""
+    try:
+        data = json.loads((top / MAP).read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        raise Unclear(f"{MAP} is missing")
+    except (OSError, ValueError) as e:
+        raise Unclear(f"{MAP} cannot be read: {e}")
+
+    def texts(v, form):
+        return isinstance(v, list) and all(isinstance(x, str) and form(x) for x in v)
+    if not isinstance(data, dict) or set(data) - {"always", "rules"} or not texts(data.get("always", []), NAME.fullmatch) or not isinstance(data.get("rules"), list):
+        raise Unclear(f'{MAP} may hold only "always", a list of names, and "rules", a list; a name is one word; "all" stands alone in a rule')
+    for r in data["rules"]:
+        if not isinstance(r, dict) or set(r) != {"files", "tests"} or not r["files"] or not texts(r["files"], bool) or r["tests"] != ["all"] and not texts(r["tests"], NAME.fullmatch):
+            raise Unclear(f'{MAP}: a rule is {{"files": [<pattern>, ...], "tests": [<name>, ...]}}: {json.dumps(r)[:120]}')
+    return data.get("always", []), [(r["files"], r["tests"]) for r in data["rules"]]
+
+
+def has(patterns, path):
+    return any(fnmatch.fnmatchcase(path, p) for p in patterns)
+
+
+def base_of(top, named):
+    """The commit that HEAD and the base have in common."""
+    refs = [named] if named else []
+    if not refs:
+        try:
+            land = json.loads((top / "agent" / "land.json").read_text(encoding="utf-8-sig"))
+            refs = [f"refs/remotes/{land['remote']}/{land['onto']}"]
+        except (OSError, ValueError, KeyError, TypeError):
+            refs = [f"refs/remotes/origin/{b}" for b in ("HEAD", "main", "master")]
+    for ref in refs:
+        try:
+            commit = git(top, "rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}").strip()
+        except Unclear:
+            continue
+        try:
+            return git(top, "merge-base", "HEAD", commit).split()[0]
+        except (Unclear, IndexError):
+            raise Unclear(f"HEAD and {ref} have no commit in common here")
+    raise Unclear(f"no base here: {', '.join(refs)}")
+
+
+def plan(top, named):
+    """(the names, why)"""
+    always, rules = read_map(top)
+    base = base_of(top, named)
+    diff = ("diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z")
+    said = git(top, *diff, base, "--") + git(top, *diff, "--cached", base, "--") + git(top, "ls-files", "--others", "--exclude-standard", "-z")
+    paths = sorted({p for p in said.split("\0") if p})
+    if not paths:
+        raise Unclear(f"nothing differs from {base[:7]}")
+    if MAP in paths:
+        raise Unclear(f"{MAP} itself changed")
+    free = [p for p in paths if not any(has(f, p) for f, _ in rules)]
+    if free:
+        raise Unclear(f"no rule of {MAP} has {shown(free)}")
+    every = [(p, x) for f, tests in rules if tests == ["all"] for p in paths for x in f if fnmatch.fnmatchcase(p, x)]
+    if every:
+        raise Unclear(f"a rule asks for it: {shown([every[0][0]])} has the pattern {shown([every[0][1]])}")
+    need = {t for f, tests in rules if tests and any(has(f, p) for p in paths) for t in tests}
+    names = list(dict.fromkeys([*always, *(t for _, tests in rules for t in tests if t in need)])) if need else []
+    return names, f"{len(paths)} changed files since {base[:7]}"
+
+
+def shown(paths):
+    return ", ".join(ascii(p)[1:-1] for p in paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
+
+
+def check(top):
+    """(exit code, what to say) on the map as a whole."""
+    try:
+        _, rules = read_map(top)
+        files = [p for p in git(top, "ls-files", "-z").split("\0") if p]
+    except Unclear as e:
+        return 1, f"FAIL — {e}"
+    dead = [p for f, _ in rules for p in f if not any(fnmatch.fnmatchcase(x, p) for x in files)]
+    free = [p for p in files if p != MAP and not any(has(f, p) for f, _ in rules)]
+    if dead:
+        return 1, f"FAIL — no tracked file has the pattern {shown(dead)}"
+    return 0, f"OK — {len(rules)} rules" + (f"; {len(free)} files need every test, as no rule has them: {shown(free)}" if free else "")
+
+
+def main(argv):
+    for s in (sys.stdout, sys.stderr):
+        s.reconfigure(encoding="utf-8", errors="replace", newline="\n")
+    p = argparse.ArgumentParser(prog="test-plan", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--repo", default=".", metavar="DIR")
+    p.add_argument("--base", metavar="REF")
+    p.add_argument("--check", action="store_true")
+    a = p.parse_args(argv)
+    try:
+        top = Path(git(a.repo, "rev-parse", "--show-toplevel").rstrip("\n"))
+    except Unclear as e:
+        print(f"test-plan: ERROR — {e}", file=sys.stderr)
+        return 2
+    if a.check:
+        code, said = check(top)
+        print(f"test-plan: {said}")
+        return code
+    try:
+        names, why = plan(top, a.base)
+        line = " ".join(names) or "none"
+    except Unclear as e:
+        line, why = "all", f"every test: {e}"
+    print(line, flush=True)
+    print(f"test-plan: OK — {why}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

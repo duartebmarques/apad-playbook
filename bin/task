@@ -280,8 +280,8 @@ def task_of(text, path):
             t["log"] = max(t["log"], datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
         except ValueError:
             pass
-    head = list(re.finditer(r"(?mi)^(?:(#{1,4})[ \t]*\**Log\b.*|\**Log\**:?\**[ \t]*)$", text))[-1:]   # the Log goes up to the next section; an entry may be a heading too
-    log = re.split(r"(?m)^(?:#{1,%d}[ \t]+(?!\d{4}-)|\**[A-Z][\w -]*\**:\**[ \t]*$)" % len(head[0][1] or "####"), text[head[0].end():])[0] if head else ""
+    head = list(re.finditer(r"(?mi)^(#{1,4}[ \t]*)?\**Log\**(?:[ \t]*\(.*\))?\**:?\**[ \t]*$", text))[-1:]   # the Log goes up to the next section; an entry may be a heading too
+    log = re.split(r"(?m)^(?:#{1,%d}[ \t](?!\W*\d{4}-)|\**[A-Z][\w -]*\**:\**[ \t]*$)" % len((head[0][1] or "####").strip()), text[head[0].end():])[0] if head else ""
     dated = [(m[1], m[2] or "", m[0]) for m in re.finditer(r"(?m)^[-*#\s]{0,6}(\d{4}-\d\d-\d\d)(?:[ T]+(\d\d:\d\d))?\b.*$", log)]
     day = [d for d in dated if d[0] == max(dated)[0]]   # the newest day; within it the order of the Log decides, as a time may be missing
     timed = [d[1] for d in day if d[1]]

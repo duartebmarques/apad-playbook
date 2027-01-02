@@ -8,5 +8,7 @@
 - TK7 WHEN you are a helper and only checks of over about 5 minutes are left -> commit, push, reply with their `run-checks` command (TK5) and end; your starter runs it and starts a helper only on FAIL. Why: a wait outlives the prompt cache, so the whole conversation is paid again.
   Not when: the result decides your next step within the same job: wait (SG8), ending in `# decides: <step>`.
   Check: `bin/route-gate`, once agent/helpers.json names them. Long self-test (CO13): run your suites, commit `wip:` on a topic branch.
+- TK10 WHEN a project's whole self-test takes over about 5 minutes -> write agent/tests.json (which files need which tests) and let its command ask `<playbook>/bin/test-plan`; run every test before a release. Why: most changes touch few tests.
+  Check: `test-plan --check`; a file that no rule has needs every test.
 - TK8 WHEN findings or a failed check need a fix and their author's conversation is over about 150k tokens -> start a fresh one of that role with the report's path and the range (`bin/route-gate`). Why: every call pays for the whole old conversation.
 - TK9 WHEN a heavy job is about to start -> run one heavy job at a time; while `<playbook>/bin/idle-check user` is not OK, send builds after the first to CI. Why: two stall the machine and void timings.
