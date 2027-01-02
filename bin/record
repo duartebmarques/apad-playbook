@@ -20,6 +20,7 @@ Place: the folder pipeline/ in the repository's common git folder: one for all w
                                counts in, where the system has them; `work` and `head`: where a builder works and the
                                commit it began at
   agents/<agent id>            which run a helper works on ({}: one that is no part of the pipeline)
+  claims.jsonl                 which session works on which task: bin/task
 A line holds `v` (1), `t` (UTC, YYYY-MM-DDThh:mm:ssZ) and `e`, what happened:
   start  a stage began                                  end  it ended: `result` pass, fail or stopped (none: the
   gap    no sign for over 15 minutes: `from`, `to`           hand-back gave no verdict), `why` when one was given,

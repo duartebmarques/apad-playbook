@@ -1,0 +1,566 @@
+#!/usr/bin/env python3
+"""task: what to work on next, told from facts, and who works on what.
+
+usage: python3 bin/task next [--take] [--project DIR]     the one thing to go on with, and why; --take claims it
+       python3 bin/task list [--project DIR]              one line per open task
+       python3 bin/task take <name> [--asked "<words>"]   this session works on that task now
+       python3 bin/task begin <name> --goal "<sentence>" [--asked "<words>"]
+                                                          a new task: makes its file, then takes it
+       python3 bin/task left <name> [--why "<reason>"]    this session works on it no more
+--project DIR   a folder of the project (default: the current folder)
+--asked         the user's own words that ask for this very task: they pass the two refusals below and are kept
+Last line, exit code:
+  task: OK — <name, or what was done>   0
+  task: REFUSED — <why>                 1: another session has the task, or 3 are unfinished; the ways out stand above it
+  task: ABSENT — <why>                  1: the task files are not on this computer
+  task: ERROR — <why>                   2: bad usage, no such task
+`next` names, in this order: the task this session has, unless it waits; one that was interrupted, latest first; one that is paused and can go on
+on this computer, the smallest rest first, then the one left longest; a planned task; a wish of the user; an agent's idea. It does not
+name a task another session has, nor one that waits. It knows nothing of a defect that breaks what users rely on now: that
+goes first. A file that does not say what it is gets a line of its own.
+`begin`, and `take` of a task nobody has begun, are refused while 3 tasks are unfinished that could go on here.
+
+Read of a task file (in tasks/, bin/state-folder tells where, and of a claimed task also in the other worktrees; README.md is none), each at the start of a line:
+  State:      done, finished, landed, closed, complete ... = done; dropped, withdrawn, rejected, cancelled, superseded ... = dropped;
+              open, planned, todo, new, not started = planned; any other word = begun. No State: planned with a
+              Goal or Done-when, else it does not say what it is. A planned one with a claim, a run in bin/record or a
+              line that begins with a date is begun.
+  Done-when:  its list; an item that begins with [x] is done, the others are the rest
+  Waits for:  <what> — <why>: windows, linux, macos, or a word that the file named `has` holds, one a line, in the folder
+              agentic-pipeline-playbook of this user's configuration: what this computer has (a phone, a printer). Only what is
+              missing makes it wait. When a part alone waits, give that part a file of its own with `Part of:`.
+  Needs you:  a question to the user that is still open; empty, none or answered: it waits no more
+Of ideas/BACKLOG.md: lines `- [todo] ...`; one without [asked] or [idea] counts as asked, one that names `(task: <name>)` is left out.
+
+Claims: claims.jsonl in the folder of bin/record, one JSON object a line, oldest first, written under that folder's lock. Another
+program may read it, and write it in the same way. tests/claim-samples.json holds what a reader has to make of it. The last line of a task counts.
+  v (1), t (UTC, YYYY-MM-DDThh:mm:ssZ), e, task, and when known:
+  take   sid (the session), pid, born, space (its agent program, as in live/ of the record), asked (the user's words)
+  left   sid, why
+  both   tree: the worktree the session works in, by its name in the git folder's worktrees/, `.` for the main checkout: the
+         task file there is the one that counts, unless the one here says done or dropped. Who takes the task elsewhere goes on with that file; the
+         claim moves when the file in the checkout its session calls this tool from is further on: more items marked, or more dated lines
+A take holds while its process runs; the process gone = interrupted, also where a helper of that session has no end in the
+record yet. A session's claim is its own again when its program goes on under a new session id; sessions that give neither id nor process count as one. Where that cannot be told (no pid, another process
+namespace) it holds for 60 minutes after its time or the task's last recorded step, then it is unknown, never interrupted.
+A reader skips a line it cannot read, one of another `e`, and fields it does not know. Over 1000 lines the oldest go, but
+never the last line of a task that is held. Each call of this tool by a session puts that session's own process into its claims.
+Standard library only; Linux, macOS and Windows.
+"""
+import json
+import os
+import re
+import sys
+import time
+from datetime import datetime, timezone
+
+LIMIT = 3          # unfinished tasks from which no new one is begun
+HOLDS = 3600       # seconds a claim holds whose process cannot be looked at
+MAX_LINES = 1000
+MAX_BYTES = 4 * 1024 * 1024
+DONE = r"(done|finished|landed|closed|completed?|shipped|released)\b"
+DROPPED = r"(dropped|withdrawn|rejected|cancell?ed|superseded|abandoned|obsolete)\b"
+PLANNED = r"(open|planned|to-?do|new|not (yet )?(started|begun)|proposed|idea)\b"
+NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,80}$")
+SYSTEMS = {"windows": "nt", "linux": "linux", "macos": "darwin"}
+
+
+class Usage(Exception):
+    pass
+
+
+class Refused(Exception):
+    pass
+
+
+class Absent(Exception):
+    pass
+
+
+def load(tool):
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    sys.dont_write_bytecode = True
+    loader = SourceFileLoader(tool.replace("-", "_") + "_of_task", os.path.join(os.path.dirname(os.path.abspath(__file__)), tool))
+    mod = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+record, lock = load("record"), load("lock")
+
+
+# ---- claims
+def claim(raw):
+    """The claim in one line, None for what is none."""
+    try:
+        c = json.loads(raw)
+        if not (isinstance(c, dict) and c.get("v") == 1 and c.get("e") in ("take", "left") and isinstance(c.get("task"), str) and c["task"]):
+            return None
+        return dict({k: v for k, v in c.items() if k not in ("sid", "tree", "why") or isinstance(v, str)}, at=record.seconds(c["t"]))
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def judge(claims, now, space, runs, last_step=lambda task: 0):
+    """task -> (taken | interrupted | unknown | left, its last claim). `space`: this process namespace; runs(pid, born): is
+    that process there? last_step(task): when a step of it was last recorded."""
+    out = {}
+    for c in claims:
+        out[c["task"]] = c
+    for task, c in out.items():
+        pid = c.get("pid")
+        if c["e"] == "left":
+            said = "left"
+        elif type(pid) is int and 0 < pid < 2 ** 31 and (c.get("space") or "") == space:
+            said = "taken" if runs(pid, c.get("born") or "") else "interrupted"
+        else:
+            said = "taken" if now - max(c["at"], last_step(task) or 0) <= HOLDS else "unknown"
+        out[task] = (said, c)
+    return out
+
+
+def claims_in(base):
+    try:
+        with record.opened(os.path.join(base, "claims.jsonl"), "rb") as f:
+            rows = f.read(MAX_BYTES).split(b"\n")
+    except FileNotFoundError:
+        return []
+    return [c for c in map(claim, rows) if c]
+
+
+def add_claim(base, now, e, task, **more):
+    """One line more; inside the lock of the folder."""
+    path = os.path.join(base, "claims.jsonl")
+    line = json.dumps({"v": 1, "t": record.stamp(now), "e": e, "task": task, **{k: v for k, v in more.items() if v not in (None, "")}},
+                      ensure_ascii=False).encode("utf-8")
+    try:
+        with record.opened(path, "rb") as f:
+            rows = [r for r in f.read().split(b"\n") if r.strip()]
+    except FileNotFoundError:
+        rows = []
+    if len(rows) >= MAX_LINES:
+        last = {c["task"]: (i, c["e"]) for i, c in ((i, claim(r)) for i, r in enumerate(rows)) if c}
+        held = {i for i, was in last.values() if was == "take"}
+        room = max(0, MAX_LINES * 9 // 10 - len(held))   # a tenth of room, so that not each call writes the whole file
+        free = [i for i in range(len(rows)) if i not in held]
+        kept = held | set(free[len(free) - room:] if room else [])
+        tmp = f"{path}.{os.getpid()}.tmp"
+        try:
+            with record.opened(tmp, "wb") as f:
+                f.write(b"".join(rows[i] + b"\n" for i in sorted(kept)) + line + b"\n")
+            record.patient(os.replace, tmp, path)
+        except OSError:
+            record.drop(tmp)
+            raise
+        return
+    with record.opened(path, "a+b") as f:
+        size = f.seek(0, 2)
+        if size:
+            f.seek(size - 1)
+            if f.read(1) != b"\n":   # a line cut off spoils only itself
+                line = b"\n" + line
+        f.write(line + b"\n")
+
+
+def me():
+    """This session: its id and the process of its agent program, as far as they are known."""
+    who, pid = {"sid": record.session()}, os.environ.get("CLAUDE_PID", "")
+    if re.fullmatch(r"[1-9]\d{0,9}", pid) and lock.alive(int(pid)):
+        who.update(pid=int(pid), born=lock.born(int(pid)), space=record.space())
+    return who
+
+
+# ---- task files
+def task_in(path):
+    """What a task file says."""
+    text = record.text_of(path, 256 * 1024).replace("\r\n", "\n")
+    t = {"name": os.path.basename(path)[:-3], "path": path, "rest": None, "log": 0.0, "far": (0, 0)}
+    m = re.search(r"(?m)^#\s+(?:Task:\s*)?(\S.*)$", text)
+    t["title"] = record.clean(m[1]) if m else ""
+
+    def field(name):
+        m = re.search(rf"(?mi)^[-*\s]{{0,4}}{name}:\**[ \t]*(.*)$", text)
+        return m[1].strip().strip("*").strip() if m else None
+    state, goal = field("State"), field("Goal")
+    done_when = re.search(r"(?mi)^#{0,4}[ \t]*\**Done-when:?\**:?[ \t]*(.*)\n?((?:[ \t]*\n)?(?:[ \t]*(?:[-*]|\d+[.)]) .*\n?|[ \t]+\S.*\n?)*)", text)
+    if done_when:
+        rows = re.findall(r"(?m)^([ \t]*)(?:[-*]|\d+[.)]) +(\S.*)$", done_when[2])
+        items = [i for by, i in rows if by == rows[0][0]] or ([done_when[1]] if done_when[1].strip() else [])   # not what stands below one
+        t["rest"] = sum(not re.match(r"\[[xX]\]|~~", i) for i in items) if items else None
+        t["far"] = (len(items) - (t["rest"] or 0), 0)
+    word = (state or "").lower()
+    t["kind"] = ("done" if re.match(DONE, word) else "dropped" if re.match(DROPPED, word) else "planned" if re.match(PLANNED, word) else
+                 "begun" if word else "planned" if goal is not None or done_when else "unclear")
+    days = re.findall(r"(?m)^[-*#\s]{0,6}(\d{4}-\d\d-\d\d)\b", text)
+    t["far"] = (t["far"][0], len(days))   # how far the work is, by its marks; a file's time tells only when git wrote it
+    for day in days:
+        try:
+            t["log"] = max(t["log"], datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
+        except ValueError:
+            pass
+    need, waits = field("Needs you") or "", field("Waits for") or ""
+    t["waits"] = [] if re.match(r"(none|no|answered|-|)\W*$", need.lower()) or need.lower().startswith("answered") else ["the user"]
+    words = re.split(r"\s+[—–-]+\s+", waits)[0]
+    t["waits"] += [w for w in (x.strip().lower() for x in re.split(r",|\band\b", words)) if w and w != "none" and not here(w)]
+    return t
+
+
+def here(what):
+    """Does this computer have what a task waits for?"""
+    if what in SYSTEMS:
+        return sys.platform.startswith("win" if what == "windows" else SYSTEMS[what])
+    has = record.text_of(os.path.join(os.path.dirname(lock.lock_dir()), "has"), links=True)
+    return what in [ln.strip().lower() for ln in has.splitlines()]
+
+
+def steps(base, name):
+    """(when a step of the task was last recorded, its open runs)"""
+    try:
+        events = record.read(os.path.join(base, f"t-{name}.jsonl"))[0]
+    except OSError:
+        return 0, []
+    runs = record.runs(events, record.signs(base))
+    last = max([record.seconds(r["sign"]) for r in runs] or [0])
+    live = [r for r in runs if "end" not in r and not record.gone(record.object_of(record.live_file(base, record.ident(r["run"]))) or {})]
+    return last, live
+
+
+class Project:
+    def __init__(self, path, now=None):
+        self.now = time.time() if now is None else now
+        kind, self.at = record.state_at(path)
+        if kind == "absent":
+            raise Absent(load("state-folder").NOT_HERE)
+        self.kind, self.path, self.base, self.me, self.said = kind, path, record.folder(load("state-folder").checkout(path)), me(), []
+        self.read()
+
+    def read(self):
+        """The task files as they are now, then who works on them."""
+        folder = os.path.join(self.at, "tasks")
+        names = sorted(n for n in (os.listdir(folder) if os.path.isdir(folder) else []) if n.endswith(".md") and n.lower() != "readme.md" and
+                       os.path.isfile(os.path.join(folder, n)))
+        self.tasks = {n[:-3]: task_in(os.path.join(folder, n)) for n in names}
+        self.tree = ""
+        if self.base and self.kind == "project":   # who works in another worktree writes into the copy there
+            common, here_ = os.path.dirname(self.base), load("state-folder").checkout(self.path)
+            tops = {".": os.path.dirname(common)} if os.path.basename(common) == ".git" else {}
+            trees = os.path.join(common, "worktrees")
+            for n in sorted(os.listdir(trees)) if os.path.isdir(trees) else ():
+                at = record.text_of(os.path.join(trees, n, "gitdir")).strip()
+                if at:
+                    tops[n] = os.path.normpath(os.path.dirname(os.path.join(trees, n, at)))
+            self.tree = next((n for n, top in tops.items() if record.same(top, here_)), "")
+            for name, c in {c["task"]: c for c in claims_in(self.base)}.items():
+                t, there = self.tasks.get(name), c.get("tree") if c.get("tree") in tops else None
+                if c.get("why") == "landed" or re.search(r"[\\/:]|^\.", name) or t and (t["kind"] in ("done", "dropped") or there in (None, self.tree)):
+                    continue
+                for n in [there] if t else [n for n in [there, *tops] if n]:
+                    path = os.path.join(tops[n], "agent", "tasks", f"{name}.md")
+                    if os.path.isfile(path):
+                        other = task_in(path)
+                        if not (t and self.mine(c) and t["far"] > other["far"]):
+                            self.tasks[name] = dict(other, tree=n)
+                        break
+        for t in self.tasks.values():
+            t.setdefault("tree", self.tree)
+        self.look()
+
+    def mine(self, c):
+        """Is this claim this session's? Also one of its own program under an earlier session id: a conversation begun anew."""
+        return bool(c and c["e"] == "take" and (self.me["sid"] and c.get("sid") == self.me["sid"] or
+                    "pid" in self.me and self.me["born"] and all((c.get(k) or "") == self.me[k] for k in ("pid", "born", "space")) or
+                    not self.me["sid"] and "pid" not in self.me and not c.get("sid") and not c.get("pid")))   # nothing tells them apart
+
+    def look(self):
+        """Who works on what, by the claims and the record."""
+        claims, self.steps = claims_in(self.base) if self.base else [], {}
+        for name in self.tasks:
+            self.steps[name] = steps(self.base, name) if self.base else (0, [])
+        self.claims = claims
+        self.judged = judge(claims, self.now, record.space(), lock.runs, lambda task: self.steps.get(task, (0, []))[0])
+        last_of = {c["sid"]: c for c in claims if c["e"] == "take" and isinstance(c.get("sid"), str)}   # each session's process, as it said last
+        ended = {sid for sid, c in last_of.items() if judge([c], self.now, record.space(), lock.runs)[c["task"]][0] == "interrupted"}
+        for name, t in self.tasks.items():
+            said, c = self.judged.get(name, ("", None))
+            last, live = self.steps[name]
+            t["claim"], t["last"] = c, max(last, t["log"], c["at"] if c else 0)
+            mine = self.mine(c)
+            busy = any(self.now - record.seconds(r["sign"]) <= HOLDS and r.get("sid") != (self.me["sid"] or None) and
+                       r.get("sid") not in ended for r in live)   # not a helper of a session that is gone
+            begun = t["kind"] == "begun" or t["kind"] == "planned" and (c or last or t["log"])
+            t["is"] = (t["kind"] if t["kind"] in ("done", "dropped") else "yours" if mine and not t["waits"] else "waits" if mine else "taken" if said == "taken" or busy else
+                       "waits" if t["waits"] else "interrupted" if said == "interrupted" else "paused" if begun else t["kind"])
+
+    def of(self, *kinds):
+        return [t for kind in kinds for t in self.tasks.values() if t["is"] == kind]
+
+    def own(self):
+        """This session's process goes into the claims it holds; it is told of each that another session took over."""
+        sid = self.me["sid"]
+        if not self.base or not sid:
+            return
+        held = {task: c for task, (said, c) in self.judged.items() if self.mine(c)}
+        tree = {task: self.tasks.get(task, {}).get("tree") or c.get("tree") for task, c in held.items()}   # it went on in another checkout
+        stale = [task for task, c in held.items() if tree[task] != c.get("tree") or
+                 "pid" in self.me and any((c.get(k) or "") != (self.me[k] or "") for k in ("sid", "pid", "born", "space"))]
+        if stale:
+            try:
+                with record.turn(self.base):
+                    now = judge(claims_in(self.base), self.now, "", lambda *a: True)
+                    for task in stale:
+                        if self.mine(now[task][1]):
+                            add_claim(self.base, self.now, "take", task, **self.me, tree=tree[task])
+            except OSError:
+                pass   # the claim stands as it was
+            self.look()
+        before = {c["task"]: c["e"] for c in self.claims if c.get("sid") == sid}
+        for task, e in before.items():
+            said, c = self.judged[task]
+            if e == "take" and c["e"] == "take" and c.get("sid") != sid and said == "taken":
+                self.said.append(f"{task} was taken over by another session on {record.stamp(c['at'])[:16].replace('T', ' ')} UTC: stop your work on it")
+
+    # ---- choosing
+    def unfinished(self):
+        """Those that were begun and could go on here, the one to take first in front."""
+        cut = sorted(self.of("interrupted"), key=lambda t: -t["last"])
+        rest = sorted(self.of("paused"), key=lambda t: (t["rest"] if t["rest"] is not None else 10 ** 6, t["last"], t["name"]))
+        return cut + rest
+
+    def wishes(self):
+        """(asked, ideas) of the list."""
+        asked, ideas = [], []
+        for ln in record.text_of(os.path.join(self.at, "ideas", "BACKLOG.md"), 1024 * 1024).splitlines():
+            m = re.match(r"\s*[-*] \[todo\]\s*(.*)", ln)
+            if m and not re.search(r"\(task: [^)]+\)\s*$", ln):
+                mark = re.match(r"\[(asked|idea)\]\s*(.*)", m[1])
+                (ideas if mark and mark[1] == "idea" else asked).append(record.clean(mark[2] if mark else m[1]) or "(a line that could hold a key)")
+        return asked, ideas
+
+    def choose(self):
+        """(kind, task or text)"""
+        mine = sorted(self.of("yours"), key=lambda t: -t["claim"]["at"])
+        asked, ideas = self.wishes()
+        for kind, found in (("yours", mine), ("unfinished", self.unfinished()), ("planned", self.of("planned")), ("wish", asked), ("idea", ideas)):
+            if found:
+                return kind, found[0]
+        return "", None
+
+    # ---- claiming
+    def find(self, name):
+        name = re.sub(r"\.md$", "", re.split(r"[\\/]", name)[-1])
+        if name not in self.tasks:
+            raise Usage(f"no task file {name}.md in {os.path.join(self.at, 'tasks')}")
+        return name
+
+    def take(self, name, asked="", goal=None):
+        """Claims the task; with `goal` it makes the file first."""
+        if not self.base:
+            raise Usage("this folder is in no git repository, so no claim can be kept")
+        with record.turn(self.base):   # two sessions that ask at once: one gets it
+            self.read()
+            t = self.tasks.get(name)
+            if t and t["is"] in ("done", "dropped") and not asked:
+                raise Refused(f"{name} is {t['is']}; if the user wants it again: --asked \"<the user's words>\"")
+            if t and t["is"] == "taken" and not asked:
+                last = max(t["last"], t["claim"]["at"] if t["claim"] else 0)
+                raise Refused(f"another session has {name}, its last step was {ago(self.now - last)}; message it, take another task (bin/task next), "
+                              "or, when the user wants it here: --asked \"<the user's words>\"")
+            said, c = self.judged.get(name, ("", None))
+            if not t and goal is None:
+                raise Refused(f"the file of {name} is gone since it was read; see bin/task next")
+            if not t and c and c["e"] == "take" and not self.mine(c) and not asked:
+                raise Refused(f"another session began {name} {ago(self.now - c['at'])}, and its file is in no checkout here: take another name, "
+                              "or, when the user wants it anew: --asked \"<the user's words>\"")
+            open_ = [u for u in self.unfinished() + self.of("yours") if u["name"] != name]
+            if (not t or t["is"] in ("planned", "unclear")) and len(open_) >= LIMIT and not asked:
+                raise Refused(f"{len(open_)} tasks are unfinished: " + ", ".join(u["name"] for u in open_[:6]) +
+                              "; go on with one (bin/task next --take), or, when the user asked for this new one: --asked \"<the user's words>\"")
+            path = ""
+            if goal is not None:
+                if t:
+                    raise Usage(f"there is a task {name} already: bin/task take {name}")
+                path = os.path.join(self.at, "tasks", f"{name}.md")
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                open(path, "x").close()   # refuses a file that is there
+            try:
+                if path:
+                    with open(path, "w", encoding="utf-8", newline="\n") as f:
+                        f.write(f"# Task: {goal.rstrip('.')}\nGoal: {goal}\nOwner: main\nState: in progress\nDone-when:\n\nLog:\n")
+                    self.tasks[name] = task_in(path)
+                add_claim(self.base, self.now, "take", name, **self.me, tree=self.tasks[name].get("tree", self.tree), asked=record.clean(asked))
+            except BaseException:   # no file without its claim: it would count as a task somebody left
+                if path:
+                    record.drop(path)
+                    self.tasks.pop(name, None)
+                raise
+            self.look()
+
+    def leave(self, name, why):
+        if not self.base:
+            raise Usage("this folder is in no git repository, so no claim is kept")
+        with record.turn(self.base):
+            self.look()
+            said, c = self.judged.get(name, ("", None))
+            if not c or c["e"] == "left":
+                return f"nobody had {name}"
+            if not self.mine(c):
+                raise Refused(f"another session has {name}: only that one leaves it")
+            add_claim(self.base, self.now, "left", name, sid=self.me["sid"], why=record.clean(why), tree=c.get("tree"))
+        return f"{name} is free"
+
+
+def ago(s):
+    s = max(0, int(s))
+    return f"{s // 60} min ago" if s < 7200 else f"{s // 3600} h ago" if s < 172800 else f"{s // 86400} days ago"
+
+
+def about(p, t):
+    """The state of a task in a few words."""
+    word = {"yours": "this session has it", "taken": "another session has it", "interrupted": "interrupted", "paused": "paused",
+            "waits": "waits for " + ", ".join(t["waits"]), "planned": "not begun", "unclear": "its file does not say whether it is finished"}[t["is"]]
+    rest = f", {t['rest']} open in Done-when" if t["rest"] and t["is"] not in ("planned", "unclear") else ""
+    last = f", last step {ago(p.now - t['last'])}" if t["last"] and t["is"] not in ("planned", "unclear") else ""
+    return word + last + rest
+
+
+def tell_next(p, take):
+    for tries in reversed(range(5)):
+        kind, found = p.choose()
+        name = found["name"] if isinstance(found, dict) else ""
+        why = about(p, found) if name else ""
+        if not take or not name:
+            break
+        try:
+            p.take(name)
+            break
+        except Refused:   # another session was faster, or its file has changed: choose again
+            if not tries:
+                raise
+    for ln in p.said:
+        print(ln)
+    if name:
+        print(f"go on with {name}: {found['title']}".rstrip(": "))
+        print(f"  why: {why}; file: {found['path']}")
+        if found["last"] and p.steps[name][0]:
+            print(f"  its steps: bin/record show {name}")
+    elif kind:
+        print(f"{'a wish of the user' if kind == 'wish' else 'an idea of an agent, no wish of the user is left'}: {found}")
+        print("  begin it: bin/task begin <name> --goal \"<one sentence>\"; then end its line in ideas/BACKLOG.md with (task: <name>)")
+    elif not p.of("taken", "waits"):
+        status = os.path.join(p.at, "STATUS.md")
+        print("no open task and no wish: " + (f"see the line `Next:` of {status}, or " if os.path.isfile(status) else "") + "ask the user")
+    if p.base and not p.of("yours", "interrupted", "paused"):   # work that no task names
+        dirty = [ln for ln in record.git(p.path, "status", "--porcelain").splitlines() if ln.strip()]
+        if dirty:
+            print(f"first look at {len(dirty)} uncommitted files here: no task in hand explains them")
+    others = [t for t in p.unfinished() + p.of("taken", "waits") if t["name"] != name]
+    for t in others[:8]:
+        print(f"  also open: {t['name']}, {about(p, t)}")
+    if len(others) > 8:
+        print(f"  and {len(others) - 8} more: bin/task list")
+    unclear = p.of("unclear")
+    if unclear:
+        print(f"no State in {', '.join(t['name'] for t in unclear[:5])}{' and more' if len(unclear) > 5 else ''}: read it and write the line, done or open")
+    print("A defect that breaks what users rely on now goes before all this.")
+    if take and name:
+        return f"{name}, taken"
+    return name or {"wish": "a wish", "idea": "an idea"}.get(kind, "nothing to go on with")
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return
+    flags, args, it = {}, [], iter(argv)
+    for a in it:
+        if a in ("--project", "--asked", "--why", "--goal"):
+            flags[a] = next(it, "").strip()
+            if not flags[a]:
+                raise Usage(f"{a} needs a value")
+        elif a == "--take":
+            flags[a] = True
+        elif a.startswith("-"):
+            raise Usage(f"unknown argument {a}")
+        else:
+            args.append(a)
+    what = args[0] if args else ""
+    may = {"next": {"--take"}, "list": set(), "take": {"--asked"}, "begin": {"--asked", "--goal"}, "left": {"--why"}}
+    if what not in may or set(flags) - may[what] - {"--project"} or len(args) != (1 if what in ("next", "list") else 2):
+        raise Usage("usage: task next [--take] | list | take <name> | begin <name> --goal \"<sentence>\" | left <name> (see --help)")
+    project = flags.get("--project", ".")
+    if not os.path.isdir(project):
+        raise Usage(f"--project needs a folder, not {project!r}")
+    p = Project(project)
+    p.own()
+    if what == "next":
+        return tell_next(p, "--take" in flags)
+    for ln in p.said:
+        print(ln)
+    if what == "list":
+        open_ = p.of("yours", "interrupted") + p.unfinished()[len(p.of("interrupted")):] + p.of("taken", "waits", "planned", "unclear")
+        for t in open_:
+            print(f"{t['name']}  {about(p, t)}  {t['title']}".rstrip())
+        return f"{len(open_)} open tasks"
+    if what == "begin":
+        name = re.sub(r"\.md$", "", args[1])
+        if not NAME.match(name) or name == "readme" or record.clean(name) != name:
+            raise Usage("the name of a task is small letters, digits, `.`, `_` and `-`")
+        if name in p.tasks:
+            raise Usage(f"there is a task {name} already: bin/task take {name}")
+        goal = record.clean(flags.get("--goal", ""))
+        if len(flags.get("--goal", "")) > record.MAX_TEXT:
+            raise Usage(f"--goal is one sentence of at most {record.MAX_TEXT} characters; write the rest into the file")
+        if not goal:
+            raise Usage("--goal \"<one sentence>\" says what the new task is for; it may hold no key")
+        p.take(name, flags.get("--asked", ""), goal)
+        print(f"{p.tasks[name]['path']}: write its Done-when list, one line for each thing to prove")
+        return f"{name}, begun and taken"
+    if what == "left":   # also when its file is gone
+        name = re.sub(r"\.md$", "", re.split(r"[\\/]", args[1])[-1])
+        return p.leave(name if name in p.judged else p.find(name), flags.get("--why", ""))
+    name = p.find(args[1])
+    p.take(name, flags.get("--asked", ""))
+    return f"{name}, taken"
+
+
+def fault_record(e):
+    """With $PLAYBOOK_FAULT_DIR set: one crash record there, written by bin/report-defect. Never raises."""
+    import os
+    if not os.environ.get("PLAYBOOK_FAULT_DIR"):
+        return
+    try:
+        load("report-defect").crash(e, os.path.basename(__file__))
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    code = 0
+    try:
+        done = main(sys.argv[1:])
+        if done:
+            print(f"task: OK — {done}")
+    except Refused as e:
+        print(f"task: REFUSED — {e}")
+        code = 1
+    except Absent as e:
+        print(f"task: ABSENT — {e}")
+        code = 1
+    except Usage as e:
+        print(f"task: ERROR — {e}")
+        code = 2
+    except KeyboardInterrupt:
+        print("task: ERROR — interrupted")
+        code = 2
+    except Exception as e:
+        fault_record(e)
+        print(f"task: ERROR — {type(e).__name__}: {e}")
+        code = 2
+    sys.stdout.flush()
+    sys.exit(code)

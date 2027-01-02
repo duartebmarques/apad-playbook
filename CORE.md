@@ -36,7 +36,7 @@ The user's current instruction > the project's rules (its CLAUDE.md or AGENTS.md
 Several match: read each; none: the core rules suffice.
 
 ## Core rules (CO): every task
-- CO1 WHEN a session starts -> read the project's CLAUDE.md or AGENTS.md, then agent/RULES.md, STATUS.md, TOOLS.md and each agent/tasks/*.md whose State is not done; run `git status` and any data check agent/TOOLS.md names. Why: a new session knows only these files.
+- CO1 WHEN a session starts -> read the project's CLAUDE.md or AGENTS.md, then agent/RULES.md, STATUS.md, TOOLS.md; run `python3 <playbook>/bin/task next`, `git status` and any data check agent/TOOLS.md names. Why: a new session knows only these files.
 - CO2 WHEN `git status` shows uncommitted changes -> commit those in your task file (BF1) or under In flight in agent/STATUS.md with your task file named; leave the rest and name them in your reply. Why: another session may own them.
 - CO3 WHEN a pending-restore marker exists or agent/STATUS.md lists one -> run the restore command in agent/TOOLS.md before other work. Why: a killed run left live data swapped.
 - CO4 WHEN you are about to start a heavy job or an operation a lock guards -> run `python3 <playbook>/bin/lock check hold` (and `check <lock name>`); on BUSY (not a lock you took) start nothing it covers, do other work and report it. Why: another run owns the machine.

@@ -65,6 +65,9 @@ It works only in temporary folders, opens no window and changes nothing outside 
   which task a script's run belongs to: by branch, by commit, on main, two tasks on one branch, a new
   branch on top of the task's, one that joined two, one after it landed, named outright, none; from bin/run-checks a
   passed, failed, voided, killed and interrupted run, from bin/stages the stages due, from bin/brief the task and step;
+  bin/task: tests/claim-samples.json; what next names, by facts: interrupted, the smallest rest, planned, a wish, an idea; not what
+  waits or another session has; a killed session's task taken up by the next; six takers at once, one wins; a fourth task
+  refused; taken over in the user's words and told to the old session; a key not kept, the size cap, no git, the state elsewhere;
   bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
   OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
   a program left behind (its parent ended, its profile or state folder in the temp folder) is listed, one of the user's,
@@ -3945,6 +3948,268 @@ def record_plain_files(tmp):
             need(name != "t-demo.jsonl" or b"demo  its record cannot be read" in x.stdout, f"the list: {x.stdout}")
 
 
+def check_task(tmp):
+    """bin/task: the next work is told from facts, a claim is one session's, a killed session's task comes first."""
+    from concurrent.futures import ThreadPoolExecutor
+    tool, samples = load_module("task"), json.loads((PB / "tests" / "claim-samples.json").read_text(encoding="utf-8"))
+    there = [tuple(x) for x in samples["runs"]]
+    for s in samples["samples"]:
+        claims = [c for c in map(tool.claim, s["lines"]) if c]
+        got = tool.judge(claims, tool.record.seconds(samples["now"]), samples["space"], lambda pid, born: (pid, born) in there,
+                         lambda task: tool.record.seconds(s["steps"][task]) if task in s["steps"] else 0)
+        need({t: said for t, (said, _) in got.items()} == s["is"], f"claim sample {s['name']!r}: {got}")
+    proj, tree = tmp / "proj", tmp / "tree"
+    need(run(["git", "init", "-q", "-b", "main", proj], env=GIT_ENV)[0] == 0, "git init failed")
+    tasks, file = proj / "agent" / "tasks", proj / ".git" / "pipeline" / "claims.jsonl"
+
+    def task(name, text):
+        write(tasks / f"{name}.md", f"# Task: {name} thing\n" + text)
+    sleepers = {}
+
+    def session(sid):   # a program that stands for the agent of a session
+        if sid not in sleepers:
+            sleepers[sid] = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], stdin=subprocess.DEVNULL)
+        return {"CLAUDE_CODE_SESSION_ID": sid, "CLAUDE_PID": str(sleepers[sid].pid), "PLAYBOOK_LOCK_DIR": str(tmp / "conf" / "locks"), "PLAYBOOK_FAULT_DIR": ""}
+
+    def kill(sid):
+        sleepers[sid].kill()
+        sleepers.pop(sid).wait()
+
+    def say(sid, *args, at=proj, **env):
+        rc, out, err = py("task", *args, "--project", at, env=dict(session(sid), **env))
+        need(not err and last_line(out).startswith("task: "), f"task {args}: exit {rc}, {out!r} {err!r}")
+        return rc, out
+
+    def picks(sid, want, *args):
+        rc, out = say(sid, "next", *args)
+        need(rc == 0 and last_line(out) == f"task: OK — {want}", f"next for {sid}, not {want!r}: {out}")
+        return out
+    try:
+        need("ask the user" in picks("s1", "nothing to go on with"), "nothing to do is not said")
+        write(proj / "agent" / "ideas" / "BACKLOG.md", "# BACKLOG\n- [todo] [idea] Shine\n- [rejected] Old\n- [todo] [asked] Begun (task: small)\n- [todo] [asked] Export as a file\n- [todo] Unmarked\n")
+        need("a wish of the user: Export as a file" in picks("s1", "a wish"), "an idea goes before a wish")
+        write(tasks / "README.md", "# Tasks\nState: open\n")
+        task("big", "Goal: g\nState: in progress\nDone-when:\n- [x] one\n- two\n- three\n\n- no item of it\n")
+        task("small", f"State: in progress\nDone-when:\n- [x] one\n- two\nLog:\n- {time.strftime('%Y-%m-%d')} begun\n")
+        task("plan", "State: open\nGoal: later\n")
+        task("ended", "State: done but for a trial\n")
+        task("gone", "State: withdrawn\n")
+        task("notes", "Some words.\n")
+        task("win", f"State: in progress\nWaits for: {'linux' if os.name == 'nt' else 'windows'} — the installer\n")
+        task("ask", "State: in progress\nNeeds you: which colour?\n")
+        commit_all(proj)
+        git(proj, "worktree", "add", "-q", "--detach", tree)
+        rc, out = say("s1", "list")
+        rows = {ln.split("  ")[0]: ln for ln in out.splitlines()[:-1]}
+        need(list(rows) == ["small", "big", "ask", "win", "plan", "notes"], f"list: {out}")
+        need("1 open in Done-when" in rows["small"] and "2 open in Done-when" in rows["big"] and "waits for the user" in rows["ask"] and "waits for " in rows["win"] and "not begun" in rows["plan"], f"list: {out}")
+        out = picks("s1", "small")
+        need("no State in notes" in out and "also open: big" in out and "also open: win" in out and not file.exists(), f"next: {out}")
+        # a session takes it; another gets other work, in a worktree too; the first is told its own again
+        picks("s1", "small, taken", "--take")
+        picks("s2", "big")
+        need(last_line(say("s2", "next", at=tree)[1]).endswith("big"), "a worktree does not see the claim")
+        picks("s1", "small")
+        rc, out = say("s2", "take", "small")
+        need(rc == 1 and "another session has small" in out and "--asked" in out, f"a taken task was given away: {out}")
+        before = file.read_bytes()
+        picks("s1", "small")
+        need(file.read_bytes() == before, "a look writes a claim anew")
+        # the session is killed in the middle; the next one, told only to go on, takes up the same task, then the smallest paused one
+        kill("s1")
+        need("interrupted" in picks("s3", "small, taken", "--take"), "the killed session's task is not called interrupted")
+        need(say("s3", "left", "small", "--why", "waits for windows")[0] == 0, "left failed")
+        need(json.loads(file.read_bytes().splitlines()[-1])["why"] == "waits for windows", "the reason is lost")
+        write(tasks / "small.md", "# Task: small thing\nState: done\n")
+        picks("s3", "big, taken", "--take")
+        # taken over in the user's words: the old session hears of it, and cannot end the new one's claim
+        need(say("s2", "take", "big", "--asked", "take big here")[0] == 0 and json.loads(file.read_bytes().splitlines()[-1])["asked"] == "take big here", "--asked does not pass")
+        need("big was taken over" in say("s3", "list")[1] and "big was taken over" not in say("s2", "list")[1], "the old session is not told")
+        need(say("s3", "left", "big")[0] == 1, "another session's claim was ended")
+        # a claim another program wrote without, or with another, process gets the session's own; the same session is never refused
+        for more in ({}, {"pid": 1 if os.name != "nt" else 4, "born": "0"}):
+            need(say("s2", "left", "big")[0] == 0, "left failed")
+            with open(file, "ab") as f:
+                f.write(json.dumps({"v": 1, "t": tool.record.stamp(time.time()), "e": "take", "task": "big", "sid": "s2", **more}).encode() + b"\n")
+            need(say("s2", "take", "big")[0] == 0 and json.loads(file.read_bytes().splitlines()[-1])["pid"] == sleepers["s2"].pid, "the session's process is not in its claim")
+        need(say("s2", "left", "big")[0] == 0, "left failed")
+        # no fourth task is begun while three are unfinished and could go on here; those that wait or another has do not count
+        task("third", "State: in progress\n")
+        need(say("s3", "begin", "fresh", "--goal", "A fresh thing")[0] == 0, "two unfinished tasks stop a new one")
+        text = (tasks / "fresh.md").read_text(encoding="utf-8")
+        need("Goal: A fresh thing\n" in text and tool.task_in(str(tasks / "fresh.md"))["kind"] == "begun", f"the new file: {text}")
+        for args in (("begin", "fourth", "--goal", "One more"), ("take", "plan")):
+            rc, out = say("s3", *args)
+            need(rc == 1 and all(x in out for x in ("3 tasks are unfinished", "fresh", "third", "big", "--asked")) and not (tasks / "fourth.md").exists(), f"{args}: {out}")
+        need(say("s2", "take", "big")[0] == 0 and say("s3", "begin", "fourth", "--goal", "One more")[0] == 0, "a task another session has is counted")
+        need(say("s3", "begin", "fifth", "--goal", "Yet one", "--asked", "do the fifth now")[0] == 0, "the user's words do not pass")
+        # what this computer has: a phone
+        task("phone", "State: in progress\nWaits for: phone — a call\n")
+        need("phone  waits for phone" in say("s3", "list")[1], "a missing phone does not make it wait")
+        write(tmp / "conf" / "has", "printer\nPhone\n")
+        need("phone  paused" in say("s3", "list")[1], "a phone that is here makes it wait")
+        # held, but it waits: other work is named, and it does not count
+        need(say("s3", "left", "fourth")[0] == 0 and say("s3", "take", "fresh")[0] == 0, "take fresh failed")
+        said = (tasks / "fresh.md").read_text(encoding="utf-8")
+        write(tasks / "fresh.md", said + "Needs you: which one?\n")
+        rc, out = say("s3", "next")
+        need("go on with fresh" not in out and "fresh, waits for the user" in out, f"a task that waits is named again: {out}")
+        write(tasks / "fresh.md", said)
+        need("go on with" in say("s3", "next")[1], "next failed")
+        # an empty list, a numbered and an indented one are no smallest rest
+        for text, rest in (("\n\nLog:\n", None), ("\n1. one\n2. [x] two\n3. three\n", 2), ("\n  - one\n    - below it\n  - two\n", 2), (" all of it\n", 1)):
+            write(tmp / "list.md", "State: in progress\nDone-when:" + text)
+            need(tool.task_in(str(tmp / "list.md"))["rest"] == rest, f"the rest of {text!r}: {tool.task_in(str(tmp / 'list.md'))}")
+        # killed while a helper of it has no end in the record: interrupted all the same; a helper of another session at work: taken
+        task("helped", "State: in progress\n")
+        for starter, want in (("k1", "interrupted"), ("k9", "another session has it")):
+            need(say("k1", "take", "helped")[0] == 0, "take failed")
+            base = str(file.parent)
+            with tool.record.turn(base):
+                tool.record.begin(base, {"run": "ab" * 5 + starter, "task": "helped", "stage": "build", "role": "backend", "sid": starter}, time.time())
+            kill("k1")
+            row = next(ln for ln in say("s3", "list")[1].splitlines() if ln.startswith("helped  "))
+            need(want in row, f"a helper of {starter} is open: {row}")
+        # the same program under a new session id has its task still, and may leave it
+        task("again", "State: in progress\n")
+        need(say("o1", "take", "again")[0] == 0, "take failed")
+        same = {"CLAUDE_PID": str(sleepers["o1"].pid)}
+        need("go on with again" in say("o2", "next", **same)[1] and json.loads(file.read_bytes().splitlines()[-1])["sid"] == "o2", "a conversation begun anew lost its task")
+        need(say("o3", "left", "again", **same)[0] == 0, "it cannot leave it")
+        # begun in another worktree: its file is there alone; no second one gets the name, and after a kill it is found
+        need(say("w1", "begin", "afar", "--goal", "From afar", "--asked", "do it", at=tree)[0] == 0 and not (tasks / "afar.md").exists(), "begin in a worktree failed")
+        rc, out = say("s3", "begin", "afar", "--goal", "Mine", "--asked", "x")
+        need(rc == 2 and not (tasks / "afar.md").exists() and say("s3", "take", "afar")[0] == 1, f"a name another worktree has: {out}")
+        kill("w1")
+        out = say("n1", "next")[1]
+        need("go on with afar" in out and os.path.samefile(re.search(r"file: (.*)", out)[1], tree / "agent" / "tasks" / "afar.md"), f"interrupted in another worktree: {out}")
+        (tree / "agent" / "tasks" / "afar.md").unlink()
+        rc, out = say("n1", "begin", "afar", "--goal", "Mine")
+        need(rc == 1 and "in no checkout here" in out, f"a claim without a file: {out}")
+        # its holder leaves it, though the file is gone; left in another worktree, it is found there
+        need(say("n1", "begin", "afar", "--goal", "Mine", "--asked", "x", at=tree)[0] == 0 and say("n1", "left", "afar", "--why", "a part is done")[0] == 0, "left from another checkout failed")
+        need("afar  paused" in say("s3", "list")[1], "a task left in another worktree is not seen")
+        need(say("n1", "take", "afar")[0] == 0, "take from another checkout failed")
+        (tree / "agent" / "tasks" / "afar.md").unlink()
+        need(say("n1", "left", "afar")[0] == 0 and say("s3", "left", "nowhere")[0] == 2, "a claim whose file is gone cannot be left")
+        # both checkouts have the file: the copy where the session worked counts, in both directions, until the one here says done
+        task("both", "State: in progress\nDone-when:\n- one\n- two\n- three\n")
+        write(tree / "agent" / "tasks" / "both.md", "# Task: both\nState: in progress\nDone-when:\n- [x] one\n- [x] two\n- three\n")
+        need(say("b1", "take", "both", at=tree)[0] == 0, "take in a worktree failed")
+        kill("b1")
+        row = next(ln for ln in say("s3", "list")[1].splitlines() if ln.startswith("both  "))
+        need("interrupted" in row and "1 open" in row, f"the older copy counts: {row}")
+        need(say("b2", "take", "both")[0] == 0, "take here failed")   # taken over from here: the file there goes on to count, from each side
+        for at in (proj, tree):
+            row = next(ln for ln in say("b2", "list", at=at)[1].splitlines() if ln.startswith("both  "))
+            need("this session has it" in row and "1 open" in row, f"taken over, and the older copy counts: {row}")
+        task("both", "State: in progress\nDone-when:\n- [x] one\n- two\n- three\n")
+        os.utime(tasks / "both.md", (time.time() + 9, time.time() + 9))   # as git leaves an older copy it has just written
+        for sid in ("s3", "b2"):
+            need("1 open" in next(ln for ln in say(sid, "list")[1].splitlines() if ln.startswith("both  ")), f"an older copy counts for {sid}, as its file is newer")
+        task("both", "State: in progress\nDone-when:\n- [x] one\n- [x] two\n- three\n- four\n- 2100-01-01 no log\n\nLog:\n- 2100-01-01 two proven\n")
+        for sid, at in (("b2", proj), ("b2", tree), ("s3", tree)):   # its own session wrote a newer one here: the claim moves
+            row = next(ln for ln in say(sid, "list", at=at)[1].splitlines() if ln.startswith("both  "))
+            need("3 open" in row, f"the newer copy does not count for {sid} in {at.name}: {row}")
+        task("both", "State: done\n")
+        need("both" not in say("s3", "list")[1], "done here, and open again by an old copy")
+        # a host that names neither session nor process: its own claim is no other session's
+        none = {"CLAUDE_CODE_SESSION_ID": "", "CLAUDE_PID": ""}
+        task("plain", "State: in progress\n")
+        need(say("s3", "take", "plain", **none)[0] == 0 and "go on with plain" in say("s3", "next", "--take", **none)[1] and say("s3", "left", "plain", **none)[0] == 0, "a claim without an id locks its own session out")
+        # a process but no session id: each process is one; a name with capitals; a claim another program wrote oddly
+        task("Import", "State: in progress\nDone-when:\n- one\n- two\n")
+        write(tree / "agent" / "tasks" / "Import.md", "# Task: Import\nState: in progress\nDone-when:\n- [x] one\n- two\n")
+        session("p1"), session("p2")
+        bare = [{"CLAUDE_CODE_SESSION_ID": "", "CLAUDE_PID": str(sleepers[x].pid)} for x in ("p1", "p2")]
+        need(say("s3", "take", "Import", at=tree, **bare[0])[0] == 0 and say("s3", "left", "Import", **bare[1])[0] == 1, "another process ended the claim")
+        need("1 open" in next(ln for ln in say("s3", "list")[1].splitlines() if ln.startswith("Import  ")), "a name with capitals is not looked up in its worktree")
+        need(say("s3", "left", "Import", **bare[0])[0] == 0, "its own process cannot leave it")
+        with open(file, "ab") as f:
+            f.write(json.dumps({"v": 1, "t": "2100-01-01T00:00:00Z", "e": "left", "task": "Import", "tree": ["x"], "sid": {}, "why": 5}).encode() + b"\n")
+        need("Import  paused" in say("s3", "list")[1], "an odd claim stops the tool")
+        # two sessions gone one after the other, and a helper of the first with no end in the record
+        task("twice", "State: in progress\n")
+        need(say("t1", "take", "twice")[0] == 0, "take failed")
+        with tool.record.turn(base):
+            tool.record.begin(base, {"run": "cd" * 6, "task": "twice", "stage": "build", "role": "backend", "sid": "t1"}, time.time())
+        kill("t1")
+        need(say("t2", "take", "twice")[0] == 0, "a helper of a killed session keeps its task")
+        kill("t2")
+        need("twice  interrupted" in say("s3", "list")[1], f"a helper of an earlier session keeps the task: {say('s3', 'list')[1]}")
+        # lines that end as on Windows; a goal that would be cut; a file that says done since it was read; the slower of two gets the next
+        write(tmp / "list.md", "State: in progress\r\nDone-when:\r\n\r\n- one\r\n- two\r\n")
+        need(tool.task_in(str(tmp / "list.md"))["rest"] == 2, "a list with CRLF is not read")
+        rc, out = say("s3", "begin", "long", "--goal", "g" * 201, "--asked", "x")
+        need(rc == 2 and "at most 200" in out, f"a long goal: {out}")
+        p = tool.Project(str(proj))
+        write(tasks / "twice.md", "# Task: twice\nState: done\n")
+        try:
+            p.take("twice")
+            need(False, "a task that is done by now was taken")
+        except tool.Refused:
+            pass
+        task("vanished", "State: in progress\n")
+        p, size = tool.Project(str(proj)), file.stat().st_size
+        (tasks / "vanished.md").unlink()
+        try:
+            p.take("vanished")
+            need(False, "a task whose file is gone was taken")
+        except tool.Refused:
+            need(file.stat().st_size == size, "a claim on a file that is gone")
+        with ThreadPoolExecutor(3) as pool:
+            for n in range(3):
+                session(f"q{n}")
+            got = list(pool.map(lambda n: last_line(say(f"q{n}", "next", "--take")[1]), range(3)))
+        need(len(set(got)) == 3 and all(g.endswith(", taken") for g in got), f"three sessions told to go on at once: {got}")
+        for n in range(3):
+            kill(f"q{n}")
+        # a claim that cannot be written leaves no file behind, nor does a cut of the file
+        p = tool.Project(str(proj))
+        real, tool.record.patient = tool.record.patient, lambda act, *args: (_ for _ in ()).throw(OSError("full")) if act is os.replace else act(*args)
+        keep, tool.MAX_LINES = tool.MAX_LINES, 1
+        try:
+            p.take("lost", "x", "A lost thing")
+            need(False, "a write that failed is no error")
+        except OSError:
+            pass
+        finally:
+            tool.record.patient, tool.MAX_LINES = real, keep
+        need(not (tasks / "lost.md").exists() and not list(file.parent.glob("*.tmp")), "a failed begin leaves files")
+        # wrong use, a key, two at once, the size
+        for args in (["take", "none"], ["begin", "big", "--goal", "x"], ["begin", "../x", "--goal", "x"], ["begin", "n"], ["next", "x"], ["next", "--why", "x"], ["take", "big", "--asked", ""], ["jump"], []):
+            rc, out = say("s3", *args)
+            need(rc == 2 and last_line(out).startswith("task: ERROR — "), f"{args}: exit {rc}, {out}")
+        need(say("s3", "left", "fifth", "--why", "password: hunter2hunter2")[0] == 0 and b"hunter2" not in file.read_bytes(), "a key was kept")
+        task("raced", "State: in progress\n")
+        for n in range(6):
+            session(f"r{n}")
+        with ThreadPoolExecutor(6) as pool:
+            codes = sorted(pool.map(lambda n: say(f"r{n}", "take", "raced")[0], range(6)))
+        need(codes == [0, 1, 1, 1, 1, 1], f"one task, six sessions at once: {codes}")
+        with open(file, "ab") as f:
+            f.write(b"".join(json.dumps({"v": 1, "t": "2100-01-01T00:00:00Z", "e": "left", "task": f"x{n}"}).encode() + b"\n" for n in range(1500)) + b'{"v": 1, "t"')
+        need(say("s3", "take", "third")[0] == 0, "take on a long file failed")
+        rows = [tool.claim(x) for x in file.read_bytes().splitlines()]
+        need(len(rows) <= tool.MAX_LINES and rows[-1]["task"] == "third" and any(r and r["task"] == "raced" and r["e"] == "take" for r in rows), f"the cut file: {len(rows)} lines")
+        # the state in private notes that are not here; no git
+        write(proj / "agent" / "STATUS.md", tool.load("state-folder").POINTER + "\n")
+        rc, out = say("s3", "next")
+        need(rc == 1 and last_line(out).startswith("task: ABSENT — "), f"the state is elsewhere: {out}")
+        notes = proj / "agent" / "private"   # the notes are a repository of their own, the claims are the project's from there too
+        need(run(["git", "init", "-q", "-b", "main", notes], env=GIT_ENV)[0] == 0, "git init failed")
+        write(notes / "work" / "README.md", "agent-work: 1\n")
+        write(notes / "work" / "tasks" / "hidden.md", "# Task: hidden\nState: in progress\n")
+        need(say("s3", "take", "hidden")[0] == 0 and say("s2", "take", "hidden", at=notes / "work")[0] == 1, "from inside the notes a taken task is free")
+        write(tmp / "bare" / "agent" / "tasks" / "one.md", "# Task: one\nState: in progress\n")
+        rc, out = say("s3", "next", at=tmp / "bare")
+        need(rc == 0 and last_line(out).endswith("one") and say("s3", "take", "one", at=tmp / "bare")[0] == 2, f"without git: {out}")
+    finally:
+        for p in sleepers.values():
+            p.kill()
+            p.wait()
+
+
 def check_record_faults(tmp):
     """What goes wrong around the record: each part runs, and all that failed are named."""
     failed = []
@@ -7237,6 +7502,7 @@ CHECKS = [
     ("record", check_record),
     ("record-hook", check_record_hook),
     ("record-faults", check_record_faults),
+    ("task", check_task),
     ("record-scripts", check_record_scripts),
     ("strays", check_strays),
     ("brief", check_brief),
