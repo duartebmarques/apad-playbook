@@ -824,7 +824,10 @@ def check_route_gate(tmp):
             need(got["note"] == "\u00e9" and len(got["hooks"]["PreToolUse"]) == 1 and got["hooks"]["SubagentStop"] == got["hooks"]["Stop"] == got["hooks"]["PreToolUse"], f"--install lost settings: {got}")
             cfg.write_bytes(text)
     # on already, from before it was told of a helper's end or a turn's: only that is added, with the same command
-    mine, own = {"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}, {"type": "command", "command": "py /x/route-gate", "timeout": 9}
+    x = (tmp / "x").as_posix()   # a copy that is there
+    write(tmp / "x" / "route-gate", "")
+    write(tmp / "x y" / "route-gate", "")
+    mine, own = {"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}, {"type": "command", "command": f"py {x}/route-gate", "timeout": 9}
     write(cfg, json.dumps({"hooks": {"PreToolUse": [mine, {"matcher": "*", "hooks": [own]}], "SubagentStop": [mine]}}))
     said = [gate("", "--install", str(proj)) for _ in range(2)]
     need([x[1].split(" in ")[0] for x in said] == ["route-gate: switched on", "route-gate: already on"], f"--install twice: {said}")
@@ -842,7 +845,7 @@ def check_route_gate(tmp):
     for hook, copied in (({"command": "echo x >> log; python3 /x/route-gate"}, False), ({"command": "python3 /x/route-gate | tee log"}, False), ({"command": "python3 /x/route-gate $(id)"}, False),
                          ({"command": 'python3 "$(echo y>>log; echo /x)/route-gate"'}, False), ({"command": 'python3 "`echo /x`/route-gate"'}, False), ({"command": 'python3 "$HOME/route-gate"'}, True),
                          ({"command": "sh -c 'python3 /x/route-gate'"}, False), ({"command": "python3 /x/log.py /x/route-gate"}, False), ({"command": "sh", "args": ["-c", "python3 /x/route-gate"]}, False),
-                         ({"command": '"/a b/python3.12" -B "/a b/route-gate"', "timeout": 9}, True), ({"command": "C:/py/python.exe 'C:/x y/route-gate'"}, True), ({"command": "/a\\ b/python3 /x/route-gate"}, True)):
+                         ({"command": f'"/a b/python3.12" -B "{x} y/route-gate"', "timeout": 9}, True), ({"command": f"C:/py/python.exe '{x} y/route-gate'"}, True), ({"command": f"/a\\ b/python3 {x}/route-gate"}, True)):
         for has, lacks in (("PreToolUse", "SubagentStop"), ("SubagentStop", "PreToolUse"), ("PreToolUse", "Stop"), ("Stop", "PreToolUse")):
             there = dict(hook, type="command")
             write(cfg, json.dumps({"hooks": {has: [{"matcher": "*", "hooks": [there]}]}}))
@@ -851,6 +854,35 @@ def check_route_gate(tmp):
             new = got[lacks][0]["hooks"][0]
             fresh = f'"{sys.executable}" "{BIN / "route-gate"}"'.replace("\\", "/")
             need(rc == 0 and got[has][0]["hooks"] == [there] and new == (there if copied else {"type": "command", "command": fresh}), f"--install beside {hook} on {has}: exit {rc}, {got}")
+    # an entry whose script is gone stops every call: it gets this copy's command, or that of an entry still good; all else stays
+    fresh, lost = f'"{sys.executable}" "{BIN / "route-gate"}"'.replace("\\", "/"), (tmp / "lost" / "route-gate").as_posix()
+    dead, good, plain = {"type": "command", "command": f'"python3" "{lost}"', "timeout": 9}, {"matcher": "*", "hooks": [own]}, {"matcher": "*", "hooks": [{"type": "command", "command": fresh}]}
+    listed, ours = {"type": "command", "command": "python3", "args": ["-B", lost]}, dict(dead, command=fresh)
+    once, both = {"matcher": "Bash", "hooks": [mine["hooks"][0], dead]}, {"matcher": "*", "hooks": [dead]}
+    for before, after in (
+            ({"PreToolUse": [once], "SubagentStop": [both], "Stop": [both]}, {"PreToolUse": [dict(once, hooks=[mine["hooks"][0], ours])], "SubagentStop": [dict(both, hooks=[ours])], "Stop": [dict(both, hooks=[ours])]}),
+            ({"PreToolUse": [both]}, {"PreToolUse": [dict(both, hooks=[ours])], "SubagentStop": [plain], "Stop": [plain]}),
+            ({"PreToolUse": [{"hooks": [listed]}], "SubagentStop": [plain], "Stop": [plain]}, {"PreToolUse": [{"hooks": plain["hooks"]}], "SubagentStop": [plain], "Stop": [plain]}),
+            ({"PreToolUse": [both, good], "SubagentStop": [both], "Stop": [mine, both, both]}, {"PreToolUse": [good], "SubagentStop": [good], "Stop": [mine, good]}),
+            # an entry for some tools goes only where another sees the same ones
+            ({"PreToolUse": [dict(both, matcher="Bash"), dict(both, matcher="Edit|Write"), dict(both, matcher="Bash")], "SubagentStop": [plain], "Stop": [plain]},
+             {"PreToolUse": [dict(matcher="Bash", hooks=[ours]), dict(matcher="Edit|Write", hooks=[ours])], "SubagentStop": [plain], "Stop": [plain]}),
+            ({"PreToolUse": [dict(good, matcher="Bash"), both], "SubagentStop": [good], "Stop": [good]},
+             {"PreToolUse": [dict(good, matcher="Bash"), dict(both, hooks=[dict(own, timeout=9)])], "SubagentStop": [good], "Stop": [good]}),
+            ({"PreToolUse": [dict(both, matcher="Bash"), both], "SubagentStop": [plain], "Stop": [plain]}, {"PreToolUse": [dict(both, hooks=[ours])], "SubagentStop": [plain], "Stop": [plain]}),
+            ({"PreToolUse": [good], "SubagentStop": [good], "Stop": [good], "PermissionDenied": [both], "Notification": 5}, {"PreToolUse": [good], "SubagentStop": [good], "Stop": [good], "Notification": 5})):
+        write(cfg, json.dumps({"a": 1, "hooks": before}))
+        rc, out, err = gate("", "--install", str(proj))
+        got = json.loads(cfg.read_text(encoding="utf-8"))
+        got["hooks"] = {k: v for k, v in got["hooks"].items() if v}
+        need(rc == 0 and out.startswith("route-gate: switched on in ") and f"in place of {lost}, which is gone" in out and got == {"a": 1, "hooks": after}, f"--install on a script that is gone, {before}: exit {rc}, {out} {err} {got}")
+        need(gate("", "--install", str(proj))[1].startswith("route-gate: already on"), "--install after a replaced entry, on already")
+    write(tmp / "o'x y" / "route-gate", "")   # a quote in a name that is there
+    there = (tmp / "o'x y" / "route-gate").as_posix()
+    for command in (f'"python3" "{there}"', f"python3 {lost}\\!", *(["python3 /c/lost/route-gate"] if os.name == "nt" else []), f"python3 {lost} | tee log", "python3 $HOME/lost/route-gate", "python3 lost/route-gate", f"sh {lost}"):   # not its own form, or not to be told
+        text = json.dumps({"hooks": {e: [{"matcher": "*", "hooks": [{"type": "command", "command": command}]}] for e in ("PreToolUse", "SubagentStop", "Stop")}})
+        write(cfg, text)
+        need(gate("", "--install", str(proj))[1].startswith("route-gate: already on") and cfg.read_text(encoding="utf-8") == text, f"--install changed {command!r}")
     need([p.name for p in cfg.parent.iterdir()] == [cfg.name], f"--install left files behind: {list(cfg.parent.iterdir())}")
     sd = tmp / "state" / "agentic-pipeline-playbook" / "route-gate"
     need((sd / "a.json").is_file(), f"no per-user state file in {sd}")
