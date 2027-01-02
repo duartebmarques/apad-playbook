@@ -11,7 +11,7 @@ Each stage starts only after the one before it printed its pass line. A fail lin
 5. qa — qa, workflows/black-box-pass.md — the build starts and its smoke test passes — `VERDICT: pass` — no behaviour changed.
 6. ux — ux, workflows/screen-review.md — screenshots of the changed screens exist — `VERDICT: pass`, or the user accepted each open high and medium finding — no screen changed.
 7. product — product, workflows/public-face.md — the changed public surfaces exist as files (rendered page, notes, screenshots)? — `VERDICT: pass` — no public text, picture or release note changed.
-8. release — release, workflows/release.md — the release command's own checks — `VERDICT: pass` once the hosted run is green — nothing ships and no CI file changed.
+8. release — release, workflows/release.md — the release command's own checks — `VERDICT: pass` once the checks are green (its hosted run too, if any) — nothing ships and no CI file changed.
 
 ## Findings and fixes
 - qa, ux and product findings get a verdict (coordinator/skills/finding-triage.md) before a fix or the user sees them (DL9); a product fail on a public text goes to docs.
