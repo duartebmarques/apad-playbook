@@ -80,12 +80,10 @@ AU3 an edit that adds a permission (an `- allowed:` line of agent/RULES.md, an e
 agent/guards.json, of any repository) by an editor tool or a shell command -> ask, any other edit of these files passes
 (see "Permissions written" below);
 VC2 the notes of a release (which files: bin/notes-check; none: no row acts) -> deny, each time: writing them by an editor tool or a
-command while this session or helper has not opened the guide agents/docs/skills/release-notes.md; a `git commit` that takes a new or
-changed section, by its --changes, which bin/notes-check does not pass (passed: one with the subject `wip:`, a fixup or squash, the end of a
-merge, a section that was there before); notes put on a release page (`gh release create|edit`, `gh api .../releases`) which it does
-not pass or nobody but the author judged. A commit needs no judge: bin/land asks for one, once for each landing. Not seen: a
-script that writes or commits them, notes written by the same command that commits them, an option in a form that only git or gh
-can read: bin/land and the release's own `notes-check --judged` catch these;
+command while this session or helper has not opened the guide agents/docs/skills/release-notes.md; notes put on a
+release page (`gh release create|edit`, `gh api .../releases`) which bin/notes-check does not pass or nobody but the author judged.
+A commit is not looked at: bin/land asks, once for each landing. Not seen: a script that writes them, an option in a form
+that only gh can read: bin/land and the release's own `notes-check --judged` catch these;
 VC7 a file written into the folder commit-gate of a git folder, where bin/gate keeps the results of the self-test -> deny;
 VC7 skipping the git hooks on commit, push, pull, merge, rebase or am, and a `git config` that unsets core.hooksPath or
 sets it to nothing or /dev/null -> deny (passed: reading it, setting it to a folder, and `git -c core.hooksPath=` for
@@ -349,9 +347,6 @@ ROWS = [
     {"id": "VC2", "name": "notes guide", "action": "deny", "on": "write", "only": "unguided-notes",
      "seen": "this writes the notes of a release, and the guide for them was not opened here", "why": "It says how each line is written",
      "instead": f"open {os.path.join(PLAYBOOK, *NOTES_GUIDE.split('/'))}, write by it, then repeat this"},
-    {"id": "VC2", "name": "notes commit", "action": "deny", "pattern": r"^git commit\b", "except": r"\s--dry-run(\s|$)", "only": "unfit-commit",
-     "seen": "this commits release notes that do not pass the check", "why": "Notes are written by the guide, so that users get them at once",
-     "instead": "write them by the guide first"},
     {"id": "VC2", "name": "notes release", "action": "deny", "only": "unfit-release",
      "pattern": r"^gh ((-R|--repo) \S+ |--repo=\S+ )?(release (create|new|edit)|api)\b",
      "seen": "this publishes release notes that nobody judged", "why": "Notes are checked, then judged by somebody who did not write them",
@@ -1349,8 +1344,6 @@ def find_hits(tool, inp, cwd, call=None):
                         or NOTES_GUIDE in read_state(state_file(call or {}, helper_id(call or {})))["read"]:
                     return False
                 return part().writes_notes([(absolute(cwd, path), "")] if path else part().written(lines, control, cwd))
-            if question == "unfit-commit":
-                return part().commits_notes(ln, lines, control, cwd, cmd)
             if question == "unfit-release":
                 return part().publishes_notes(ln, lines, control, cwd)
             if question == "scratch-repository":

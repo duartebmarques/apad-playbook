@@ -141,95 +141,20 @@ def writes_notes(files):
     return any(notes.is_notes(f) and not (source and notes.is_notes(source)) for f, source in files)
 
 
-def unfit(found, root, judge, more=""):
-    """What to say of the first of these (name, text) that bin/notes-check does not pass or, with `judge`, nobody judged, else False."""
+def unfit(found, root):
+    """What to say of the first of these (name, text) that bin/notes-check does not pass or nobody judged, else False."""
     notes = gate.load_kept("notes-check")
     tool, say = gate.quoted(os.path.join(gate.PLAYBOOK, "bin", "notes-check")), lambda rel: os.path.join(gate.PLAYBOOK, *rel.split("/"))
     for name, text in found:
         try:
-            seen = notes.look(text, notes.homes(root), judge=judge).found
+            seen = notes.look(text, notes.homes(root), judge=True).found
         except notes.Unfit as e:
             return {"seen": f"the release notes in {name} cannot be checked: {e}", "instead": "mend that first"}
         if seen:
-            section = f" --section {gate.quoted(heading)}" if (heading := notes.section_of(text)[0]) else ""
-            way = f"have a new helper of the role product judge exactly this text, by {say(notes.JUDGING)}" if seen[0]["rule"] == "judge" else \
-                f"write them by {say(gate.NOTES_GUIDE)} until `{gate.interpreter()} {tool} {name if ' ' not in name else '<file>'}{section}` says OK" + (", then have them judged" if judge else "")
             return {"seen": f"{name}:{seen[0]['line']} {seen[0]['rule']}: {' '.join(seen[0]['seen'].split())}" + (f" ({len(seen) - 1} more)" if len(seen) > 1 else ""),
-                    "instead": way + more}
+                    "instead": f"have a new helper of the role product judge exactly this text, by {say(notes.JUDGING)}" if seen[0]["rule"] == "judge" else
+                    f"write them by {say(gate.NOTES_GUIDE)} until `{gate.interpreter()} {tool} {name if ' ' not in name else '<file>'}` says OK, then have them judged"}
     return False
-
-
-def unfinished(ln, cmd, top):
-    """Does the subject of this commit say that it is no finished work?"""
-    if any(re.match(r"--(fixup|squash)\b", w) for w in ln.words) or \
-            re.search(r"""(?i)(\s(-[a-z]*m|--message)[\s=]*["']?|<<-?[ \t]*\\?["']?\w+["']?[^\n]*\n\s*|@["']\r?\n\s*)wip:""", cmd):
-        return True
-    named = re.search(r"""\s(?:-[a-zA-Z]*F|--file)[\s=]*(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))""", cmd)
-    if named:
-        subject = gate.text_of(os.path.join(top, os.path.expanduser(next(filter(None, named.groups())))))
-    else:
-        own = any(re.match(r"-[a-zA-Z]*m|--message", w) for w in ln.words)
-        subject = "" if own or "--amend" not in ln.words else gate.git_out(top, "log", "-1", "--format=%s")
-    return wip(subject)
-
-
-def wip(subject):
-    return (subject or "").lstrip().lower().startswith("wip:")
-
-
-def commits_notes(ln, lines, control, cwd, cmd):
-    """What to say of a `git commit` that takes release notes which are new or changed and not fit, else False."""
-    import fnmatch
-    notes = gate.load_kept("notes-check")
-    d = gate.folder_of(ln, lines, control, cwd)
-    top = d and notes.project_of(d)
-    if not top or not os.path.exists(os.path.join(top, ".git")) or ln.words[:2] != ["git", "commit"]:
-        return False
-
-    def named(words, every, folder):
-        """[paths named as they are compared], the whole project for an option that takes every change"""
-        got, i = [], 0
-        while i < len(words):
-            w, i = words[i], i + 1
-            if w == "--":
-                return got + [gate.absolute(folder, x) for x in words[i:]]
-            if w == "-c":
-                i += 1
-            elif re.match(every, w) or w[:1] == ":":
-                got.append(gate.absolute(top, "."))
-            elif w[:1] != "-" and w != "_":
-                got.append(gate.absolute(folder, w))
-        return got
-    everything = r"-[eiopqsvz]*a|--all$"
-    only = named(ln.words[2:], r"(?!)", d)   # the commit then takes these from the folder, and nothing else from the index,
-    before_paths = ln.words[2:ln.words.index("--") if "--" in ln.words else None]
-    if any(re.match(r"-[aenopqsvz]*i|--inc(lude)?$", w) for w in before_paths):
-        only = []                            # but with --include all of it
-    added = [x for x in lines[:lines.index(ln)] if x.words[:2] == ["git", "add"]]
-    work = only or named(ln.words[2:], everything, d) + [p for x in added for p in named(x.words[2:], r"-[nvfi]*[Au]|--(all|update)$", gate.folder_of(x, lines, control, cwd) or d)]
-
-    def taken(name):
-        full = os.path.normcase(gate.absolute(top, name))
-        return any(full == p or full.startswith(p.rstrip("/\\") + os.sep) or fnmatch.fnmatchcase(full, p) for p in map(os.path.normcase, work))
-
-    def listed(*args):
-        said = gate.git_out(top, *args)
-        return None if said is None else [n for n in said.split("\0") if n]
-    # an unfinished commit that is amended was not looked at before: all it holds is
-    base = "HEAD^" if "--amend" in ln.words and wip(gate.git_out(top, "log", "-1", "--format=%s")) else "HEAD"
-    diff = ("diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all")
-    names = listed(*diff, "--cached", base, "--")
-    if names is None:   # nothing there to compare with: the first commit
-        base = gate.git_out(top, "hash-object", "-t", "tree", "--stdin")
-        names = listed(*diff, "--cached", base, "--") or []
-    if work:
-        there = (listed(*diff, base, "--") or []) + (listed("ls-files", "-o", "-z", "--exclude-standard") or [] if added else [])
-        names = [n for n in dict.fromkeys(names + there) if taken(n) or n in names and not only]
-    found = notes.new_notes(top, names, lambda n: gate.git_out(top, "show", f"{base}:{n}"),
-                            lambda n: gate.text_of(os.path.join(top, n)) if taken(n) else gate.git_out(top, "show", f":{n}"))
-    if not found or unfinished(ln, cmd, top) or gate.git_out(top, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
-        return False
-    return unfit(found, top, False, "; to save unfinished work, commit it with the subject `wip: ...` on a topic branch")
 
 
 def publishes_notes(ln, lines, control, cwd):
@@ -271,7 +196,7 @@ def publishes_notes(ln, lines, control, cwd):
                     "instead": f"write them to a file in a step of its own, go on until `{tool} --judged <file>` passes, then give that file by --notes-file"}
         text = gate.text_of(path) if f[0] else f[1]
         texts += [(f[1] if f[0] else "the notes", text)] if text.strip() else []
-    return unfit(texts, gate.load_kept("notes-check").project_of(d or cwd), True) if texts else False
+    return unfit(texts, gate.load_kept("notes-check").project_of(d or cwd)) if texts else False
 
 
 # ---- the value of a variable

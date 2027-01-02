@@ -4,7 +4,6 @@
 usage: python3 bin/notes-check <file> [--section "<heading>"] [--project DIR] [--words a,b] [--json]
        python3 bin/notes-check --hash <file> [--section ...]      print the 12 hex digits that name this text
        python3 bin/notes-check --judged <file> [--section ...]    the same check, and a judge has to have passed this text
-       python3 bin/notes-check --changes                          the check of what the next commit does to release notes
        python3 bin/notes-check --changes <commit>..<commit>       --judged for what this range does to them, as a landing asks
 <file>          a changelog, or a file with the notes of one release; `-`: standard input (named <file> in the output by --as)
 --section       the `## ` heading to judge, with or without the marks (default: the newest, the first one in the file with
@@ -13,12 +12,10 @@ usage: python3 bin/notes-check <file> [--section "<heading>"] [--project DIR] [-
                 current folder)
 --words a,b     words of the team, beside those of agent/notes.json
 --as NAME       what the output calls the file
---changes       of each file with release notes that differs between the two commits (none given: between HEAD and the index, what
-                `git commit` takes) each section with new text: the first one of the file, and any other whose heading had no text
-                before, such as one below a heading that always stays empty. Not new: notes that only moved or got their
-                number, an older section that was mended, and the history below the newest notes of a file that is new itself.
-                Without a range no judge is asked for, so notes can grow commit by commit. bin/land asks it of the range it
-                lands by itself: one judge for a landing. Without a range it also serves a project's own commit hook.
+--changes       of each file with release notes that differs between the two commits each section with new text: the first one of
+                the file, and any other whose heading had no text before, such as one below a heading that always stays
+                empty. Not new: notes that only moved or got their number, an older section that was mended, the history below the newest notes of a file that is new itself,
+                and a symbolic link. bin/land asks this of the range it lands: one judge for a landing, and none for a commit.
 One line per finding: `<file>:<line> <rule>: <what was seen>. Instead: <what to write>.`, one per exception
 (`allowed: <file>:<line> <rule>: <reason>`), then the verdict line:
   notes-check: OK — <n> entries, notes <hash>          exit 0 (--changes: OK — <n> changed release notes, or none)
@@ -34,8 +31,8 @@ Project words: agent/notes.json of the project, UTF-8 JSON, both keys optional:
 A word counts whole, in any case, also as a plural or joined by a hyphen. `files`: what holds release notes beside CHANGELOG and
 RELEASE NOTES (any case, a version behind it, the ending of a text or none) at the top of the project or in its docs/, matched
 with the path from the top, forward slashes. Files of that name elsewhere are other projects' (a library's, a sample).
-bin/route-gate refuses, by is_notes(), new_notes() and look() here, to write notes before the guide was opened, to commit those
-that do not pass the check, and to publish those that do not pass it and a judge; bin/land, by look_changes(), to land such.
+bin/route-gate refuses, by is_notes() and look() here, to write notes before the guide was opened and to publish those that do
+not pass the check and a judge; bin/land, by look_changes(), to land such.
 An exception holds for one rule on the next line and says why, where a reader of the raw file sees it:
   <!-- notes-check: allow length: the warning about costs needs both halves -->
 It is printed each time. One without a reason, for a rule of the whole text (a missing section, the opening, the number of
@@ -87,6 +84,7 @@ JUDGING = os.path.join("agents", "product", "skills", "release-notes-judging.md"
 PROJECT_REL = "agent/notes.json"
 NOTES_FILE = r"(?i)(docs/)?(CHANGELOG|RELEASE[ ._-]?NOTES)([ ._-]v?\d[\w.+-]*?)?(\.(md|markdown|mdx|txt|rst|adoc))?"
 FILE_MAX = 4 * 1024 * 1024
+ITEM = r"([-*+]|\d+[.)])\s+"   # what an entry or a step begins with
 EXCEPTION = re.compile(r"\s*<!--\s*notes-check:\s*(.*?)\s*-->\s*$")
 
 
@@ -232,7 +230,7 @@ class Notes:
             elif not current and not seen:
                 if opening:
                     self.add(n, "opening", "a second line above the first section", "one line that says what is worth updating for, then the sections")
-                elif re.match(r"([-*+]|\d+[.)])\s", text):
+                elif re.match(ITEM, text):
                     self.add(n, "opening", "the notes begin with an entry", "begin with the changes worth updating for, in one line")
                 elif not re.search(r"[.!][\"”*_]*$", shown(text)):
                     self.add(n, "opening", "the opening does not end with a full stop", "write it in whole sentences")
@@ -241,7 +239,7 @@ class Notes:
                 if not opening:
                     self.words(n, text)
                 opening = True
-            elif last_entry and not re.match(r"[-*+]\s", row):   # goes on, or is a list of its own, below an entry
+            elif last_entry and not re.match(ITEM, row):   # goes on, or is a list of its own, below an entry
                 self.add(n, "one-line", "an entry goes on in a second line", "one entry, one line of text; merge or cut it")
             else:
                 count += 1
@@ -282,7 +280,7 @@ class Notes:
         """Judge one entry; (line, summary, section) when it has to be the last one of its section."""
         plain, closing = section in RULES["orders"], None
         self.entries += not plain
-        text = re.sub(r"^([-*+]|\d+[.)])\s+", "", row)
+        text = re.sub("^" + ITEM, "", row)
         said = text
         if not plain:
             m = re.match(r"\*\*(?=\S)([^*]+?)(:?)\*\*(:?)\s*(.*)$", text)
@@ -325,7 +323,7 @@ class Notes:
 
     def words(self, n, text, filler=True):
         """What is asked of every line, the opening too; `filler`: look for fillers."""
-        self.chars += len(shown(re.sub(r"^([-*+]|\d+[.)])\s+", "", text)))
+        self.chars += len(shown(re.sub("^" + ITEM, "", text)))
         own = own_words(text)
         conditions = re.findall(phrases(RULES["condition_words"]), own)
         if len(conditions) > RULES["conditions"]:
@@ -456,20 +454,24 @@ def look(text, roots, section="", words=(), judge=False):
 
 
 def changes(root, span):
-    """new_notes() of a range of commits, or of what the index holds."""
+    """new_notes() of a range of commits."""
     import subprocess
 
     def git(*args):
         r = subprocess.run(["git", "-C", root, *args], stdin=subprocess.DEVNULL, capture_output=True)
         return None if r.returncode else r.stdout.decode("utf-8", "replace")
     base, dots, tip = span.partition("..")
-    if span and (not (base and dots and tip) or base.startswith("-") or tip.startswith((".", "-"))):
+    if not (base and dots and tip) or base.startswith("-") or tip.startswith((".", "-")):
         raise Unfit(f"--changes needs <commit>..<commit>, not {span!r}")
-    base = base or (git("rev-parse", "-q", "--verify", "HEAD") or git("hash-object", "-t", "tree", "--stdin") or "").strip()
-    said = git("diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", *([base, tip] if tip else ["--cached", base]), "--")
+    said = git("diff", "--raw", "-z", "--no-renames", "--ignore-submodules=all", base, tip, "--")
     if said is None:
-        raise Unfit(f"git cannot compare {span or 'the index with HEAD'}")
-    return new_notes(root, [n for n in said.split("\0") if n], lambda n: git("show", f"{base}:{n}"), lambda n: git("show", f"{tip}:{n}"))
+        raise Unfit(f"git cannot compare {span}")
+    fields = said.split("\0")   # ":<mode before> <mode now> <blob> <blob> <status>", then the name
+    modes = {name: how[1:].split()[:2] for how, name in zip(fields[::2], fields[1::2])}
+
+    def text(commit, at):   # only a file has one: git gives the path a symbolic link leads to, mode 120000, as its text
+        return lambda n: git("show", f"{commit}:{n}") if modes[n][at].startswith("100") else None
+    return new_notes(root, list(modes), text(base, 0), text(tip, 1))
 
 
 def homes(root):
@@ -478,8 +480,8 @@ def homes(root):
 
 
 def look_changes(root, span, words=()):
-    """[(file, its Notes)] of changes(); a judge is asked for in a range of commits, not in what the next commit takes."""
-    return [(name, look(text, homes(root), words=words, judge=bool(span))) for name, text in changes(root, span)]
+    """[(file, its Notes)] of changes(); a judge has to have passed each."""
+    return [(name, look(text, homes(root), words=words, judge=True)) for name, text in changes(root, span)]
 
 
 def told(name, notes):
@@ -505,8 +507,8 @@ def options(argv):
         raise Unfit("--hash, --judged and --changes are different questions: ask one")
     if got["--changes"] and (got["--section"] or got["--as"] or got["--json"]):
         raise Unfit("--changes goes with --project and --words alone")
-    if got["file"] is None and not got["--changes"]:
-        raise Unfit("it needs the file with the notes")
+    if got["file"] is None:
+        raise Unfit("it needs the file with the notes, or with --changes the range of commits")
     if got["--project"] and not os.path.isdir(got["--project"]):
         raise Unfit(f"--project needs a folder, not {got['--project']!r}")
     return got
@@ -540,7 +542,7 @@ def main(argv):
             root = project_of(o["--project"] or ".")
             if not os.path.exists(os.path.join(root or ".", ".git")):
                 raise Unfit("--changes needs a git repository")
-            looked = look_changes(root, o["file"] or "", words)
+            looked = look_changes(root, o["file"], words)
         else:
             name = o["--as"] or o["file"]
             text = text_of(o["file"])
