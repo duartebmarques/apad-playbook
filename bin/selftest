@@ -17,6 +17,11 @@ It works only in temporary folders, opens no window and changes nothing outside 
   planted between their steps (free, stale, emptied and old-format locks: one winner each; never two inside the lock),
   an older version's lock file held or stale as before, a folder that is no lock untouched, a command under the lock,
   and the hook: block, override, `take -- cmd` and chained commands blocked, stop tools allowed;
+  bin/notes-check: each rule refuses its line and names it, good notes pass, an exception with a reason lifts one rule on
+  one line and is printed, --judged asks for a product helper that was started with this text's hash and passed it,
+  --changes for the same of what a commit does to release notes; and bin/route-gate refuses each write of release notes until
+  the guide was opened, for each helper apart, and each commit or release page with notes that do not pass, never a read, a copy,
+  another commit, an unfinished one or notes that were there before;
   bin/route-gate: a routed step is held back once naming its route file, never twice, never after the file was
   opened, never an unrouted step; each helper is told and reads for itself, apart from the coordinator and
   from other helpers; --install keeps the settings' mode and entries, adds the end of a helper and of a turn where the hook is on already, reads a byte order mark and names a wrong `hooks`; a notebook edit counts as a code edit; the first code edit of a session is held once naming the coordinator, never
@@ -1207,6 +1212,330 @@ def check_turn_end(tmp):
         if server:
             with contextlib.suppress(OSError):
                 os.kill(server, 15)
+NOTES_GUIDE = "agents/docs/skills/release-notes.md"
+GOOD_NOTES = """# Changelog
+
+## Next
+Shared folders, and a faster start. The menu moved.
+
+### After updating
+Reload other open pages once.
+
+### Added
+- **Shared folders:** open a folder with others, from the menu beside its name.
+- **Offline notes:** read and write without a connection. They are sent once you are back online.
+
+### Changed
+- **Improved sync:** your other open devices get a change by themselves.
+- **New names**: *If idle, if unused* is now *Pause*.
+
+### Fixed
+- **Fixed export:** it failed when a name had a space.
+- **Also:** smaller fixes.
+
+## 1.0.0
+- anything at all, if old, unless released
+"""
+
+
+def check_notes_route(tmp):
+    """Writing release notes is refused until the guide was opened, each time and for each helper; nothing else that names them is."""
+    proj = tmp / "proj"
+    (proj / ".git").mkdir(parents=True)
+    write(proj / "agent" / "notes.json", json.dumps({"files": [r"^news/.*\.txt$"], "team_words": ["widgetizer"]}))
+    log = proj / "CHANGELOG.md"
+    write(log, GOOD_NOTES)
+
+    def step(sid, tool="Bash", cmd="", **more):
+        extra = {k: more.pop(k) for k in ("agent_id", "agent_type") if k in more}
+        return gate_call(tmp, cmd, sid=sid, tool=tool, cwd=proj, inp=more or None, **extra)
+    refused = "Refused (VC2 notes guide): "
+    writes = [("Edit", dict(file_path=str(log), old_string="a", new_string="b")), ("Write", dict(file_path=str(proj / "docs" / "RELEASE_NOTES-2.1.md"), content="x")),
+              ("Write", dict(file_path=str(proj / "news" / "today.txt"), content="x")), ("PowerShell", dict(command="Set-Content -Path CHANGELOG.md -Value 'x'"))]
+    writes += [("Bash", dict(command=c)) for c in (
+        "cat > CHANGELOG.md <<'EOF'\n## Next\nEOF", "echo x >> docs/release-notes.md", "sed -i 's/a/b/' CHANGELOG.md", "cp draft.md CHANGELOG.md", "tee news/a.txt < draft.md")]
+    for i, (tool, inp) in enumerate(writes):
+        for again in range(2):
+            rc, _, err = step(f"n{i}", tool, **inp)
+            need(rc == 2 and err.startswith(refused) and str(PB / "agents") in err, f"{tool} {inp}, try {again}: exit {rc}, {tail(err)}")
+    free = ["cat CHANGELOG.md", "git diff -- CHANGELOG.md", "git checkout HEAD -- CHANGELOG.md", "cp CHANGELOG.md /tmp/x/", "mv CHANGELOG.md docs/CHANGELOG.md", "wc -l < CHANGELOG.md",
+            "grep -n '^## ' CHANGELOG.md > heads.txt", "sed -n 1,9p CHANGELOG.md | tee /tmp/part.txt", "sed -i 's/CHANGELOG.md/NEWS.md/' README.md", "echo 'see CHANGELOG.md' >> README.md",
+            "python3 bin/notes-check CHANGELOG.md", "python3 - <<'EOF'\nt = open('CHANGELOG.md').read()\nopen('out.json', 'w').write(t.replace('a', 'b'))\nEOF",
+            "git log --oneline -- CHANGELOG.md", "git add CHANGELOG.md", "rm CHANGELOG.md", "find . -name CHANGELOG.md -exec cp {} /tmp/y \\;", "cp -r lib vendor/lib", "echo x > vendor/lib/CHANGELOG.md",
+            "bun tools/release-notes.ts", "echo x > docs/changelog-policy.md", "echo 'gh release edit v1 --notes x'", "echo x > /tmp/CHANGELOG.md.part"]
+    for cmd in free:
+        for again in range(2):   # a route may be told once besides
+            rc, _, err = step("free", cmd=cmd)
+        need(rc == 0 and "VC2" not in err, f"{cmd!r} was held: exit {rc}, {tail(err)}")
+    for path in ("tools/release-notes.ts", "src/changelog.py", "agent/tasks/release-notes.md", "docs/a.txt", "x/" + NOTES_GUIDE, "web/vendor/lib/CHANGELOG.md", "x/fixtures/CHANGELOG.md"):
+        rc, _, err = step("free", "Write", file_path=str(proj / path), content="x")
+        need("VC2" not in err, f"a write of {path} was refused: {tail(err)}")
+    need("VC2" not in gate_call(tmp, "echo x > CHANGELOG.md", sid="free", cwd=tmp)[2], "a write outside any project was refused")
+    # opening the guide counts for the one who did it
+    edit = dict(file_path=str(log), old_string="a", new_string="b")
+    step("s", "Read", file_path=str(PB / NOTES_GUIDE), agent_id="h1", agent_type="docs")
+    need(step("s", "Edit", **edit)[0] == 2, "what a helper opened counted for the session")
+    rc, _, err = step("s", "Edit", agent_id="h1", agent_type="docs", **edit)
+    need(rc == 0, f"refused after the helper had opened the guide: exit {rc}, {tail(err)}")
+    for i, (tool, more) in enumerate((("Bash", dict(cmd=f"cat {word(PB / NOTES_GUIDE)}")), ("Read", dict(file_path=str(PB / NOTES_GUIDE).replace("/", "\\"))))):
+        step(f"w{i}", tool, **more)
+        rc, _, err = step(f"w{i}", "Edit", **edit)
+        need(rc == 0, f"refused after the guide was opened by {more}: exit {rc}, {tail(err)}")
+    write(proj / "agent" / "notes.json", "{")   # broken: what it names is not known, the usual names still are
+    need(step("b", "Edit", **edit)[0] == 2, "a broken agent/notes.json switched the refusal off")
+
+
+def notes_check(*args, text=None, cwd=None):
+    r = subprocess.run([sys.executable, "-B", str(BIN / "notes-check"), *map(str, args)], capture_output=True, cwd=cwd, timeout=TIMEOUT,
+                       input=(text or "").encode("utf-8"))
+    return r.returncode, printed(r.stdout)
+
+
+def check_notes_check(tmp):
+    """Each rule of bin/notes-check refuses its line, naming it; good notes pass; exceptions; what it cannot judge."""
+    mod = load_module("notes-check")
+
+    def found(text, words=()):
+        got = mod.Notes(mod.section_of(text)[2], 3, list(words))
+        return [(f["line"], f["rule"]) for f in got.found], got
+    good, line = GOOD_NOTES, "- **Fixed export:** it failed when a name had a space."
+    rc, out = notes_check("-", "--as", "N.md", "--json", "--project", tmp, text=good)
+    got = json.loads(out)
+    need(rc == 0 and got["ok"] and got["findings"] == [] and (got["entries"], got["line"], got["section"]) == (6, 3, "Next"), f"good notes: exit {rc}, {got}")
+    need(notes_check("--hash", "-", text=good.replace("\n", "\r\n")) == (0, got["hash"] + "\n"), "Windows line ends give another hash")
+    at = good.split("\n").index(line) + 1
+    long, three = "- **Export:** " + "word " * 50 + "end.", "- **{}:** one. Two. Three."
+    for new, rule in (("- Works with spaces in names.", "shape"), ("- **Export** works with spaces in names.", "shape"), ("- **Export works.** Also with spaces.", "shape"),
+                      ("- **Export:**", "shape"), ("Export works.", "shape"), ("- **Export of names that hold spaces:** works.", "summary-words"),
+                      ("- **Export:** works better.", "says-nothing"), ("- **Export:** is much improved now.", "says-nothing"),
+                      (long.replace("word ", "word " * 2), "length"), ("- **Export:** works. It is there. It is on. So.", "sentences"),
+                      ("- **Export:** works; it is there; it is on. So.", "sentences"),
+                      ("- **Export:** works if you ask, unless it is open.", "conditions"), ("- **Export:** has various new forms.", "filler"), ("- **Bug fixes:** in the export.", "filler"),
+                      ("- **Improved sync:** is there too.", "twice"), (line + "\n  And more.", "one-line"), ("- **Also:** smaller fixes.\n" + line, "last-entry")):
+        want = at + 1 if rule == "one-line" else at
+        got = found(good.replace("- **Also:** smaller fixes.\n", "").replace(line, new))[0]
+        need(got == [(want, rule)], f"{new!r}: {got}, not {[(want, rule)]}")
+    for new in ("- **Improved export:** names can hold spaces.", "- **Faster start:** pages open at once.", "- **Export:** better names, e.g. The Hague, in 2.1 seconds.",
+                "- **Export:** says \"if you want, unless you want\" and *Various fixes*.", "- **Export:** works when you ask, while it is open, if you like.",
+                long, three.format("A") + "\n" + three.format("B")):
+        got = found(good.replace(line, new))[0]
+        need(got == [], f"{new!r} was refused: {got}")
+    got = found(good.replace(line, "\n".join(three.format(x) for x in "ABC")))[0]
+    need(got == [(at + 2, "sentences")], f"a third long entry: {got}")
+    after = "### After updating\nReload other open pages once.\n"
+    opening = "Shared folders, and a faster start. The menu moved.\n"
+    for text, rule in ((good.replace(after, ""), "missing"), (good.replace(after, "### After updating\n"), "empty"), (good.replace("once.\n", "once.\n\nOne.\n\nTwo.\n\nThree.\n", 1), "orders"),
+                       (good.replace("### Changed", "### Security"), "section"), (good.replace("### Changed", "### Added"), "section"),
+                       (good.replace("### Added", "### Removed"), "section"), (good.replace(opening, ""), "opening"), (good.replace(opening, opening + "More.\n"), "opening"),
+                       (good.replace("moved.\n", "moved. And more.\n"), "opening"), (good.replace("### Fixed\n", "### Fixed\n" + "".join(f"- **Part {i}:** is there.\n" for i in range(20))), "entries"),
+                       (good.replace("### Fixed\n", "### Fixed\n" + "".join(f"- **Part {i}:** {'word ' * 35}end.\n" for i in range(12))), "size"),
+                       (good.replace("- **Offline", "- **Also:** smaller fixes.\n- **Offline"), "last-entry filler twice")):
+        got = " ".join(dict.fromkeys(r for _, r in found(text)[0]))
+        need(got == rule, f"{rule}: {got}")
+    # words of the team, from the project's file and the option
+    team = good.replace(line, "- **Export:** the \"widgetizers\" work.")
+    need(found(team)[0] == [] and found(team, ["widgetizer"])[0] == [(at, "team-word")], "words of the team")
+    f = tmp / "C.md"
+    write(f, team)
+    need(notes_check(f, "--project", tmp)[0] == 0 and notes_check(f, "--project", tmp, "--words", "a,widgetizer")[0] == 1, "--words")
+    write(tmp / "agent" / "notes.json", json.dumps({"team_words": ["widgetizer"], "files": ["^x$"]}))
+    rc, out = notes_check(f)
+    need(rc == 1 and f"{f}:{at} team-word: " in out and "Instead: " in out and last_line(out).startswith("notes-check: FAIL — 1 finding;"), f"agent/notes.json: exit {rc}, {out}")
+    # an exception: for one rule, on one line, with a reason, printed; never for the whole text
+    allow, long = "<!-- notes-check: allow {}: {} -->\n", long.replace("word ", "word " * 2)
+    rc, out = notes_check("-", "--as", "N.md", "--project", tmp, text=good.replace(line, allow.format("length", "the warning needs both halves") + long))
+    need(rc == 0 and out.startswith(f"allowed: N.md:{at + 1} length: the warning needs both halves\n") and "notes-check: OK — 6 entries, notes " in out, f"an exception: {out}")
+    for rule, why, new, want in (("length", "", long, ["exception", "length"]), ("shape", "the warning needs both halves", long, ["exception", "length"]),
+                                 ("missing", "there is nothing to do", line, ["exception"]), ("length", "the warning needs both halves", line, ["exception"])):
+        got = sorted(r for _, r in found(good.replace(line, allow.format(rule, why) + new))[0])
+        need(got == want, f"an exception for {rule} ({why!r}): {got}")
+    got = [r for _, r in found(good.replace(after, allow.format("missing", "there is nothing to do")))[0]]
+    need("missing" in got, f"an exception lifted the missing section: {got}")
+    # which section, and what cannot be judged
+    write(f, good)
+    old = good.split("\n").index("## 1.0.0") + 1
+    rc, out = notes_check(f, "--section", "## 1.0.0")
+    need(rc == 1 and f"{f}:{old + 1} " in out, f"--section: exit {rc}, {tail(out)}")
+    write(tmp / "agent" / "notes.json", "{")
+    for args in ((f,), (tmp / "none.md",), (f, "--section", "9.9"), (f, "--nope"), (), ("--hash", "--judged", f)):
+        rc, out = notes_check(*args)
+        need(rc == 2 and out.startswith("notes-check: ERROR — ") and out.count("\n") == 1, f"{args}: exit {rc}, {out!r}")
+
+
+def check_notes_judged(tmp):
+    """--judged passes only on the record of a product helper that was started with this text's hash and passed it."""
+    r = Recorder(tmp)
+    r.task("demo", "Demo thing")
+    log, now = r.d / "CHANGELOG.md", 4102473600
+    write(log, GOOD_NOTES)
+    mark = notes_check("--hash", log)[1].strip()
+
+    def asks(why):
+        rc, out = notes_check("--judged", log)
+        need(rc == (1 if why else 0) and (why or ", passed by a judge") in out, f"exit {rc}, not {why!r}: {out}")
+
+    def judge(aid, at, prompt, said, role="product", ends=False):
+        r.start(aid, role, prompt, at=now + at)
+        r.works(aid, role, at=now + at + 1)
+        if said:
+            (r.ends if ends else r.hands_back)(aid, said, role, at=now + at + 10)
+    none, unnamed = "no judge was started on these notes", "none has ended with a verdict that names them"
+    asks(none)
+    brief, verdict = f"Task file: agent/tasks/demo.md\nJudge notes {mark}.", f"VERDICT: pass — notes {mark}: clear"
+    judge("j1", 0, "Task file: agent/tasks/demo.md\nJudge the notes.", verdict)   # it could have written them itself
+    asks(none)
+    judge("j2", 20, brief, verdict, "docs")
+    asks(none)
+    judge("j3", 40, brief, "")
+    asks(unnamed)
+    r.hands_back("j3", "VERDICT: pass — all fine", "product", at=now + 50)
+    asks(unnamed)
+    judge("j4", 60, brief, f"VERDICT: fail — notes {mark}: line 7 says nothing")
+    asks("the judge did not pass them")
+    judge("j5", 80, f"Judge notes {mark}.", verdict, ends=True)   # without a task, and with its last text alone
+    asks("")
+    judge("j6", 100, brief, f"VERDICT: fail — notes {mark}: line 7 says nothing")   # the newest verdict counts
+    asks("the judge did not pass them")
+    judge("j7", 120, brief, verdict)
+    asks("")
+    write(log, GOOD_NOTES.replace("## Next", "## 1.1.0").replace("\n", "\r\n"))
+    asks("")   # a number and other line ends change no word
+    write(log, GOOD_NOTES.replace("a space", "a blank"))
+    asks(none)
+    write(log, GOOD_NOTES.replace("- **Also:**", "- Also"))
+    rc, out = notes_check("--judged", log)
+    need(rc == 1 and " shape: " in out, f"--judged left the check out: {out}")
+
+
+def check_notes_commit(tmp):
+    """A commit or a release page takes new release notes only when they pass the check and a judge; all else goes on."""
+    r = Recorder(tmp)
+    r.task("demo", "Demo thing")
+    log, now, gate = r.d / "CHANGELOG.md", 4102473600, load_module("route-gate")
+    old = "# Changelog\n\n## 1.0.0\n- anything at all\n"
+
+    def git(*args):
+        rc, out = run(["git", "-C", r.d, *args], env=GIT_ENV)[:2]
+        need(rc == 0, f"git {args}: {out}")
+
+    def hits(cmd, tool="Bash", cwd=None, project=""):
+        with environ(CLAUDE_PROJECT_DIR=str(project), XDG_STATE_HOME=str(tmp / "state"), LOCALAPPDATA=str(tmp / "state")):
+            found = [x for x in gate.find_hits(tool, {"command": cmd}, str(cwd or r.d))[0] if x["id"] == "VC2"]
+        return gate.message(found[0]) if found else ""
+
+    def refused(says, *cmds, **more):
+        for cmd in cmds:
+            said = hits(cmd, **more)
+            need(says in said and re.match(r"Refused \(VC2 notes (commit|release)\): [^\n]+\. Instead: [^\n]+\.$", said), f"{cmd!r}: {said!r}, not {says!r}")
+
+    def passes(*cmds, **more):
+        for cmd in cmds:
+            said = hits(cmd, **more)
+            need(not said, f"{cmd!r} was refused: {said}")
+
+    def judge(aid, at, text):
+        write(tmp / "judged.md", text)
+        mark = notes_check("--hash", tmp / "judged.md")[1].strip()
+        r.start(aid, "product", f"Judge notes {mark}.", at=now + at)
+        r.works(aid, "product", at=now + at + 1)
+        r.hands_back(aid, f"VERDICT: pass — notes {mark}: clear", "product", at=now + at + 2)
+    unjudged = "judge: notes "
+    wrong = old.replace("## 1.0.0", "## Next\nShared folders.\n\n### After updating\nNothing to do.\n\n### Added\n- No summary here.\n\n## 1.0.0")
+    shape = f":{wrong.split(chr(10)).index('- No summary here.') + 1} shape: "
+    write(log, wrong)
+    write(r.d / "app.py", "x = 1\n")
+    # the first commit of all
+    git("add", "-A")
+    refused(shape, "git commit -m 'feat: first'")
+    write(log, old)
+    git("add", "-A")
+    git("commit", "-q", "-m", "feat: first")
+    passes("git commit --amend --no-edit", "git commit -m x", "git commit -am x")
+    # changed in the folder only: a commit that leaves it there is no one's business
+    write(log, wrong)
+    write(r.d / "app.py", "x = 2\n")
+    git("add", "app.py")
+    passes("git commit -m 'feat: two'", "git commit -m 'feat: two' -- app.py", "git commit -m 'why CHANGELOG.md is late' app.py", "git add app.py && git commit -m x",
+           "git commit --dry-run -am x", "echo git commit -am x CHANGELOG.md", "git status; git log -1 -- CHANGELOG.md")
+    takes = ["git commit -am 'feat: two'", "git commit -a -m x", "git commit --all -m x", "git commit -m x -- CHANGELOG.md", "git commit -m x CHANGELOG.md app.py", "git commit -m x .", "git commit -m x 'CHANGE*'",
+             "git add -A && git commit -m x", "git add CHANGELOG.md; git commit -m x", "git add . && git commit -F - <<'EOF'\nfeat: two\n\nwip: is only a word here\nEOF",
+             "git selftest && git commit -m x -- CHANGELOG.md", f"cd / && git -C {word(r.d)} commit -am x", "git commit -m 'no wip: here' CHANGELOG.md"]
+    refused(shape, *takes)
+    refused(shape, "git commit -am 'feat: two'", tool="PowerShell")
+    write(r.d / "msg.txt", "wip: two\n")
+    passes("git commit -am 'wip: two'", 'git commit -a -m "WIP: two"', "git commit -a --message='wip: two'", "git commit -a --fixup HEAD", "git commit -aF msg.txt",
+           "git commit -a -F - <<'EOF'\nwip: two\nEOF", "git commit -a -m \"$(cat <<'EOF'\nwip: two\nEOF\n)\"")
+    git("add", "-A")
+    refused(shape, "git commit -m 'feat: two'")
+    passes("git commit -m x -- app.py")   # git then leaves the index aside
+    # an unfinished commit gets its real subject: the notes in it are looked at again
+    git("commit", "-q", "-m", "wip: two")
+    passes("git commit -m 'feat: three'", "git commit --amend --no-edit")
+    refused(shape, "git commit --amend -m 'feat: two'")
+    git("reset", "-q", "--soft", "HEAD^")
+    # fit, and then judged; in a clone the judge stands in the record of the session's project
+    good = GOOD_NOTES.replace("## 1.0.0\n- anything at all, if old, unless released\n", old.split("\n", 2)[2])
+    write(log, good)
+    git("add", "-A")
+    refused(unjudged, "git commit -m 'feat: two'")
+    rc, out = notes_check("--changes", cwd=r.d)
+    need(rc == 1 and "CHANGELOG.md:3 judge: " in out and last_line(out).startswith("notes-check: FAIL — 1 finding;"), f"--changes, unjudged: exit {rc}, {out}")
+    need(run(["git", "clone", "-q", r.d, tmp / "clone"], env=GIT_ENV)[0] == 0, "git clone failed")
+    write(tmp / "clone" / "CHANGELOG.md", good)
+    judge("j1", 0, good)
+    passes("git commit -m 'feat: two'", "git commit -am 'feat: two'")
+    refused(unjudged, "git commit -am 'feat: two'", cwd=tmp / "clone")
+    passes("git commit -am 'feat: two'", cwd=tmp / "clone", project=r.d)
+    need(notes_check("--changes", cwd=r.d) == (0, "notes-check: OK — 1 changed release notes, passed by a judge\n"), f"--changes, judged: {notes_check('--changes', cwd=r.d)}")
+    # what was there before is not new: another number, an older section, a move, a new empty section, a deletion
+    git("commit", "-q", "-m", "feat: two")
+    need(notes_check("--changes", "HEAD^..HEAD", cwd=r.d)[0] == 0 and notes_check("--changes", cwd=r.d) == (0, "notes-check: OK — no changed release notes\n"), "--changes of a range, and of nothing")
+    shutil.rmtree(r.home)   # no record any more: nothing below may ask for it
+    for text in (good.replace("## Next", "## 1.1.0"), good.replace("anything at all", "a typo mended"), good.replace("## Next", "## Next\n\n## 1.1.0"), old):
+        write(log, text)
+        passes("git commit -am x")
+    need(notes_check("--changes", "HEAD^..HEAD", cwd=r.d)[0] == 1, "--changes passed notes without a judge")
+    for args in (("--changes", "HEAD"), ("--changes", "a..b"), ("--changes", "--judged"), ("--changes", "..HEAD"), ("--changes", "--json", "HEAD^..HEAD")):
+        rc, out = notes_check(*args, cwd=r.d)
+        need(rc == 2 and "error" in out.lower(), f"{args}: exit {rc}, {out!r}")
+    git("checkout", "-q", "--", "CHANGELOG.md")
+    (r.d / "docs").mkdir()
+    git("mv", "CHANGELOG.md", "docs/CHANGELOG.md")
+    passes("git commit -m 'docs: moved'")
+    git("reset", "-q", "--hard")
+    write(log, wrong)
+    git("add", "-A")
+    write(r.d / ".git" / "MERGE_HEAD", run(["git", "-C", r.d, "rev-parse", "HEAD"], env=GIT_ENV)[1])
+    passes("git commit -m 'merge'")
+    (r.d / ".git" / "MERGE_HEAD").unlink()
+    write(r.d / "agent" / "notes.json", '{"files": ["("]}')
+    refused("agent/notes.json", "git commit -m x")
+    (r.d / "agent" / "notes.json").unlink()
+    # a release page
+    write(r.d / "n.md", GOOD_NOTES)
+    write(r.d / "bad.md", "- No summary here.\n")
+    write(r.d / "body.json", json.dumps({"body": "- No summary here."}))
+    write(r.d / "flag.json", json.dumps({"draft": False}))
+    refused(unjudged, "gh release create v1 --notes-file n.md", "gh release edit v1 -F n.md", "gh -R o/r release edit v1 --notes-file=n.md", "gh release create v1 -Fn.md --title x",
+            "gh api -X PATCH repos/o/r/releases/5 -F body=@n.md")
+    refused("opening: ", "gh release create v1 -F bad.md", "gh release create v1 --notes 'some words'", "gh release edit v1 -n 'some words'", "gh api -X PATCH repos/o/r/releases/5 -f body='some words'",
+            "gh api repos/o/r/releases/5 --method PATCH --input body.json")
+    unread = "cannot be read before it runs"
+    refused(unread, "gh release create v1 --generate-notes", 'gh release create v1 --notes "$(cat n.md)"', 'gh release create v1 --notes "$NOTES"', "gh release create v1 -F none.md", "cat n.md | gh release create v1 -F -",
+            "gh release create v1 --notes-from-tag", "gh api repos/o/r/releases --input -")
+    passes("gh release view v1", "gh release create v1 --draft", "gh release edit v1 --draft=false", "gh release create v1 --notes ''", "gh release upload v1 n.md", "gh api repos/o/r/releases/latest",
+           "gh api repos/o/r/releases --input flag.json", "gh api repos/o/r/issues/5 -f body='some words'", "gh issue create --body 'some words' -F n.md", "gh release list", "gh release download v1 -p '*.zip'",
+           "echo gh release create v1 --notes x", "gh pr create --title 'gh release edit --notes'", "git commit -m 'gh release create v1 --notes x' -- app.py")
+    judge("j2", 20, GOOD_NOTES)
+    passes("gh release create v1 --notes-file n.md", "gh release edit v1 -F n.md --draft=false", "gh api -X PATCH repos/o/r/releases/5 -F body=@n.md")
+    # the whole hook, and a project without release notes: no part of this is even loaded
+    rc, _, err = gate_call(tmp, "git commit -m x", cwd=r.d)
+    need(rc == 2 and err.startswith("Refused (VC2 notes commit): "), f"the hook: exit {rc}, {tail(err)}")
+    bare = tmp / "bare"
+    need(run(["git", "init", "-q", bare], env=GIT_ENV)[0] == 0, "git init failed")
+    write(bare / "app.py", "x = 1\n")
+    for cmd in ("git add -A && git commit -m x", "git commit -am x", "echo CHANGELOG.md > app.py"):
+        need(gate_call(tmp, cmd, cwd=bare) == (0, "", ""), f"{cmd!r} was noticed in a project without release notes")
 
 
 def check_wait_guard(tmp):
@@ -1377,8 +1706,9 @@ def check_guard_rows(tmp):
     """Each generic guard row of bin/route-gate: hits and near misses, the form of its message, every call."""
     gate = load_module("route-gate")
     names = {r["name"] for r in gate.ROWS}
-    tested = {n for n, _, _ in GUARD_CASES} | {"self-matching wait", "stop by name", "integration branch", "new permission", "moved plan", "gate record"}
-    # the last ones: wait-guard, guard-branches, guard-grants, moved-plan, gate-commits
+    tested = {n for n, _, _ in GUARD_CASES} | {"self-matching wait", "stop by name", "integration branch", "new permission", "moved plan", "gate record",
+                                            "notes guide", "notes commit", "notes release"}
+    # the last ones: wait-guard, guard-branches, guard-grants, moved-plan, gate-commits, notes-route and notes-commit
     need(names == tested, f"rows without cases, or cases without a row: {sorted(names ^ tested)}")
     for cases, ps in ((GUARD_CASES, False), (GUARD_CASES_PS, True)):
         for name, hit, miss in cases:
@@ -2888,15 +3218,19 @@ def check_guard_stateless(tmp):
     need(run(["git", "init", "-q", "-b", "main", proj], env=GIT_ENV)[0] == 0, "git init failed")
     write(proj / "agent" / "STATUS.md", load_module("state-folder").POINTER + "\n")   # its state lies in notes that are not here
     write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(id="P4", name="Committed", pattern="^git bisect", action="ask")]}))
+    write(proj / "CHANGELOG.md", "old\n")
     commit_all(proj)
     git(proj, "update-ref", "refs/remotes/origin/main", "HEAD")
     write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(name=a, pattern=f"^run-{a}$", action=a) for a in ("deny", "ask", "note")]}))
     commands = {"integration branch": "git push -f origin main", "force-push": "git push -f origin topic", "remote deletion": "git push origin :topic", "local branch": "git branch -D $b",
                 "history rewrite": "git filter-branch --all", "unread push": "$(" * 99 + "git push", "new permission": "echo '- allowed: x' >> agent/RULES.md",
                 "git hooks": "git commit --no-verify", "git hooks path": "git config core.hooksPath /dev/null", "commit gate": "git config gate.allow x", "self-matching wait": "pgrep -f foo",
-                "stop by name": "pkill -f foo", "moved plan": "echo x > agent/tasks/x.md", "gate record": "echo x > .git/commit-gate/results", "Committed": "git bisect start", **{a: f"run-{a}" for a in ("deny", "ask", "note")}}
+                "stop by name": "pkill -f foo", "moved plan": "echo x > agent/tasks/x.md", "gate record": "echo x > .git/commit-gate/results",
+                "notes commit": "git commit -m x CHANGELOG.md", "notes release": "gh release create v1 --notes x", "Committed": "git bisect start", **{a: f"run-{a}" for a in ("deny", "ask", "note")}}
     want = dict({r["name"]: r["action"] for r in load_module("route-gate").ROWS}, Committed="ask", deny="deny", ask="ask", note="note")
+    want.pop("notes guide")   # whether the guide was opened cannot be kept there, so holding a write would never end
     need(set(want) == set(commands), f"rows without a command here: {sorted(set(want) ^ set(commands))}")
+    write(proj / "CHANGELOG.md", "new\n")
     write(tmp / "file", "no folder")
     bad = gate_env(tmp, XDG_STATE_HOME=str(tmp / "file"), LOCALAPPDATA=str(tmp / "file"))
     for name, cmd in commands.items():
@@ -2905,6 +3239,7 @@ def check_guard_stateless(tmp):
         need(got == want[name], f"{cmd[:60]!r} without a state folder: {got}, want {want[name]}")
     rc, said, err = gate_call(tmp, "", tool="Write", cwd=proj, env=bad, inp={"file_path": str(proj / "agent" / "RULES.md"), "content": "- allowed: x\n"})
     need(rc == 0 and said.startswith("ask "), f"an editor's permission without a state folder: exit {rc}, {said!r} {tail(err)}")
+    need(gate_call(tmp, "echo x > CHANGELOG.md", cwd=proj, env=bad) == (0, "", ""), "release notes cannot be written without a state folder")
     need(gate_call(tmp, "pytest", cwd=proj, env=bad) == (0, "", ""), "a plain call without a state folder was held")
     # a row that fails takes no other with it
     gate = load_module("route-gate")
@@ -2958,7 +3293,7 @@ def check_breaches(tmp):
     need(py("route-gate", "--install", proj, env=env)[0] == 0, "--install failed")
     write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(id="P7")]}))
     rc, out, _ = py("breaches", "line", cwd=proj, env=env)
-    need(out.startswith("guards: on (16 rows);") and "needs a mechanism" not in out, f"line with the hook and a row for P7: {out!r}")
+    need(out.startswith("guards: on (19 rows);") and "needs a mechanism" not in out, f"line with the hook and a row for P7: {out!r}")
     write(proj / "agent" / "guards.json", "{")
     rc, out, _ = py("breaches", "line", cwd=proj, env=env)
     need("agent/guards.json broken" in out and "needs a mechanism: P7 2" in out, f"line with a broken file: {out!r}")
@@ -3011,7 +3346,7 @@ def check_breaches(tmp):
     # a counter that cannot load never turns a refusal into a pass; it leaves a crash record
     faults, pb = tmp / "faults", tmp / "pb" / "bin"
     faults.mkdir()
-    for t in ("route-gate", "report-defect"):
+    for t in ("route-gate", "route-gate-part", "notes-check", "report-defect"):
         write(pb / t, (BIN / t).read_text(encoding="utf-8"))
     write(pb / "breaches", "raise RuntimeError('planted')\n")
     rc, said, err = gate_call(tmp, "git commit --no-verify", gate=pb / "route-gate", env=gate_env(tmp, PLAYBOOK_FAULT_DIR=str(faults)))
@@ -6265,6 +6600,7 @@ CRASH_SITES = {
     "land": ("main", [], 2, "land: ERROR — RuntimeError"),
     "lock": ("state", ["check", "x"], 2, "lock: ERROR — RuntimeError"),
     "lock hook": ("state", ["hook"], 0, ""),
+    "notes-check": ("main", [], 2, "notes-check: ERROR — RuntimeError"),
     "playbook-lint": ("main", [], 2, "playbook-lint: ERROR — RuntimeError"),
     "record": ("main", [], 2, "record: ERROR — RuntimeError"),
     "route-gate": ("main", [], 0, ""),
@@ -8055,6 +8391,10 @@ CHECKS = [
     ("route-gate", check_route_gate),
     ("refusal", check_refusal),
     ("turn-end", check_turn_end),
+    ("notes-route", check_notes_route),
+    ("notes-check", check_notes_check),
+    ("notes-judged", check_notes_judged),
+    ("notes-commit", check_notes_commit),
     ("wait-guard", check_wait_guard),
     ("guard-rows", check_guard_rows),
     ("guard-project", check_guard_project),

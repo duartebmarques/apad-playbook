@@ -79,6 +79,11 @@ remote's main, master or integration branch counts);
 AU3 an edit that adds a permission (an `- allowed:` line of agent/RULES.md, an entry of "permissions" in
 agent/guards.json, of any repository) by an editor tool or a shell command -> ask, any other edit of these files passes
 (see "Permissions written" below);
+VC2 the notes of a release (which files: bin/notes-check; none: no row acts) -> deny, each time: writing them by an editor tool or a
+command while this session or helper has not opened the guide agents/docs/skills/release-notes.md; a `git commit` that takes a new or
+changed newest section, and notes put on a release page (`gh release create|edit`, `gh api .../releases`), which bin/notes-check does
+not pass or nobody but the author judged (passed: a commit with the subject `wip:`, a fixup or squash, the end of a merge, a section
+that was there before). Not seen: a script that writes or commits them, notes written by the same command that commits them;
 VC7 a file written into the folder commit-gate of a git folder, where bin/gate keeps the results of the self-test -> deny;
 VC7 skipping the git hooks on commit, push, pull, merge, rebase or am, and a `git config` that unsets core.hooksPath or
 sets it to nothing or /dev/null -> deny (passed: reading it, setting it to a folder, and `git -c core.hooksPath=` for
@@ -289,6 +294,7 @@ def hooks_off(words):
         bool(value) and value[0].strip().lower() in ("", "/dev/null", "nul", "$null")
 
 
+NOTES_GUIDE = "agents/docs/skills/release-notes.md"
 # Guard rows. `pattern`: a regular expression, searched in each line of read_command(); or a test of the line's words,
 # with `program` its command. Project rows (agent/guards.json) have the same keys, all texts.
 _PUSH = r"^git push\b.*?\s"
@@ -338,6 +344,16 @@ ROWS = [
     {"id": "BF1", "name": "moved plan", "action": "deny", "on": "write", "only": "moved-plan",
      "seen": "this writes into the project's old folder for tasks and ideas", "why": "They lie in its private notes, so nobody reads it there",
      "instead": "write into the folder that bin/state-folder prints"},
+    {"id": "VC2", "name": "notes guide", "action": "deny", "on": "write", "only": "unguided-notes",
+     "seen": "this writes the notes of a release, and the guide for them was not opened here", "why": "It says how each line is written",
+     "instead": f"open {os.path.join(PLAYBOOK, *NOTES_GUIDE.split('/'))}, write by it, then repeat this"},
+    {"id": "VC2", "name": "notes commit", "action": "deny", "pattern": r"^git commit\b", "except": r"\s--dry-run(\s|$)", "only": "unfit-commit",
+     "seen": "this commits release notes that nobody judged", "why": "Notes are checked, then judged by somebody who did not write them",
+     "instead": "have them judged first"},
+    {"id": "VC2", "name": "notes release", "action": "deny", "only": "unfit-release",
+     "pattern": r"^gh ((-R|--repo) \S+ |--repo=\S+ )?(release (create|new|edit)|api)\b",
+     "seen": "this publishes release notes that nobody judged", "why": "Notes are checked, then judged by somebody who did not write them",
+     "instead": "have them judged first"},
     {"id": "VC7", "name": "gate record", "action": "deny", "on": "write", "only": "gate-record",
      "seen": "this writes into the commit gate's own folder", "why": "Its record counts only when the self-test itself wrote it",
      "instead": "run `git selftest` and fix what fails"},
@@ -377,6 +393,7 @@ ACTIONS = ("note", "ask", "deny")  # weakest first
 OPENING = {"deny": "Refused", "ask": "Ask the user", "note": "Note"}
 GUARDS_REL = "agent/guards.json"
 HELPERS_REL = "agent/helpers.json"
+NOTES_REL = "agent/notes.json"
 LESSONS_REL = ("agent/lessons.json", "agent/private/lessons.json")  # the second is git-ignored
 GUARDS_MAX = 64 * 1024
 ROW_TEXTS = {"id": 6, "name": 40, "pattern": 500, "action": 4, "seen": 200, "why": 200, "instead": 300}  # max length
@@ -1299,8 +1316,8 @@ def guard_hits(rows, lines, path, judge=lambda question, ln: False):
     return hits
 
 
-def find_hits(tool, inp, cwd):
-    """(the guard rows a call hits, the project folder, the fault of its guards.json, the lines of its command)"""
+def find_hits(tool, inp, cwd, call=None):
+    """(the guard rows a `call` hits, the project folder, the fault of its guards.json, the lines of its command)"""
     cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
     lines, control = read_command(cmd, bool(re.match("powershell|pwsh", tool.lower()))) if cmd else ([], False)
     path = writes_file(tool, inp)
@@ -1325,6 +1342,15 @@ def find_hits(tool, inp, cwd):
                 if "commit-gate" not in f"{path or cmd} {cwd}".lower():
                     return False
                 return part().gate_record([absolute(cwd, path)] if path else [f for f, _ in part().written(lines, control, cwd)])
+            if question == "unguided-notes":
+                if not (re.search(r"(?i)changelog|release[ ._-]?notes", path or cmd) or root and os.path.exists(os.path.join(root, *NOTES_REL.split("/")))) \
+                        or NOTES_GUIDE in read_state(state_file(call or {}, helper_id(call or {})))["read"]:
+                    return False
+                return part().writes_notes([(absolute(cwd, path), "")] if path else part().written(lines, control, cwd))
+            if question == "unfit-commit":
+                return part().commits_notes(ln, lines, control, cwd, cmd)
+            if question == "unfit-release":
+                return part().publishes_notes(ln, lines, control, cwd)
             if question == "scratch-repository":
                 return scratch_repository(ln, lines, cwd)
             if question == "integration-branch":
@@ -1802,7 +1828,7 @@ def main():
             note_starter(call, inp)
         except Exception as e:
             fault_record(e)
-    hits, root, fault, lines = find_hits(tool, inp, str(call.get("cwd") or ""))
+    hits, root, fault, lines = find_hits(tool, inp, str(call.get("cwd") or ""), call)
     more = helper_hits(call, tool, inp, str(call.get("cwd") or ""), lines)
     hits, root = hits + more, root or more and project_root(str(call.get("cwd") or ""))
     code, noted = guard(call, hits, root) if hits else (0, None)
@@ -1933,8 +1959,8 @@ def untold(call, tool, inp, lines, fault):
     path = state_file(call, helper_id(call))  # a helper keeps its own
     st = read_state(path)
     blob = json.dumps(inp).replace("\\\\", "/")  # a path with backslashes counts like one with slashes
-    for m in re.finditer(r"patterns/([a-z-]+)\.md|(CONTRIBUTING)\.md", blob):
-        stem = m.group(1) or m.group(2)
+    for m in re.finditer(rf"patterns/([a-z-]+)\.md|(CONTRIBUTING)\.md|({re.escape(NOTES_GUIDE)})", blob):
+        stem = m.group(1) or m.group(2) or m.group(3)
         if stem not in st["read"]:
             st["read"].append(stem)
     todo = [s for s in routes_for(tool, inp, lines) if s not in st["read"] and s not in st["told"] and os.path.exists(path_of(s))]

@@ -2,7 +2,7 @@
 
 bin/route-gate runs before every tool call, and Python reads its whole text each time. So what only few calls need
 stands here: the look at a write that may hold a permission, at a git command in a test's repository, at a deletion on the
-remote, the hours in which nobody answers, and what still runs when a turn ends. route-gate loads it then and sets
+remote, at the notes of a release, the hours in which nobody answers, and what still runs when a turn ends. route-gate loads it then and sets
 `gate` to itself. What it does is described in bin/route-gate.
 """
 import json
@@ -132,6 +132,141 @@ def gate_record(files):
     """Is one of them in the folder in which bin/gate keeps the results of the self-test? One below a `$` counts."""
     above = [m[1] for m in (re.match(r"(?i)(.*)/commit-gate/.", f) for f in files) if m]
     return any("$" in a or os.path.isfile(a + "/HEAD") for a in above)
+
+
+# ---- the notes of a release: these find them, bin/notes-check judges them
+def writes_notes(files):
+    """Is one of the files written, as written() gives them, one with release notes, and no copy of one?"""
+    notes = gate.load_kept("notes-check") if files else None
+    return any(notes.is_notes(f) and not (source and notes.is_notes(source)) for f, source in files)
+
+
+def unfit(found, root, more=""):
+    """What to say of the first of these (name, text) that bin/notes-check does not pass or nobody judged, else False."""
+    notes = gate.load_kept("notes-check")
+    tool, say = gate.quoted(os.path.join(gate.PLAYBOOK, "bin", "notes-check")), lambda rel: os.path.join(gate.PLAYBOOK, *rel.split("/"))
+    for name, text in found:
+        try:
+            seen = notes.look(text, [root, os.environ.get("CLAUDE_PROJECT_DIR", "")], judge=True).found
+        except notes.Unfit as e:
+            return {"seen": f"the release notes in {name} cannot be checked: {e}", "instead": "mend that first"}
+        if seen:
+            way = f"have a new helper of the role product judge exactly this text, by {say(notes.JUDGING)}" if seen[0]["rule"] == "judge" else \
+                f"write them by {say(gate.NOTES_GUIDE)} until `{gate.interpreter()} {tool} {name if ' ' not in name else '<file>'}` says OK, then have them judged"
+            return {"seen": f"{name}:{seen[0]['line']} {seen[0]['rule']}: {' '.join(seen[0]['seen'].split())}" + (f" ({len(seen) - 1} more)" if len(seen) > 1 else ""),
+                    "instead": way + more}
+    return False
+
+
+def unfinished(ln, cmd, top):
+    """Does the subject of this commit say that it is no finished work?"""
+    if any(re.match(r"--(fixup|squash)\b", w) for w in ln.words) or \
+            re.search(r"""(?i)(\s(-[a-z]*m|--message)[\s=]*["']?|<<-?[ \t]*\\?["']?\w+["']?[^\n]*\n\s*|@["']\r?\n\s*)wip:""", cmd):
+        return True
+    named = re.search(r"""\s(?:-[a-zA-Z]*F|--file)[\s=]*(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))""", cmd)
+    if named:
+        subject = gate.text_of(os.path.join(top, os.path.expanduser(next(filter(None, named.groups())))))
+    else:
+        own = any(re.match(r"-[a-zA-Z]*m|--message", w) for w in ln.words)
+        subject = "" if own or "--amend" not in ln.words else gate.git_out(top, "log", "-1", "--format=%s")
+    return wip(subject)
+
+
+def wip(subject):
+    return (subject or "").lstrip().lower().startswith("wip:")
+
+
+def commits_notes(ln, lines, control, cwd, cmd):
+    """What to say of a `git commit` that takes release notes which are new or changed and not fit, else False."""
+    import fnmatch
+    notes = gate.load_kept("notes-check")
+    d = gate.folder_of(ln, lines, control, cwd)
+    top = d and notes.project_of(d)
+    if not top or not os.path.exists(os.path.join(top, ".git")) or ln.words[:2] != ["git", "commit"]:
+        return False
+
+    def named(words, every, folder):
+        """[paths named as they are compared], the whole project for an option that takes every change"""
+        got, i = [], 0
+        while i < len(words):
+            w, i = words[i], i + 1
+            if w == "--":
+                return got + [gate.absolute(folder, x) for x in words[i:]]
+            if w == "-c":
+                i += 1
+            elif re.match(every, w) or w[:1] == ":":
+                got.append(gate.absolute(top, "."))
+            elif w[:1] != "-" and w != "_":
+                got.append(gate.absolute(folder, w))
+        return got
+    everything = r"-[eiopqsvz]*a|--all$"
+    only = named(ln.words[2:], r"(?!)", d)   # the commit then takes these from the folder, and nothing else from the index
+    added = [x for x in lines[:lines.index(ln)] if x.words[:2] == ["git", "add"]]
+    work = only or named(ln.words[2:], everything, d) + [p for x in added for p in named(x.words[2:], r"-[nvfi]*[Au]|--(all|update)$", gate.folder_of(x, lines, control, cwd) or d)]
+
+    def taken(name):
+        full = os.path.normcase(gate.absolute(top, name))
+        return any(full == p or full.startswith(p.rstrip("/\\") + os.sep) or fnmatch.fnmatchcase(full, p) for p in map(os.path.normcase, work))
+
+    def listed(*args):
+        said = gate.git_out(top, *args)
+        return None if said is None else [n for n in said.split("\0") if n]
+    # an unfinished commit that is amended was not looked at before: all it holds is
+    base = "HEAD^" if "--amend" in ln.words and wip(gate.git_out(top, "log", "-1", "--format=%s")) else "HEAD"
+    diff = ("diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all")
+    names = listed(*diff, "--cached", base, "--")
+    if names is None:   # nothing there to compare with: the first commit
+        base = gate.git_out(top, "hash-object", "-t", "tree", "--stdin")
+        names = listed(*diff, "--cached", base, "--") or []
+    if work:
+        there = (listed(*diff, base, "--") or []) + (listed("ls-files", "-o", "-z", "--exclude-standard") or [] if added else [])
+        names = [n for n in dict.fromkeys(names + there) if taken(n) or n in names and not only]
+    found = notes.new_notes(top, names, lambda n: gate.git_out(top, "show", f"{base}:{n}"),
+                            lambda n: gate.text_of(os.path.join(top, n)) if taken(n) else gate.git_out(top, "show", f":{n}"))
+    if not found or unfinished(ln, cmd, top) or gate.git_out(top, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
+        return False
+    return unfit(found, top, "; to save unfinished work, commit it with the subject `wip: ...` on a topic branch")
+
+
+def publishes_notes(ln, lines, control, cwd):
+    """What to say of a command that puts notes on a release page which are not fit, or cannot be read here, else False."""
+    words, found = ln.words[1:], []   # (is it a file, the text or the file's name); None: it cannot be told
+    api = "api" in words[:3] and "release" not in words[:3]
+    if api and not any(re.search(r"(^|/)releases(/|$)", w) for w in words):
+        return False
+    d, i = gate.folder_of(ln, lines, control, cwd), 0
+    while i < len(words):
+        w, i = words[i], i + 1
+        m = re.match(r"(--[\w-]+)(?:(=)(.*))?$|(-[a-zA-Z])(=?)(.*)$", w, re.S)
+        if not m:
+            continue
+        name, value, told = m[1] or m[4], m[3] if m[1] else m[6], bool(m[2] or m[6])
+        if name not in (("-f", "-F", "--field", "--raw-field", "--input") if api else ("-n", "-F", "--notes", "--notes-file")):
+            found += [None] if name in ("--generate-notes", "--notes-from-tag") and value != "false" and not api else []
+            continue
+        if not told:
+            value, i = "".join(words[i:i + 1]), i + 1
+        if not api:
+            found.append((name in ("-F", "--notes-file"), value))
+        elif name == "--input":
+            try:
+                body = json.loads(gate.text_of(os.path.join(d, value))).get("body") if d else ""
+                found += [(False, body)] if isinstance(body, str) else []
+            except (ValueError, AttributeError):
+                found.append(None)
+        elif value.startswith("body="):
+            file = value[5:6] == "@" and name in ("-F", "--field")
+            found.append((file, value[6:] if file else value[5:]))
+    texts = []
+    for f in found:
+        path = f and f[0] and os.path.join(d, os.path.expanduser(f[1]))
+        if not f or f[0] and (not d or not os.path.isfile(path)) or not f[0] and re.search(r"\$\(\)|^_ _$|^\$\{?\w+\}?$", f[1]):
+            tool = f"{gate.interpreter()} {gate.quoted(os.path.join(gate.PLAYBOOK, 'bin', 'notes-check'))}"
+            return {"seen": "this puts notes on a release page that cannot be read before it runs",
+                    "instead": f"write them to a file in a step of its own, go on until `{tool} --judged <file>` passes, then give that file by --notes-file"}
+        text = gate.text_of(path) if f[0] else f[1]
+        texts += [(f[1] if f[0] else "the notes", text)] if text.strip() else []
+    return unfit(texts, gate.load_kept("notes-check").project_of(d or cwd)) if texts else False
 
 
 # ---- the value of a variable

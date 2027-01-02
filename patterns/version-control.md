@@ -1,6 +1,7 @@
 # version-control (VC)
 - VC1 WHEN a folder first goes under version control or gains new folders -> add .gitignore entries for secrets, credentials, large, generated and the user's scratch files, then confirm `git status` lists none. Why: history keeps whatever is committed.
 - VC2 WHEN you bump the version -> add the changelog entry in the same commit. Why: version and notes then cannot disagree.
+  Check: the entry follows agents/docs/skills/release-notes.md; `bin/route-gate` refuses to commit or publish one that `bin/notes-check --judged <file>` does not pass (unfinished: `wip:`).
 - VC3 WHEN you edit a working tool that is not under version control -> copy it first (`cp <tool> <tool>.bak`). Why: you can return to the working version.
 - VC4 WHEN a session starts in a fork (your copy of another repository, its upstream) -> run the Check for every upstream; if it fails, sync now, updating the synced-up-to commit in agent/STATUS.md only once merged. Why: a stale fork piles up conflicts.
   Check: `git fetch upstream`, then `git rev-list --count <synced commit>..upstream/<branch>` prints 0.
