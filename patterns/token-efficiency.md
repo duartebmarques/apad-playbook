@@ -11,4 +11,7 @@
 - TK10 WHEN a project's whole self-test takes over about 5 minutes -> write agent/tests.json (which files need which tests) and let its command ask `<playbook>/bin/test-plan`; run every test before a release. Why: most changes touch few tests.
   Check: `test-plan --check`; a file that no rule has needs every test.
 - TK8 WHEN findings or a failed check need a fix and their author's conversation is over about 150k tokens -> start a fresh one of that role with the report's path and the range (`bin/route-gate`). Why: every call pays for the whole old conversation.
-- TK9 WHEN a heavy job is about to start -> run one heavy job at a time; while `<playbook>/bin/idle-check user` is not OK, send builds after the first to CI. Why: two stall the machine and void timings.
+- TK9 WHEN a heavy job is about to start -> run one heavy job at a time; while `<playbook>/bin/idle-check user` is not OK, the job waits here instead of going to a hosted machine. Why: two stall the machine and void timings; a hosted copy repeats the job and spends minutes.
+- TK11 WHEN a hosted job (CI) is proposed -> name the reason the own machine cannot meet, and the minutes: Linux about 1.6 times the local seconds, divided by 60; Windows 4 to 7 times the hosted Linux minutes; times runs a month. Why: hosted minutes buy only what the machine lacks.
+  Ex: a system none of the user's devices has; a clean release machine; a stranger's pull request.
+  Check: a new project gets no hosted job by default; a private repository asks the user first, and the job runs by hand or at a release, not on a push.
