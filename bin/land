@@ -2,13 +2,14 @@
 """land: bring the current topic branch onto the integration branch as one commit: review, self-test, checks, commit, push;
 then the folder that has the integration branch checked out follows where that is safe.
 
-usage: python3 land --message FILE [--repo DIR] [--task NAME ... | --no-task] [--answers FILE] [--dry-run]
+usage: python3 land --message FILE [--repo DIR] [--task NAME ... | --no-task] [--answers FILE] [--dry-run | --review]
 --message FILE  the message of the one commit. Keep it and the answers outside the repository, or ignored.
 --answers FILE  a line for each medium or low finding that stays, printed beside it: `<review> <file>:<line> kept: <why>`. It
                 holds for that review alone; two findings at one place take two lines. A high finding cannot be answered:
                 mend it, or refute it in the code or its test.
 --task NAME     a task this work belongs to; once for each. One alone is handed to bin/run-checks.
 --no-task       it belongs to none of the open tasks.
+--review        do steps 1 and 2 and end: before the first push that starts a long hosted run. The landing uses that review again.
 --dry-run       do step 1, print what the other steps would do, and end.
 Steps; the first that fails ends the landing, and no option leaves one out:
 1 branch     nothing uncommitted, submodules included, on a topic branch that holds the newest integration branch. Only
@@ -17,7 +18,8 @@ Steps; the first that fails ends the landing, and no option leaves one out:
              In a project with open task files (bin/task) it also has to be known which task this is: by --task, by the record
              (bin/record), or by the one task file changed; else it stops. The file must say by then that it is done
              (`bin/task close`) or what is left (`bin/task part`). A task left out is not closed.
-2 review     bin/code-review over the whole change. The review of the same two commits is used again, so answers fit it.
+2 review     bin/code-review over the whole change. A review of the same files before and after is used again, whatever the
+             commits are called by now (amended, squashed, rebased onto the same files), so answers fit it.
              "review": "deep" in agent/land.json: at that level, else quick.
 3 self-test  `git selftest`, then the checks of agent/land.json as committed, by bin/run-checks:
              {"checks": [{"name": "web", "command": "sh web.sh", "when": "web/*"}], "hosted": "ci.yml", "review": "deep"}
@@ -152,12 +154,18 @@ def settings(text, valid):
 
 
 def review(repo, rng, level, folder, answers):
-    """Returns what to say of a review that lets the change pass; its report is kept for these two commits."""
+    """Returns what to say of a review that lets the change pass; its report is kept for these files before and after."""
+    def files(r):   # the trees of both ends, '' when git no longer has one
+        ends = [f"{c}^{{tree}}" for c in r.split("..")]
+        got = subprocess.run(["git", "-C", repo, "rev-parse", *ends], capture_output=True, stdin=subprocess.DEVNULL)
+        return "" if got.returncode else got.stdout.decode()
+    want = files(rng)
+
     def kept():
         for f in sorted(folder.glob("*.md"), reverse=True):
             try:
                 data = json.loads(f.read_text(encoding="utf-8").rsplit("```json\n", 1)[1].split("\n```", 1)[0])
-                if data["range"] == rng and not data["errors"]:
+                if (data["range"] == rng or want and files(data["range"]) == want) and not data["errors"]:
                     return f, data["findings"]
             except (OSError, ValueError, LookupError, TypeError):   # cut short: no review
                 continue
@@ -520,7 +528,9 @@ def main(argv):
     ap.add_argument("--task", action="append")
     ap.add_argument("--no-task", action="store_true")
     ap.add_argument("--answers")
-    ap.add_argument("--dry-run", action="store_true")
+    how = ap.add_mutually_exclusive_group()
+    how.add_argument("--dry-run", action="store_true")
+    how.add_argument("--review", action="store_true")
     a = ap.parse_args(argv)
     os.environ["GIT_TERMINAL_PROMPT"] = "0"   # nobody is there to type a password
     runner = load("run-checks")
@@ -606,7 +616,10 @@ def main(argv):
     for old in kept.glob("*-*"):
         if time.time() - old.stat().st_mtime > 7 * 86400:
             shutil.rmtree(old, ignore_errors=True)
-    say("review: %s%s" % review(repo, f"{base}..{tip}", level, kept / f"{base[:12]}-{tip[:12]}", answers))
+    say("review: %s%s" % review(repo, f"{base}..{tip}", level, kept / "-".join(git("rev-parse", f"{c}^{{tree}}")[:12] for c in (base, tip)), answers))
+    if a.review:
+        say("land: OK — reviewed: nothing tested or pushed")
+        return 0
 
     # 3 self-test and checks
     def run_checks(name, *args):   # -> '' or the verdict that says no

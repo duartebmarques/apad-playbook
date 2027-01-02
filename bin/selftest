@@ -127,6 +127,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   file and line and never shown, a mistake let through for one file version; binary and large files do not stop a
   commit, a search that cannot finish does; files the self-test itself changes are named with the way out; a hanging self-test ended with what it started; install, refresh, status
   and remove, hooks of the project's own untouched, join beside an own hook, alias or hooks folder and out again, partly on when another program replaces one later, off where none can run, on in a new project and not in an adopted one;
+  bin/land --review ends after the review, which holds for the same files in other commits;
   bin/land and its task: none known, no word on what is done, a part, closed with its list line and trial, killed between note and push,
   a checkout behind, put back by the user, opened again, one that another session took, a push that failed, four closed at once, a red hosted run, the state in private notes;
   bin/land, on a bare remote: a medium finding nobody answered, a high one, a review, self-test, due check, hook or push that
@@ -6126,6 +6127,14 @@ def check_land(tmp):
         stops("not `<review> <file>:<line> kept: <why>`", "--answers", tmp / "answers.txt", code=2)
     write(tmp / "answers.txt", f"{keep}that system is not supported\n{keep}known\n")
     need(len(log.read_text().split()) == 1, "the same commits were reviewed again: the answers may no longer fit")
+    # the same files in other commits: the review and its answers hold; other files: a new review
+    r.ok("commit", "-q", "--amend", "-m", "feat: the same in other words")
+    was = tip()
+    rc, out, last = land("--review", "--answers", tmp / "answers.txt")
+    need(rc == 0 and last == "land: OK — reviewed: nothing tested or pushed" and "self-test" not in out and tip() == was, f"--review: exit {rc}, {out or last}")
+    need(len(log.read_text().split()) == 1, "the same files in another commit were reviewed again")
+    stops("findings are open", "--review")
+    stops("not allowed with", "--review", "--dry-run", code=2)
     # a dry run and an answered landing
     was, main_ = tip(), r.ok("rev-parse", "main")
     rc, out, last = land("--dry-run")
