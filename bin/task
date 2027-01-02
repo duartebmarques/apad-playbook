@@ -7,17 +7,23 @@ usage: python3 bin/task next [--take] [--project DIR]     the one thing to go on
        python3 bin/task begin <name> --goal "<sentence>" [--asked "<words>"]
                                                           a new task: makes its file, then takes it
        python3 bin/task left <name> [--why "<reason>"]    this session works on it no more
+       python3 bin/task close <name> [--try "<what>"]     all of it is done: State says so, with the time; its [todo] line in
+                                                          ideas/BACKLOG.md goes. --try: what the user still has to try by
+                                                          hand, kept there as `- [try] <what> (task: <name>)`
+       python3 bin/task part <name> --left "<what>"       a part is done: the line `Left:` says what is left
 --project DIR   a folder of the project (default: the current folder)
---asked         the user's own words that ask for this very task: they pass the two refusals below and are kept
+--asked         the user's own words that ask for this very task: they pass the two refusals below and are kept;
+                `take` with them opens a task again that is done or dropped
 Last line, exit code:
   task: OK — <name, or what was done>   0
-  task: REFUSED — <why>                 1: another session has the task, or 3 are unfinished; the ways out stand above it
+  task: REFUSED — <why>                 1: another session has the task, 3 are unfinished, or it is not done; the line names the ways out
   task: ABSENT — <why>                  1: the task files are not on this computer
   task: ERROR — <why>                   2: bad usage, no such task
 `next` names, in this order: the task this session has, unless it waits; one that was interrupted, latest first; one that is paused and can go on
 on this computer, the smallest rest first, then the one left longest; a planned task; a wish of the user; an agent's idea. It does not
 name a task another session has, nor one that waits. It knows nothing of a defect that breaks what users rely on now: that
 goes first. A file that does not say what it is gets a line of its own.
+`close` and `part` write the file in the checkout they are called in: commit it with the work, and bin/land takes the task to Done.
 `begin`, and `take` of a task nobody has begun, are refused while 3 tasks are unfinished that could go on here.
 
 Read of a task file (in tasks/, bin/state-folder tells where, and of a claimed task also in the other worktrees; README.md is none), each at the start of a line:
@@ -29,7 +35,17 @@ Read of a task file (in tasks/, bin/state-folder tells where, and of a claimed t
   Waits for:  <what> — <why>: windows, linux, macos, or a word that the file named `has` holds, one a line, in the folder
               agentic-pipeline-playbook of this user's configuration: what this computer has (a phone, a printer). Only what is
               missing makes it wait. When a part alone waits, give that part a file of its own with `Part of:`.
+  Left:       what is left after a part has landed
   Needs you:  a question to the user that is still open; empty, none or answered: it waits no more
+Two files in the folder of bin/record, one JSON object a line, go before the State in the file; at most 1000 lines each:
+  landed.jsonl  by bin/land, before its push: {v, t, e: "landed", task, tip, commit, rest: "none" | "part", left: <the line `Left:` of a part>}, and {v, t, e: "red", commit}
+                when the hosted run of that commit failed. t is when the landing began, so that whoever takes the task while
+                it runs keeps it. It counts once the integration branch holds the commit, and the last one alone. rest none: the task is
+                done, also where this checkout is behind and its file still says open; not when somebody took the task later.
+  marks.jsonl   by a program the user presses buttons in: {v, t, e: "mark", of: "task", id: <name>, to: "done" | "dropped" | "planned" | "none"}.
+                The last one of a task counts until work on it goes on. After a landing that closed it, none or planned puts it
+                back: that landing never closes it again, a later `close` or landing does.
+tests/task-samples.json holds what a reader has to make of a task file and of these two.
 Of ideas/BACKLOG.md: lines `- [todo] ...`; one without [asked] or [idea] counts as asked, one that names `(task: <name>)` is left out.
 
 Claims: claims.jsonl in the folder of bin/record, one JSON object a line, oldest first, written under that folder's lock. Another
@@ -47,9 +63,11 @@ A reader skips a line it cannot read, one of another `e`, and fields it does not
 never the last line of a task that is held. Each call of this tool by a session puts that session's own process into its claims.
 Standard library only; Linux, macOS and Windows.
 """
+import contextlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from datetime import datetime, timezone
@@ -130,21 +148,26 @@ def claims_in(base):
 
 
 def add_claim(base, now, e, task, **more):
-    """One line more; inside the lock of the folder."""
-    path = os.path.join(base, "claims.jsonl")
-    line = json.dumps({"v": 1, "t": record.stamp(now), "e": e, "task": task, **{k: v for k, v in more.items() if v not in (None, "")}},
-                      ensure_ascii=False).encode("utf-8")
+    """One claim more; inside the lock of the folder."""
+    def held(rows):
+        last = {c["task"]: (i, c["e"]) for i, c in ((i, claim(r)) for i, r in enumerate(rows)) if c}
+        return {i for i, was in last.values() if was == "take"}
+    add_line(os.path.join(base, "claims.jsonl"), held, {"v": 1, "t": record.stamp(now), "e": e, "task": task, **{k: v for k, v in more.items() if v not in (None, "")}})
+
+
+def add_line(path, held, entry):
+    """One line more in a file of such lines, inside the lock of its folder; when it is full the oldest go, but not those of held(rows)."""
+    line = json.dumps(entry, ensure_ascii=False).encode("utf-8")
     try:
         with record.opened(path, "rb") as f:
             rows = [r for r in f.read().split(b"\n") if r.strip()]
     except FileNotFoundError:
         rows = []
     if len(rows) >= MAX_LINES:
-        last = {c["task"]: (i, c["e"]) for i, c in ((i, claim(r)) for i, r in enumerate(rows)) if c}
-        held = {i for i, was in last.values() if was == "take"}
-        room = max(0, MAX_LINES * 9 // 10 - len(held))   # a tenth of room, so that not each call writes the whole file
-        free = [i for i in range(len(rows)) if i not in held]
-        kept = held | set(free[len(free) - room:] if room else [])
+        keep = held(rows)
+        room = max(0, MAX_LINES * 9 // 10 - len(keep))   # a tenth of room, so that not each call writes the whole file
+        free = [i for i in range(len(rows)) if i not in keep]
+        kept = keep | set(free[len(free) - room:] if room else [])
         tmp = f"{path}.{os.getpid()}.tmp"
         try:
             with record.opened(tmp, "wb") as f:
@@ -163,6 +186,49 @@ def add_claim(base, now, e, task, **more):
         f.write(line + b"\n")
 
 
+# ---- landings and the user's marks
+def noted(raw):
+    """A landing or a mark of a task, None for what is neither."""
+    try:
+        x = json.loads(raw)
+        if not isinstance(x, dict) or x.get("v") != 1:
+            return None
+        if x.get("e") == "landed" and x.get("rest") in ("none", "part") and re.fullmatch(r"[0-9a-f]{40,64}", x["commit"]) and isinstance(x["task"], str):
+            return dict(x, at=record.seconds(x["t"]))
+        if x.get("e") == "mark" and x.get("of") == "task" and x.get("to") in ("done", "dropped", "planned", "none") and isinstance(x["id"], str):
+            return dict(x, task=x["id"], at=record.seconds(x["t"]))
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return None
+
+
+def noted_in(base, name):
+    try:
+        with record.opened(os.path.join(base, name), "rb") as f:
+            return [x for x in map(noted, f.read(MAX_BYTES).split(b"\n")) if x]
+    except OSError:
+        return []
+
+
+def standing(kind, closed, landings, mark, taken, active, on_main, holds):
+    """What a task is, from its file (`kind`, and when that says it was `closed`), its landings, its last mark, when it was last
+    `taken` and worked on (`active`). on_main(commit): does the integration branch hold it; holds(commit): this checkout.
+    -> a kind, or "aside": planned, whatever was done on it before."""
+    at, to = (mark["at"], mark["to"]) if mark else (0, "")
+    if to in ("done", "dropped") and at >= active:
+        return to
+    last = next((x for x in reversed(landings) if on_main(x["commit"])), None) if mark or kind not in ("done", "dropped") else None
+    done = last if last and last["rest"] == "none" else None   # the last one alone: a part that landed later opened it again
+    since = max(last["at"] if last else 0, closed)
+    if to == "planned" and at >= max(active, since):
+        return "aside"
+    if at >= since and (to == "planned" and kind in ("done", "dropped") or to in ("planned", "none") and done):   # put back
+        return kind if kind not in ("done", "dropped") else "begun"
+    if done and kind not in ("done", "dropped") and done["at"] >= taken and not holds(done["commit"]):   # the file here is an old one
+        return "done"
+    return kind
+
+
 def me():
     """This session: its id and the process of its agent program, as far as they are known."""
     who, pid = {"sid": record.session()}, os.environ.get("CLAUDE_PID", "")
@@ -174,7 +240,11 @@ def me():
 # ---- task files
 def task_in(path):
     """What a task file says."""
-    text = record.text_of(path, 256 * 1024).replace("\r\n", "\n")
+    return task_of(record.text_of(path, 256 * 1024), path)
+
+
+def task_of(text, path):
+    text = text.replace("\r\n", "\n")
     t = {"name": os.path.basename(path)[:-3], "path": path, "rest": None, "log": 0.0, "far": (0, 0)}
     m = re.search(r"(?m)^#\s+(?:Task:\s*)?(\S.*)$", text)
     t["title"] = record.clean(m[1]) if m else ""
@@ -190,6 +260,13 @@ def task_in(path):
         t["rest"] = sum(not re.match(r"\[[xX]\]|~~", i) for i in items) if items else None
         t["far"] = (len(items) - (t["rest"] or 0), 0)
     word = (state or "").lower()
+    t["state"], t["left"], t["closed"] = state or "", field("Left") or "", 0
+    m = re.match(r"\w+ (\d{4}-\d\d-\d\d \d\d:\d\d)(:\d\d)? utc\b", word)   # as `close` writes it
+    if m:
+        try:
+            t["closed"] = datetime.strptime(m[1] + (m[2] or ":00"), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            pass
     t["kind"] = ("done" if re.match(DONE, word) else "dropped" if re.match(DROPPED, word) else "planned" if re.match(PLANNED, word) else
                  "begun" if word else "planned" if goal is not None or done_when else "unclear")
     days = re.findall(r"(?m)^[-*#\s]{0,6}(\d{4}-\d\d-\d\d)\b", text)
@@ -204,6 +281,42 @@ def task_in(path):
     words = re.split(r"\s+[—–-]+\s+", waits)[0]
     t["waits"] += [w for w in (x.strip().lower() for x in re.split(r",|\band\b", words)) if w and w != "none" and not here(w)]
     return t
+
+
+def write_field(path, name, value):
+    """Sets the line `<name>: <value>` of a task file, or takes it out (None); the rest stays byte for byte."""
+    with record.opened(path, "rb") as f:
+        raw = f.read()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Usage(f"{path} is no UTF-8 text: write its line `{name}:` by hand")
+    end = "\r\n" if "\r\n" in text else "\n"
+    m = re.search(rf"(?mi)^([-* \t]{{0,4}}{name}:\**)[^\r\n]*(\r?\n|\Z)", text)
+    if m:
+        text = text[:m.start()] + (f"{m[1]} {value}{m[2]}" if value is not None else "") + text[m.end():]
+    elif value is not None:
+        for before in (r"[-* \t]{0,4}State:", r"[-* \t]{0,4}Goal:", r"\ufeff?#\s"):
+            m = re.search(rf"(?mi)^{before}[^\r\n]*(\r?\n|\Z)", text)
+            if m:
+                break
+        at = m.end() if m else 0
+        text = text[:at] + ("" if not at or text[at - 1] == "\n" else end) + f"{name}: {value}{end}" + text[at:]
+    rewrite(path, text.encode("utf-8"))
+
+
+def rewrite(path, data):
+    """Another content for a file, whole or not at all."""
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with record.opened(tmp, "wb") as f:
+            f.write(data)
+        if os.path.exists(path):
+            shutil.copymode(path, tmp)
+        record.patient(os.replace, tmp, path)
+    except OSError:
+        record.drop(tmp)
+        raise
 
 
 def here(what):
@@ -228,7 +341,7 @@ def steps(base, name):
 
 class Project:
     def __init__(self, path, now=None):
-        self.now = time.time() if now is None else now
+        self.now, self.clock = (time.time(), time.time) if now is None else (now, lambda: now)
         kind, self.at = record.state_at(path)
         if kind == "absent":
             raise Absent(load("state-folder").NOT_HERE)
@@ -275,12 +388,18 @@ class Project:
     def look(self):
         """Who works on what, by the claims and the record."""
         claims, self.steps = claims_in(self.base) if self.base else [], {}
+        landings, marks = {}, {}
+        for x in noted_in(self.base, "landed.jsonl") if self.base else []:
+            landings.setdefault(x["task"], []).append(x)
+        for x in noted_in(self.base, "marks.jsonl") if self.base else []:
+            marks[x["task"]] = x
         for name in self.tasks:
             self.steps[name] = steps(self.base, name) if self.base else (0, [])
         self.claims = claims
         self.judged = judge(claims, self.now, record.space(), lock.runs, lambda task: self.steps.get(task, (0, []))[0])
         last_of = {c["sid"]: c for c in claims if c["e"] == "take" and isinstance(c.get("sid"), str)}   # each session's process, as it said last
         ended = {sid for sid, c in last_of.items() if judge([c], self.now, record.space(), lock.runs)[c["task"]][0] == "interrupted"}
+        took = {c["task"]: c["at"] for c in claims if c["e"] == "take"}   # also one that was left since
         for name, t in self.tasks.items():
             said, c = self.judged.get(name, ("", None))
             last, live = self.steps[name]
@@ -288,9 +407,25 @@ class Project:
             mine = self.mine(c)
             busy = any(self.now - record.seconds(r["sign"]) <= HOLDS and r.get("sid") != (self.me["sid"] or None) and
                        r.get("sid") not in ended for r in live)   # not a helper of a session that is gone
-            begun = t["kind"] == "begun" or t["kind"] == "planned" and (c or last or t["log"])
-            t["is"] = (t["kind"] if t["kind"] in ("done", "dropped") else "yours" if mine and not t["waits"] else "waits" if mine else "taken" if said == "taken" or busy else
-                       "waits" if t["waits"] else "interrupted" if said == "interrupted" else "paused" if begun else t["kind"])
+            taken = took.get(name, 0)
+            kind = standing(t["kind"], t["closed"], landings.get(name, []), marks.get(name), taken, max(taken, last), self.on_main, self.holds)
+            begun = kind == "begun" or kind == "planned" and (c or last or t["log"])
+            if kind == "aside":   # the user's "not now" is later than the end of whoever had it
+                kind, said, mine = "planned", said if said == "taken" and not mine else "", False
+            t["is"] = (kind if kind in ("done", "dropped") else "yours" if mine and not t["waits"] else "waits" if mine else "taken" if said == "taken" or busy else
+                       "waits" if t["waits"] else "interrupted" if said == "interrupted" else "paused" if begun else kind)
+
+    def holds(self, commit, ref="HEAD"):
+        """Does this checkout hold the commit? With the task files in private notes there is one file, never an old copy."""
+        return ref == "HEAD" and self.kind != "project" or record.git(self.path, "merge-base", commit, ref).strip() == commit
+
+    def on_main(self, commit):
+        try:
+            to = json.loads(record.text_of(os.path.join(load("state-folder").checkout(self.path), "agent", "land.json")) or "{}")
+            ref = f"refs/remotes/{to['remote']}/{to['onto']}"
+        except (ValueError, KeyError, TypeError):
+            ref = ""
+        return bool(ref) and self.holds(commit, ref) or self.holds(commit, "HEAD^0")
 
     def of(self, *kinds):
         return [t for kind in kinds for t in self.tasks.values() if t["is"] == kind]
@@ -309,8 +444,8 @@ class Project:
                 with record.turn(self.base):
                     now = judge(claims_in(self.base), self.now, "", lambda *a: True)
                     for task in stale:
-                        if self.mine(now[task][1]):
-                            add_claim(self.base, self.now, "take", task, **self.me, tree=tree[task])
+                        if self.mine(now[task][1]):   # at its old time: this is no work, and a mark of the user since then stands
+                            add_claim(self.base, now[task][1]["at"], "take", task, **self.me, tree=tree[task])
             except OSError:
                 pass   # the claim stands as it was
             self.look()
@@ -358,6 +493,7 @@ class Project:
         if not self.base:
             raise Usage("this folder is in no git repository, so no claim can be kept")
         with record.turn(self.base):   # two sessions that ask at once: one gets it
+            self.now = self.clock()   # the wait for the lock is over
             self.read()
             t = self.tasks.get(name)
             if t and t["is"] in ("done", "dropped") and not asked:
@@ -383,18 +519,74 @@ class Project:
                 path = os.path.join(self.at, "tasks", f"{name}.md")
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 open(path, "x").close()   # refuses a file that is there
+            again = b""
             try:
                 if path:
                     with open(path, "w", encoding="utf-8", newline="\n") as f:
                         f.write(f"# Task: {goal.rstrip('.')}\nGoal: {goal}\nOwner: main\nState: in progress\nDone-when:\n\nLog:\n")
                     self.tasks[name] = task_in(path)
+                elif t["is"] in ("done", "dropped") and t["kind"] in ("done", "dropped"):   # the user wants it again
+                    with record.opened(t["path"], "rb") as f:
+                        again = f.read()
+                    write_field(t["path"], "State", "in progress")
+                    self.tasks[name] = dict(task_in(t["path"]), tree=t["tree"])
                 add_claim(self.base, self.now, "take", name, **self.me, tree=self.tasks[name].get("tree", self.tree), asked=record.clean(asked))
             except BaseException:   # no file without its claim: it would count as a task somebody left
                 if path:
                     record.drop(path)
                     self.tasks.pop(name, None)
+                elif again:
+                    rewrite(t["path"], again)
                 raise
             self.look()
+
+    def own_file(self, name):
+        """The file of the task in this checkout, which goes into the commit of the work."""
+        path = os.path.join(self.at, "tasks", f"{name}.md")
+        if not os.path.isfile(path):
+            raise Usage(f"{name}.md is not in this checkout" + (f" but is {self.tasks[name]['path']}: run this there" if name in self.tasks else ""))
+        t = self.tasks[name]
+        if t["is"] == "taken":
+            raise Refused(f"another session has {name}: message it, or, when the user wants it here: bin/task take {name} --asked \"<the user's words>\"")
+        return path
+
+    def close(self, name, left_to_try):
+        path = self.own_file(name)
+        t = task_in(path)
+        if t["rest"] and not left_to_try:
+            raise Refused(f"{t['rest']} of Done-when are open in {path}: mark each one proven `[x]`; what the user alone can try: --try \"<what>\"; "
+                          f"a part is done: bin/task part {name} --left \"<what is left>\"")
+        # the file first: it may refuse, and the same call again does what is missing
+        if t["kind"] != "done" or self.tasks[name]["is"] != "done":   # also when it was put back: the new time says it was closed anew
+            write_field(path, "State", time.strftime("done %Y-%m-%d %H:%M:%S UTC", time.gmtime(self.now)))
+        write_field(path, "Left", None)
+        backlog = os.path.join(self.at, "ideas", "BACKLOG.md")
+        text = ""
+        if os.path.isfile(backlog):
+            with record.opened(backlog, "rb") as f:
+                text = f.read().decode("utf-8", "surrogateescape")
+        end = "\r\n" if "\r\n" in text else "\n"
+        rows, mark = text.splitlines(keepends=True), re.escape(f"(task: {name})")
+        gone = [i for i, ln in enumerate(rows) if re.match(rf"\s*[-*] \[todo\].*{mark}\s*$", ln)]
+        line = f"- [try] {left_to_try} (task: {name})"
+        if left_to_try and line not in (ln.rstrip() for ln in rows):
+            at = gone[0] if gone else max((i + 1 for i, ln in enumerate(rows) if re.match(r"\s*[-*] \[", ln)), default=len(rows))
+            if at and not rows[at - 1].endswith("\n"):
+                rows[at - 1] += end
+            rows.insert(at, line + end)
+            gone = [i + 1 for i in gone]
+        new = "".join(ln for i, ln in enumerate(rows) if i not in gone)
+        if new != text:
+            os.makedirs(os.path.dirname(backlog), exist_ok=True)
+            rewrite(backlog, new.encode("utf-8", "surrogateescape"))
+        return path
+
+    def part(self, name, left):
+        path = self.own_file(name)
+        if task_in(path)["kind"] in ("done", "dropped"):
+            write_field(path, "State", "in progress")
+        write_field(path, "Left", left)
+        return path
 
     def leave(self, name, why):
         if not self.base:
@@ -442,6 +634,8 @@ def tell_next(p, take):
     if name:
         print(f"go on with {name}: {found['title']}".rstrip(": "))
         print(f"  why: {why}; file: {found['path']}")
+        if found["left"]:
+            print(f"  left: {record.clean(found['left'])}")
         if found["last"] and p.steps[name][0]:
             print(f"  its steps: bin/record show {name}")
     elif kind:
@@ -474,7 +668,7 @@ def main(argv):
         return
     flags, args, it = {}, [], iter(argv)
     for a in it:
-        if a in ("--project", "--asked", "--why", "--goal"):
+        if a in ("--project", "--asked", "--why", "--goal", "--try", "--left"):
             flags[a] = next(it, "").strip()
             if not flags[a]:
                 raise Usage(f"{a} needs a value")
@@ -485,9 +679,11 @@ def main(argv):
         else:
             args.append(a)
     what = args[0] if args else ""
-    may = {"next": {"--take"}, "list": set(), "take": {"--asked"}, "begin": {"--asked", "--goal"}, "left": {"--why"}}
+    may = {"next": {"--take"}, "list": set(), "take": {"--asked"}, "begin": {"--asked", "--goal"}, "left": {"--why"},
+           "close": {"--try"}, "part": {"--left"}}
     if what not in may or set(flags) - may[what] - {"--project"} or len(args) != (1 if what in ("next", "list") else 2):
-        raise Usage("usage: task next [--take] | list | take <name> | begin <name> --goal \"<sentence>\" | left <name> (see --help)")
+        raise Usage("usage: task next [--take] | list | take <name> | begin <name> --goal \"<sentence>\" | left <name> | close <name> [--try \"<what>\"] | "
+                    "part <name> --left \"<what>\" (see --help)")
     project = flags.get("--project", ".")
     if not os.path.isdir(project):
         raise Usage(f"--project needs a folder, not {project!r}")
@@ -520,6 +716,16 @@ def main(argv):
         name = re.sub(r"\.md$", "", re.split(r"[\\/]", args[1])[-1])
         return p.leave(name if name in p.judged else p.find(name), flags.get("--why", ""))
     name = p.find(args[1])
+    if what in ("close", "part"):
+        flag = "--try" if what == "close" else "--left"
+        words = record.clean(flags.get(flag, ""))
+        if not words and (flag in flags or what == "part") or len(flags.get(flag, "")) > record.MAX_TEXT:
+            raise Usage(f"{flag} \"<one sentence of at most {record.MAX_TEXT} characters>\" says what is left; it may hold no key")
+        with record.turn(p.base) if p.base else contextlib.nullcontext():   # the list in private notes is every worktree's
+            p.read()
+            path = p.close(name, words) if what == "close" else p.part(name, words)
+        print(f"{path}: commit it with the work" if p.kind == "project" else path)
+        return f"{name}, done" if what == "close" else f"{name}, a part is done"
     p.take(name, flags.get("--asked", ""))
     return f"{name}, taken"
 

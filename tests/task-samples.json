@@ -1,0 +1,502 @@
+{
+ "about": [
+  "What a task is, for every program that reads the task files, landed.jsonl and marks.jsonl (bin/task, where their form is described).",
+  "files: the text of a task file, what it says alone (is) and how many items of its Done-when are open (rest, null without a list). Open is all but done and dropped.",
+  "standing: with the lines of both files for the task a. taken: when it was last claimed. step: when a step of it was last recorded. main and checkout: the landed commits that the integration branch and this checkout hold. is: the kind, or aside: planned, whatever was done on it before."
+ ],
+ "files": [
+  {
+   "name": "done, with its time",
+   "file": "# Task: a\nState: done 2100-01-01 08:00 UTC\n",
+   "is": "done",
+   "rest": null
+  },
+  {
+   "name": "finished in other words",
+   "file": "# A\nState: landed on main\n",
+   "is": "done",
+   "rest": null
+  },
+  {
+   "name": "dropped",
+   "file": "# A\nState: withdrawn - not needed\n",
+   "is": "dropped",
+   "rest": null
+  },
+  {
+   "name": "planned by its word",
+   "file": "# A\nState: open\n",
+   "is": "planned",
+   "rest": null
+  },
+  {
+   "name": "planned: no State, a goal",
+   "file": "# A\nGoal: x\n",
+   "is": "planned",
+   "rest": null
+  },
+  {
+   "name": "begun, two of three open",
+   "file": "# A\nState: in progress\nDone-when:\n- [x] one\n- two\n- three\n",
+   "is": "begun",
+   "rest": 2
+  },
+  {
+   "name": "begun: any other word",
+   "file": "# A\nState: at the last check\n",
+   "is": "begun",
+   "rest": null
+  },
+  {
+   "name": "bold, in a list, lines of Windows",
+   "file": "# A\r\n- **State:** done\r\n",
+   "is": "done",
+   "rest": null
+  },
+  {
+   "name": "a word that only begins like one",
+   "file": "# A\nState: closedown of the old server\n",
+   "is": "begun",
+   "rest": null
+  },
+  {
+   "name": "says nothing: unclear, and open",
+   "file": "# A note\nSome text.\n",
+   "is": "unclear",
+   "rest": null
+  },
+  {
+   "name": "the word State inside a sentence",
+   "file": "# A\nThe State: done is set later.\n",
+   "is": "unclear",
+   "rest": null
+  }
+ ],
+ "standing": [
+  {
+   "name": "the file alone says it",
+   "file": "# Task: a\nState: done 2100-01-01 08:00 UTC\n",
+   "landed": [],
+   "marks": [],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "is": "done"
+  },
+  {
+   "name": "landed and closed",
+   "file": "# Task: a\nState: done 2100-01-01 08:00 UTC\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"none\"}"
+   ],
+   "marks": [],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "is": "done"
+  },
+  {
+   "name": "closed by a landing, the file here is an old one",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"none\"}"
+   ],
+   "marks": [],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [],
+   "is": "done"
+  },
+  {
+   "name": "taken again after that landing",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"none\"}"
+   ],
+   "marks": [],
+   "taken": "2100-01-01T10:00:00Z",
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [],
+   "is": "begun"
+  },
+  {
+   "name": "the landing never arrived",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"none\"}"
+   ],
+   "marks": [],
+   "taken": null,
+   "step": null,
+   "main": [],
+   "checkout": [],
+   "is": "begun"
+  },
+  {
+   "name": "opened again in a file that came after the landing",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"none\"}"
+   ],
+   "marks": [],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "is": "begun"
+  },
+  {
+   "name": "a part landed",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"part\"}"
+   ],
+   "marks": [],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [],
+   "is": "begun"
+  },
+  {
+   "name": "closed by one landing, then a part of it landed: open again",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"none\"}",
+    "{\"v\": 1, \"t\": \"2100-01-01T10:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"rest\": \"part\"}"
+   ],
+   "marks": [],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   ],
+   "checkout": [],
+   "is": "begun"
+  },
+  {
+   "name": "marked as done",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"done\"}"
+   ],
+   "taken": null,
+   "step": "2100-01-01T08:00:00Z",
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "is": "done"
+  },
+  {
+   "name": "marked as done, then worked on",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"done\"}"
+   ],
+   "taken": null,
+   "step": "2100-01-01T10:00:00Z",
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "is": "begun"
+  },
+  {
+   "name": "marked as done, then taken",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"done\"}"
+   ],
+   "taken": "2100-01-01T10:00:00Z",
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "is": "begun"
+  },
+  {
+   "name": "a mark taken back",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"done\"}",
+    "{\"v\": 1, \"t\": \"2100-01-01T09:10:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"none\"}"
+   ],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "is": "begun"
+  },
+  {
+   "name": "a mark taken back, and the file says done itself",
+   "file": "# Task: a\nState: done 2100-01-01 08:00 UTC\n",
+   "landed": [],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"done\"}",
+    "{\"v\": 1, \"t\": \"2100-01-01T09:10:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"none\"}"
+   ],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "is": "done"
+  },
+  {
+   "name": "dropped by the user",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"dropped\"}"
+   ],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "is": "dropped"
+  },
+  {
+   "name": "not now: planned, though it was begun",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"planned\"}"
+   ],
+   "taken": null,
+   "step": "2100-01-01T08:00:00Z",
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "is": "aside"
+  },
+  {
+   "name": "not now, then worked on",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"planned\"}"
+   ],
+   "taken": null,
+   "step": "2100-01-01T10:00:00Z",
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "is": "begun"
+  },
+  {
+   "name": "put back after its landing",
+   "file": "# Task: a\nState: done 2100-01-01 08:00 UTC\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"none\"}"
+   ],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T10:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"none\"}"
+   ],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "is": "begun"
+  },
+  {
+   "name": "put back, the file here is an old one",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"none\"}"
+   ],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T10:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"none\"}"
+   ],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [],
+   "is": "begun"
+  },
+  {
+   "name": "put back, and closed by a later landing",
+   "file": "# Task: a\nState: done 2100-01-01 08:00 UTC\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"none\"}",
+    "{\"v\": 1, \"t\": \"2100-01-01T11:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"rest\": \"none\"}"
+   ],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T10:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"none\"}"
+   ],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   ],
+   "is": "done"
+  },
+  {
+   "name": "put back, and closed anew before it lands",
+   "file": "# Task: a\nState: done 2100-01-01 11:00:05 UTC\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"none\"}"
+   ],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T10:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"none\"}"
+   ],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "is": "done"
+  },
+  {
+   "name": "marks and landings of others, a broken line, an unknown field",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"b\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"none\"}",
+    "{",
+    "{\"v\": 2, \"e\": \"landed\"}",
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"red\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"
+   ],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"b\", \"to\": \"done\"}",
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"mark\", \"of\": \"plan\", \"id\": \"a\", \"to\": \"done\"}",
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"away\"}",
+    "[]"
+   ],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "checkout": [],
+   "is": "begun"
+  },
+  {
+   "name": "put back, then a part landed: the file decides",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"none\"}",
+    "{\"v\": 1, \"t\": \"2100-01-01T11:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"rest\": \"part\"}"
+   ],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T10:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"none\"}"
+   ],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   ],
+   "is": "begun"
+  },
+  {
+   "name": "put back, then a part landed, the file here is an old one",
+   "file": "# Task: a\nState: in progress\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"none\"}",
+    "{\"v\": 1, \"t\": \"2100-01-01T11:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"rest\": \"part\"}"
+   ],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T10:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"none\"}"
+   ],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   ],
+   "checkout": [],
+   "is": "begun"
+  },
+  {
+   "name": "put back, then a part landed, and the file says done since",
+   "file": "# Task: a\nState: done\n",
+   "landed": [
+    "{\"v\": 1, \"t\": \"2100-01-01T09:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"rest\": \"none\"}",
+    "{\"v\": 1, \"t\": \"2100-01-01T11:00:00Z\", \"e\": \"landed\", \"task\": \"a\", \"tip\": \"cccccccccccccccccccccccccccccccccccccccc\", \"commit\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"rest\": \"part\"}"
+   ],
+   "marks": [
+    "{\"v\": 1, \"t\": \"2100-01-01T10:00:00Z\", \"e\": \"mark\", \"of\": \"task\", \"id\": \"a\", \"to\": \"none\"}"
+   ],
+   "taken": null,
+   "step": null,
+   "main": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   ],
+   "checkout": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   ],
+   "is": "done"
+  }
+ ]
+}

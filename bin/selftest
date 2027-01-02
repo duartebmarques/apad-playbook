@@ -67,7 +67,7 @@ It works only in temporary folders, opens no window and changes nothing outside 
   passed, failed, voided, killed and interrupted run, from bin/stages the stages due, from bin/brief the task and step;
   bin/task: tests/claim-samples.json; what next names, by facts: interrupted, the smallest rest, planned, a wish, an idea; not what
   waits or another session has; a killed session's task taken up by the next; six takers at once, one wins; a fourth task
-  refused; taken over in the user's words and told to the old session; a key not kept, the size cap, no git, the state elsewhere;
+  refused; tests/task-samples.json: what a file, its landings and the user's marks make of a task; taken over in the user's words and told to the old session; a key not kept, the size cap, no git, the state elsewhere;
   bin/strays: a stand-in shell loop older than the limit is listed with its condition, a younger one is not; STRAY,
   OK and ERROR lines with their exit codes; from a stand-in Windows table, BLIND when no shell is visible, else the loop;
   a program left behind (its parent ended, its profile or state folder in the temp folder) is listed, one of the user's,
@@ -127,6 +127,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   file and line and never shown, a mistake let through for one file version; binary and large files do not stop a
   commit, a search that cannot finish does; files the self-test itself changes are named with the way out; a hanging self-test ended with what it started; install, refresh, status
   and remove, hooks of the project's own untouched, join beside an own hook, alias or hooks folder and out again, partly on when another program replaces one later, off where none can run, on in a new project and not in an adopted one;
+  bin/land and its task: none known, no word on what is done, a part, closed with its list line and trial, killed between note and push,
+  a checkout behind, put back by the user, opened again, one that another session took, a push that failed, four closed at once, a red hosted run, the state in private notes;
   bin/land, on a bare remote: a medium finding nobody answered, a high one, a review, self-test, due check, hook or push that
   fails each stop it with no branch moved, and so do an answer for another review, a hidden new file, a submodule at another
   commit and an agent/land.json whose branch or remote is missing or unknown, whatever a rule file names; a target the
@@ -3958,6 +3960,15 @@ def check_task(tmp):
         got = tool.judge(claims, tool.record.seconds(samples["now"]), samples["space"], lambda pid, born: (pid, born) in there,
                          lambda task: tool.record.seconds(s["steps"][task]) if task in s["steps"] else 0)
         need({t: said for t, (said, _) in got.items()} == s["is"], f"claim sample {s['name']!r}: {got}")
+    cases = json.loads((PB / "tests" / "task-samples.json").read_text(encoding="utf-8"))
+    for x in cases["files"]:
+        t = tool.task_of(x["file"], "a.md")
+        need((t["kind"], t["rest"]) == (x["is"], x["rest"]), f"task sample {x['name']!r}: {t}")
+    for x in cases["standing"]:
+        t, when = tool.task_of(x["file"], "a.md"), [tool.record.seconds(x[k]) if x[k] else 0 for k in ("taken", "step")]
+        landed, marks = ([n for n in map(tool.noted, x[k]) if n and n["task"] == "a"] for k in ("landed", "marks"))
+        got = tool.standing(t["kind"], t["closed"], landed, marks[-1] if marks else None, when[0], max(when), x["main"].__contains__, x["checkout"].__contains__)
+        need(got == x["is"], f"task sample {x['name']!r}: {got}")
     proj, tree = tmp / "proj", tmp / "tree"
     need(run(["git", "init", "-q", "-b", "main", proj], env=GIT_ENV)[0] == 0, "git init failed")
     tasks, file = proj / "agent" / "tasks", proj / ".git" / "pipeline" / "claims.jsonl"
@@ -6290,6 +6301,263 @@ def check_land(tmp):
         need(said == f"land: ERROR — {tip()[:7]} is on origin/main; interrupted" and tip("main^{tree}") == r.ok("rev-parse", "late^{tree}"), f"ended after the push: {said}")
 
 
+def check_land_task(tmp):
+    """bin/land knows its task, which says what is done; a finished one moves to Done, and one the user put back stays open."""
+    from concurrent.futures import ThreadPoolExecutor
+    r, far, log, planted, env = land_repo(tmp)
+    env = {**env, "CLAUDE_CODE_SESSION_ID": "s1", "CLAUDE_PID": ""}
+    notes, tool = r.d / ".git" / "pipeline", load_module("task")
+
+    def lines(name):
+        return [json.loads(ln) for ln in (notes / name).read_text(encoding="utf-8").splitlines()] if (notes / name).exists() else []
+
+    def task(*args, code=0):
+        rc, out, err = py("task", *args, "--project", r.d, env=env)
+        need(rc == code, f"task {args}: exit {rc}, {out or tail(err)}")
+        return out
+
+    def land(why, *args, code=0, **more):
+        was, seen, noted = r.ok("--git-dir", str(far), "rev-parse", "main"), len(log.read_text().split()) if log.exists() else 0, len(lines("landed.jsonl"))
+        rc, out, err = py("land", "--repo", r.d, "--message", tmp / "message.txt", *args, env={**env, **more})
+        need(rc == code and why in out, f"want {why!r}: exit {rc}, {out or tail(err)}")
+        tip = r.ok("--git-dir", str(far), "rev-parse", "main")
+        if code:
+            need((tip, len(log.read_text().split()) if log.exists() else 0, len(lines("landed.jsonl"))) == (was, seen, noted), f"{why}: something was reviewed, noted or pushed")
+        return out, tip
+
+    def topic(name, files):
+        r.ok("fetch", "-q", "origin")
+        r.ok("checkout", "-q", "-B", name, "origin/main")
+        for path, text in files.items():
+            r.put(path, text)
+        need(r.commit()[0] == 0, f"{name}: no commit")
+    both = {"agent/tasks/imp.md": "# Task: the import\nGoal: x\nState: in progress\nDone-when:\n- one\n- two\n", "agent/tasks/old.md": "# Task: old\nState: done\n",
+            "agent/ideas/BACKLOG.md": "# Ideas\n\n- [todo] [asked] import (task: imp)\n- [todo] [idea] more\n"}
+    topic("zero", {"app.js": "zero\n"})
+    need("DONE" not in land("land: OK")[0] and not lines("landed.jsonl"), "a project without tasks")
+    topic("begin", both)
+    land("which task is this? Run it again with --task <name> (once for each), or with --no-task; 2 to choose from: imp, old", code=1)
+    land("--task and --no-task: one of them", "--task", "imp", "--no-task", code=2)
+    land("land: OK", "--no-task")
+    need(not lines("landed.jsonl"), "a landing of no task is noted")
+    # nothing known: it stops, and a dry run too; named, its file has to say something, and not from before
+    topic("work", {"app.js": "one\n"})
+    land("1 to choose from: imp", code=1)
+    land("1 to choose from: imp", "--dry-run", code=1)
+    need("bin/task close imp" in land("does not say what of imp is done", "--task", "imp", code=1)[0], "the ways are not named")
+    (r.d / ".git" / "pipeline").mkdir(exist_ok=True)
+    write(notes / "t-ghost.jsonl", '{"v": 1, "t": "2100-01-01T00:00:00Z", "e": "title", "title": "x"}\n')
+    land("the task ghost has a record but no file", "--task", "ghost", code=1)
+    # a part: the one changed file names the task
+    task("take", "imp")
+    need("2 of Done-when are open" in task("close", "imp", code=1), "closed with open items")
+    task("part", "imp", code=2)
+    task("part", "imp", "--left", "the second half")
+    need("State: in progress\nLeft: the second half\nDone-when" in (r.d / "agent/tasks/imp.md").read_text(encoding="utf-8"), "no line Left")
+    r.commit()
+    tip = r.ok("rev-parse", "HEAD")
+    out, new = land("task: imp, a part; left: the second half")
+    row = lines("landed.jsonl")[-1]
+    need({k: row[k] for k in ("v", "e", "task", "tip", "commit", "rest")} == dict(v=1, e="landed", task="imp", tip=tip, commit=new, rest="part") and "DONE" not in out, f"a part: {row} {out}")
+    need(lines("claims.jsonl")[-1]["e"] == "take", "a part ended the claim")
+    topic("more", {"app.js": "two\n"})
+    land("does not say what of imp is done", "--task", "imp", code=1)
+    # closed: file, list and trial in one commit, and the landing says so
+    text = (r.d / "agent/tasks/imp.md").read_text(encoding="utf-8").replace("- one", "- [x] one").replace("- two", "- [x] two")
+    r.put("agent/tasks/imp.md", text)
+    task("close", "imp", "--try", "import a file on Windows")
+    need(re.search(r"(?m)^State: done \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC\nDone-when", (r.d / "agent/tasks/imp.md").read_text(encoding="utf-8")), "State does not say done, or Left stays")
+    need((r.d / "agent/ideas/BACKLOG.md").read_text(encoding="utf-8") == "# Ideas\n\n- [try] import a file on Windows (task: imp)\n- [todo] [idea] more\n", "the list")
+    need(task("close", "imp", "--try", "import a file on Windows") and (r.d / "agent/ideas/BACKLOG.md").read_text(encoding="utf-8").count("[try]") == 1, "closed twice")
+    r.commit()
+    # killed between the note and the push: the line names a commit that is nowhere
+    hook, go = r.d / ".git" / "hooks" / "pre-push", tmp / "pushing"
+    if os.name != "nt":
+        kept = hook.read_bytes() if hook.exists() else None
+        write(hook, f"#!/bin/sh\necho x > '{go}'\nkill -9 $(ps -o ppid= -p $PPID)\nexit 1\n")
+        hook.chmod(0o755)
+        py("land", "--repo", r.d, "--message", tmp / "message.txt", env=env)
+        need(go.exists(), "it never got to the push")
+        hook.unlink()
+        if kept is not None:
+            hook.write_bytes(kept)
+            hook.chmod(0o755)
+        r.ok("switch", "-q", "more")
+        need(lines("landed.jsonl")[-1]["rest"] == "none" and lines("claims.jsonl")[-1]["e"] == "take", "nothing was noted before the push")
+        r.ok("checkout", "-q", "--detach", "origin/main")
+        need("imp  this session has it" in task("list"), "a landing that never arrived closed the task")
+        r.ok("switch", "-q", "more")
+    out, new = land('DONE: "the import" (imp) is finished and moved to Done. Put it back: bin/task take imp --asked')
+    row, claim = lines("landed.jsonl")[-1], lines("claims.jsonl")[-1]
+    need((row["rest"], row["commit"]) == ("none", new) and (claim["e"], claim["why"], claim["sid"]) == ("left", "landed", "s1"), f"closed: {row} {claim}")
+    # a checkout that is behind knows it too; a later fix of a done task is no news
+    r.ok("checkout", "-q", "--detach", "origin/main~1")
+    need("imp" not in task("list"), "an old copy opens the task again")
+    topic("fix", {"app.js": "three\n"})
+    with tool.record.turn(str(notes)):   # open again in another worktree: a later fix here does not close it there
+        tool.add_claim(str(notes), time.time(), "take", "imp", sid="s8")
+    for sid in ("s8", "s1"):   # and not when it was this very session
+        with tool.record.turn(str(notes)):
+            tool.add_claim(str(notes), time.time() - 5, "take", "imp", sid=sid)
+    seen = len(lines("landed.jsonl"))
+    need("DONE" not in land("task: imp, done", "--task", "imp")[0] and len(lines("landed.jsonl")) == seen, "done before, and told or noted as news")
+    need(lines("claims.jsonl")[-1]["e"] == "take", "a fix of a done task ended the claim on it")
+    with tool.record.turn(str(notes)):
+        tool.add_claim(str(notes), time.time(), "left", "imp", sid="s8")
+    # put back by the user: the same landing does not close it, nor does the old word in its file
+    mark = {"v": 1, "t": "2100-01-01T00:00:00Z", "e": "mark", "of": "task", "id": "imp", "to": "none"}
+    write(notes / "marks.jsonl", json.dumps(mark) + "\n")
+    r.ok("checkout", "-q", "--detach", "origin/main")
+    need("imp  paused" in task("list"), "put back, and not open")
+    topic("again", {"app.js": "four\n"})
+    land("the user put imp back, and its file says done from before", "--task", "imp", code=1)
+    write(notes / "marks.jsonl", json.dumps(dict(mark, t=tool.record.stamp(1))) + "\n")
+    need("imp" not in task("list"), "a mark older than the landing counts")
+    # the user's own words open it again; then the record alone ties the branch to it
+    task("take", "imp", "--asked", "do it again")
+    need("State: in progress" in (r.d / "agent/tasks/imp.md").read_text(encoding="utf-8") and "imp  this session has it" in task("list"), "not open again")
+    task("close", "imp")
+    r.commit()
+    with tool.record.turn(str(notes)):
+        tool.record.place(str(notes), "imp", "again", r.ok("rev-parse", "HEAD"), time.time())
+    land("DONE: ")
+    if os.name != "nt":   # a stand-in for gh is no .exe
+        topic("redrun", {"agent/land.json": '{"onto": "main", "remote": "origin", "hosted": "ci.yml"}'})
+        rc, out, err = py("land", "--repo", r.d, "--message", tmp / "message.txt", "--task", "imp", env={**env, "END": "failure"})
+        row = lines("landed.jsonl")[-1]
+        need(rc == 1 and (row["e"], row["commit"]) == ("red", r.ok("--git-dir", str(far), "rev-parse", "main")), f"a red hosted run: {rc}, {row}")
+        topic("plain", {"agent/land.json": '{"onto": "main", "remote": "origin"}'})
+        land("land: OK", "--no-task")
+    # the state in private notes: in no commit, so the file's time against the last landing
+    private = r.d / "agent" / "private"
+    need(run(["git", "init", "-q", "-b", "main", private], env=GIT_ENV)[0] == 0, "git init failed")
+    write(private / "work" / "README.md", "agent-work: 1\n")
+    write(private / "work" / "tasks" / "far.md", "# Task: far\nState: in progress\n")
+    topic("private", {".gitignore": "agent/private/\n"})
+    land("1 to choose from: far", code=1)
+    land("does not say what of far is done", "--task", "far", code=1)
+    task("part", "far", "--left", "the rest")
+    hook = far / "hooks" / "pre-receive"   # a push that failed leaves its line, and that is no landing
+    write(hook, "#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    need("the push failed" in py("land", "--repo", r.d, "--message", tmp / "message.txt", "--task", "far", env=env)[1], "the push did not fail")
+    hook.unlink()
+    land("task: far, a part", "--task", "far")
+    topic("private2", {"app.js": "five\n"})
+    need(lines("landed.jsonl")[-1]["left"] == "the rest", "what is left is not in the line")
+    os.utime(private / "work" / "tasks" / "far.md")   # as a sync of the notes does
+    land("does not say what of far is done", "--task", "far", code=1)
+    with ThreadPoolExecutor(4) as pool:   # one list for every worktree: no close takes away the line of another
+        for n in range(4):
+            write(private / "work" / "tasks" / f"m{n}.md", "# Task: m\nState: in progress\n")
+        list(pool.map(lambda n: task("close", f"m{n}", "--try", f"try {n}"), range(4)))
+    need((private / "work" / "ideas" / "BACKLOG.md").read_text(encoding="utf-8").count("[try]") == 4, "closed side by side: a line is lost")
+    # marked as done, opened again and left: it stays open
+    write(private / "work" / "tasks" / "re.md", "# Task: re\nState: in progress\n")
+    write(notes / "marks.jsonl", json.dumps(dict(mark, id="re", to="done", t=tool.record.stamp(time.time() - 60))) + "\n")
+    need("re  " not in task("list"), "a mark does not count")
+    task("take", "re", "--asked", "again")
+    task("left", "re")
+    need("re  paused" in task("list"), "opened again, and done once it was left")
+    # Done pressed while a session has it: that session under a new process, or in another checkout, does not take the press back
+    old, procs = time.time() - 120, [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], stdin=subprocess.DEVNULL) for _ in range(2)]
+    try:
+        with tool.record.turn(str(notes)):
+            tool.add_claim(str(notes), old, "take", "re", sid="s1", pid=procs[0].pid, born=tool.lock.born(procs[0].pid), space=tool.record.space())
+        rc, out, err = py("task", "list", "--project", r.d, env={**env, "CLAUDE_PID": str(procs[1].pid)})
+        need(rc == 0 and "re  " not in out and lines("claims.jsonl")[-1]["pid"] == procs[1].pid, f"a session's new process took the user's mark back: {out or tail(err)}")
+    finally:
+        for p in procs:
+            p.kill()
+            p.wait()
+    # not now: also for one whose session is gone
+    need("re  not begun" not in task("list"), "no mark for planned yet, so this case proves nothing")
+    write(notes / "marks.jsonl", json.dumps(dict(mark, id="re", to="planned", t=tool.record.stamp(time.time() + 1))) + "\n")
+    need("re  not begun" in task("list"), "not now, and still named as interrupted")
+    write(notes / "marks.jsonl", "")
+    # what cannot be done leaves everything as it was
+    backlog, bad = private / "work" / "ideas" / "BACKLOG.md", private / "work" / "tasks" / "bad.md"
+    bad.write_bytes("# Task: bad\nState: in progress\nGr\u00fc\u00dfe\n".encode("cp1252"))
+    write(backlog, was := "- [todo] x (task: bad)\n")
+    need("no UTF-8 text" in task("close", "bad", code=2) and backlog.read_text(encoding="utf-8") == was, "refused, and its list line is gone")
+    bad.unlink()
+    write(private / "work" / "tasks" / "shut.md", closed := "# Task: shut\nState: done 2100-01-01 00:00:00 UTC\n")
+    p, real = tool.Project(str(r.d)), tool.add_claim
+
+    def full(*a, **k):
+        raise OSError("no space left")
+    tool.add_claim = full
+    try:
+        p.take("shut", "again")
+        need(False, "a claim that failed was no error")
+    except OSError:
+        pass
+    finally:
+        tool.add_claim = real
+    need((private / "work" / "tasks" / "shut.md").read_text(encoding="utf-8") == closed, "opened again without a claim")
+    replace, tool.os.replace = tool.os.replace, full
+    try:
+        tool.write_field(str(private / "work" / "tasks" / "shut.md"), "State", "x")
+        need(False, "a write that failed was no error")
+    except OSError:
+        pass
+    finally:
+        tool.os.replace = replace
+    need((private / "work" / "tasks" / "shut.md").read_text(encoding="utf-8") == closed and not list((private / "work" / "tasks").glob("*.tmp")), "a failed write harmed the file")
+    (private / "work" / "tasks" / "shut.md").unlink()
+    task("close", "re")
+    # another session took it while the landing was at work: its claim stays
+    with tool.record.turn(str(notes)):
+        tool.add_claim(str(notes), time.time(), "take", "far", sid="s9")
+    task("close", "far", code=1)
+    write(private / "work" / "tasks" / "far.md", "# Task: far\nState: done\n")
+    need("DONE: " in land('"far" (far) is finished', "--task", "far")[0] and lines("claims.jsonl")[-1]["e"] == "take" and "0 open tasks" in task("list"), "closed in private notes")
+    # taken again while the push was at work
+    write(private / "work" / "tasks" / "push.md", "# Task: push\nState: done\n")
+    topic("pushed", {"app.js": "seven\n"})
+    hook = far / "hooks" / "pre-receive"
+    claim = json.dumps({"v": 1, "t": "2100-01-01T00:00:00Z", "e": "take", "task": "push", "sid": "s9"})
+    write(hook, f"#!/bin/sh\ncat > /dev/null\necho '{claim}' >> '{(notes / 'claims.jsonl').as_posix()}'\n")
+    hook.chmod(0o755)
+    need("DONE" not in land("push was taken again while this ran", "--task", "push")[0], "told as done, and another session has it")
+    hook.unlink()
+    # one that took it between the last look and the note: the note bears the time the landing began
+    write(notes / "claims.jsonl", "")
+    write(private / "work" / "tasks" / "slow.md", "# Task: slow\nState: done\n")
+    topic("slow", {"app.js": "slow\n"})
+    hook = r.d / ".git" / "hooks" / "commit-msg"
+    write(hook, "#!/bin/sh\nsleep 3\n")
+    hook.chmod(0o755)
+    was = time.time()
+    land("DONE: ", "--task", "slow")
+    hook.unlink()
+    need(tool.record.seconds(lines("landed.jsonl")[-1]["t"]) < time.time() - 2.9 and tool.record.seconds(lines("landed.jsonl")[-1]["t"]) >= int(was), "the note bears a later time than the start")
+    # opened again by the user while the landing was at work
+    write(private / "work" / "tasks" / "late.md", "# Task: late\nState: done\n")
+    topic("late", {"app.js": "six\n"})
+    hook = r.d / ".git" / "hooks" / "commit-msg"
+    write(hook, f"#!/bin/sh\nprintf '# Task: late\\nState: in progress\\n' > '{(private / 'work' / 'tasks' / 'late.md').as_posix()}'\n")
+    hook.chmod(0o755)
+    seen = len(lines("landed.jsonl"))
+    need("DONE" not in land("late was opened again while this ran", "--task", "late")[0] and len(lines("landed.jsonl")) == seen, "closed though it was opened again")
+    # taken by another session in those minutes, while the file here goes on saying done
+    hook.unlink()
+    write(private / "work" / "tasks" / "late.md", "# Task: late\nState: done\n")
+    topic("taken", {"app.js": "eight\n"})
+    write(hook, f"#!/bin/sh\necho '{claim.replace('push', 'late')}' >> '{(notes / 'claims.jsonl').as_posix()}'\n")
+    hook.chmod(0o755)
+    for sid in ("s9", "s1"):   # another session, and the one that lands
+        need("DONE" not in land("late was opened again while this ran", "--task", "late")[0] and len(lines("landed.jsonl")) == seen
+             and (lines("claims.jsonl")[-1]["e"], lines("claims.jsonl")[-1]["sid"]) == ("take", sid), f"closed though {sid} took it")
+        if sid == "s9":
+            hook.unlink()
+            topic("taken2", {"app.js": "nine\n"})
+            write(notes / "claims.jsonl", "")
+            write(hook, f"#!/bin/sh\necho '{claim.replace('push', 'late').replace('s9', 's1')}' >> '{(notes / 'claims.jsonl').as_posix()}'\n")
+            hook.chmod(0o755)
+    hook.unlink()
+
+
 def check_land_checkout(tmp):
     """bin/land brings the folder that has main checked out to the pushed commit, or leaves it wholly as it is and says why."""
     r, far, log, planted, env = land_repo(tmp)
@@ -7508,6 +7776,7 @@ CHECKS = [
     ("brief", check_brief),
     ("run-checks", check_run_checks),
     ("land", check_land),
+    ("land-task", check_land_task),
     ("land-checkout", check_land_checkout),
     ("state-folder", check_state),
     ("state-tools", check_state_tools),
