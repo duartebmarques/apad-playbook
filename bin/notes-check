@@ -412,7 +412,7 @@ def new_notes(root, names, before, now):
     """[(name, text)] of each new section in these changed files with release notes, by the rule in the head (--changes). `before`
     and `now` give a file's text by its name, None or '' where there is none. Of the file's text only what stands above the
     section is blank, so section_of() gives that section, with its line in the file."""
-    patterns = files_of(root)
+    patterns = settings(root)[1]  # broken, it may name the very file that changed: told, not passed over
     names = [n for n in names if names_notes(n, patterns)]
     was = {n: [s for s in sections_of(before(n) or "") if has_text(s[2])] for n in names}
     texts = {n: now(n) or "" for n in names}

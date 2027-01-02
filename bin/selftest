@@ -7018,6 +7018,10 @@ def check_land_notes(tmp):
     r.put("agent/notes.json", "[]")
     r.commit()
     stops("the release notes cannot be checked: agent/notes.json must hold only")
+    r.ok("checkout", "-q", "-B", "own", "origin/main")   # no file with a usual name changed: the broken file may name this one
+    r.put("agent/notes.json", '{"files": ["^news/.*txt$"')
+    put("No fit note", "news/today.txt")
+    stops("the release notes cannot be checked: agent/notes.json cannot be read")
 
 
 def check_land_task(tmp):
