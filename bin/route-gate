@@ -81,10 +81,11 @@ agent/guards.json, of any repository) by an editor tool or a shell command -> as
 (see "Permissions written" below);
 VC2 the notes of a release (which files: bin/notes-check; none: no row acts) -> deny, each time: writing them by an editor tool or a
 command while this session or helper has not opened the guide agents/docs/skills/release-notes.md; a `git commit` that takes a new or
-changed newest section which bin/notes-check does not pass (passed: one with the subject `wip:`, a fixup or squash, the end of a
+changed section, by its --changes, which bin/notes-check does not pass (passed: one with the subject `wip:`, a fixup or squash, the end of a
 merge, a section that was there before); notes put on a release page (`gh release create|edit`, `gh api .../releases`) which it does
 not pass or nobody but the author judged. A commit needs no judge: bin/land asks for one, once for each landing. Not seen: a
-script that writes or commits them, notes written by the same command that commits them;
+script that writes or commits them, notes written by the same command that commits them, an option in a form that only git or gh
+can read: bin/land and the release's own `notes-check --judged` catch these;
 VC7 a file written into the folder commit-gate of a git folder, where bin/gate keeps the results of the self-test -> deny;
 VC7 skipping the git hooks on commit, push, pull, merge, rebase or am, and a `git config` that unsets core.hooksPath or
 sets it to nothing or /dev/null -> deny (passed: reading it, setting it to a folder, and `git -c core.hooksPath=` for

@@ -7,14 +7,16 @@ usage: python3 bin/notes-check <file> [--section "<heading>"] [--project DIR] [-
        python3 bin/notes-check --changes                          the check of what the next commit does to release notes
        python3 bin/notes-check --changes <commit>..<commit>       --judged for what this range does to them, as a landing asks
 <file>          a changelog, or a file with the notes of one release; `-`: standard input (named <file> in the output by --as)
---section       the `## ` heading to judge, with or without the marks (default: the newest, the first one in the file); a
-                file without such a heading is judged as a whole
+--section       the `## ` heading to judge, with or without the marks (default: the newest, the first one in the file with
+                text below it); a file without such a heading is judged as a whole
 --project DIR   the project whose agent/notes.json and record of stages count (default: that of the file, for `-` the
                 current folder)
 --words a,b     words of the team, beside those of agent/notes.json
 --as NAME       what the output calls the file
 --changes       of each file with release notes that differs between the two commits (none given: between HEAD and the index, what
-                `git commit` takes) the newest section, unless it stood there before, under another heading too, or is empty.
+                `git commit` takes) each section with new text: the first one of the file, and any other whose heading had no text
+                before, such as one below a heading that always stays empty. Not new: notes that only moved or got their
+                number, an older section that was mended, and the history below the newest notes of a file that is new itself.
                 Without a range no judge is asked for, so notes can grow commit by commit. bin/land asks it of the range it
                 lands by itself: one judge for a landing. Without a range it also serves a project's own commit hook.
 One line per finding: `<file>:<line> <rule>: <what was seen>. Instead: <what to write>.`, one per exception
@@ -93,7 +95,7 @@ class Unfit(Exception):
 
 
 def lines_of(text):
-    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
 def heads_of(rows):
@@ -106,21 +108,30 @@ def heads_of(rows):
     return heads
 
 
-def section_of(text, wanted=""):
-    """(the heading without its marks, its line, [(line, text)] of what stands below it); lines count from 1."""
+def sections_of(text):
+    """[(the heading without its marks, its line, [(line, text)] of what stands below it)]; lines count from 1. A text without
+    a heading is one section."""
     rows = lines_of(text)
     heads = heads_of(rows)
-    if not heads and not wanted:
-        return "", 1, list(enumerate(rows, 1))
-    name = re.sub(r"^##\s+", "", wanted).strip()
-    found = [i for i in heads if not name or rows[i][3:].strip() == name]
+    return [(rows[a][3:].strip(), a + 1, [(i + 1, rows[i]) for i in range(a + 1, b)]) for a, b in zip(heads, heads[1:] + [len(rows)])] \
+        or [("", 1, list(enumerate(rows, 1)))]
+
+
+def has_text(body):
+    return any(row.strip() for _, row in body)
+
+
+def section_of(text, wanted=""):
+    """The one of sections_of() with this heading; without one the newest: the first with text, else the first."""
+    every, name = sections_of(text), re.sub(r"^##\s+", "", wanted).strip()
+    if not name:
+        return next((s for s in every if has_text(s[2])), every[0])
+    found = [s for s in every if s[0] == name]
     if not found:
         raise Unfit(f"it has no section `## {name}`")
-    if name and len(found) > 1:
+    if len(found) > 1:
         raise Unfit(f"it has the section `## {name}` {len(found)} times")
-    at = found[0]
-    end = next((i for i in heads if i > at), len(rows))
-    return rows[at][3:].strip(), at + 1, [(i + 1, rows[i]) for i in range(at + 1, end)]
+    return found[0]
 
 
 def hash_of(body):
@@ -185,7 +196,16 @@ class Notes:
                 row = before + ("" if hidden else inside.split("-->", 1)[1])
             rows.append((n, row.rstrip()))
         seen, current, count, head_at, opening, last_entry = [], "", 0, self.first, False, 0
-        closing = None   # an entry that has to be the last of its section
+        closing = None   # an entry that has to be the last of its section, and the exceptions above it for that
+
+        def settle(followed=False):
+            """Ends the wait for what comes after that entry: only now it shows whether it is the last one."""
+            if closing:
+                mine, self.pending = self.pending, closing[3]
+                if followed:
+                    self.add(closing[0], "last-entry", f'"{closing[1]}" is not the last entry', f"put it at the end of {closing[2]}, or name the change")
+                self.close_exceptions()
+                self.pending = mine
 
         def close():
             most = RULES["orders"].get(current, count)
@@ -206,6 +226,7 @@ class Notes:
             head = re.match(r"#{1,6}\s+(.*?)\s*#*$", row)
             if head:
                 close()
+                settle()
                 closing = None
                 current, count, head_at, last_entry = self.heading(n, row, head.group(1), seen), 0, n, 0
             elif not current and not seen:
@@ -225,11 +246,15 @@ class Notes:
             else:
                 count += 1
                 last_entry = n
-                if closing:
-                    self.add(closing[0], "last-entry", f'"{closing[1]}" is not the last entry', f"put it at the end of {closing[2]}, or name the change")
+                settle(followed=True)
                 closing = self.entry(n, text, current)
+                if closing:
+                    held = [x for x in self.pending if x["rule"] == "last-entry"]
+                    self.pending = [x for x in self.pending if x not in held]
+                    closing += (held,)
             self.close_exceptions()
-        self.close_exceptions(True)
+        self.close_exceptions()
+        settle()
         close()
         if not opening:
             self.add(self.first, "opening", "the notes have no opening", "begin with one line that says what is worth updating for")
@@ -324,7 +349,7 @@ class Notes:
         else:
             self.pending.append({"line": n, "rule": rule, "reason": reason, "used": False})
 
-    def close_exceptions(self, at_end=False):
+    def close_exceptions(self):
         """An exception holds for the line after it alone."""
         self.found += [{"line": x["line"], "rule": "exception", "seen": f"it allows {x['rule']}, and the line after it needs no such exception",
                         "instead": "remove it"} for x in self.pending if not x["used"]]
@@ -386,20 +411,22 @@ def is_notes(path):
 
 
 def new_notes(root, names, before, now):
-    """[(name, text)] of those of these changed files whose newest release notes are new. `before` and `now` give a file's text
-    by its name, None or '' where there is none. Notes that only moved or got another heading are not new."""
+    """[(name, text)] of each new section in these changed files with release notes, by the rule in the head (--changes). `before`
+    and `now` give a file's text by its name, None or '' where there is none. Of the file's text only what stands above the
+    section is blank, so section_of() gives that section, with its line in the file."""
     patterns = files_of(root)
-    names, known, found = [n for n in names if names_notes(n, patterns)], set(), []
-    for n in names:
-        rows = lines_of(before(n) or "")
-        heads = heads_of(rows)
-        for part in [rows[a + 1:b] for a, b in zip(heads, heads[1:] + [len(rows)])] or [rows]:
-            known.add(hash_of(list(enumerate(part))))
-    for n in names:
-        text = now(n) or ""
-        body = section_of(text)[2]
-        if any(row.strip() for _, row in body) and hash_of(body) not in known:
-            found.append((n, text))
+    names = [n for n in names if names_notes(n, patterns)]
+    was = {n: [s for s in sections_of(before(n) or "") if has_text(s[2])] for n in names}
+    texts = {n: now(n) or "" for n in names}
+    known = {hash_of(body) for every in was.values() for _, _, body in every}
+    gone = {heading for n in names if not texts[n] for heading, _, _ in was[n]}   # a file that moved takes its headings along
+    found = []
+    for n, text in texts.items():
+        stood, rows = {heading for heading, _, _ in was[n]} or gone, lines_of(text)
+        newest = section_of(text)[1]
+        for i, (heading, line, body) in enumerate(sections_of(text)):
+            if has_text(body) and hash_of(body) not in known and (not i or (heading not in stood if stood else line == newest)):
+                found.append((n, "\n" * (line - 1) + "\n".join(rows[line - 1:])))
     return found
 
 

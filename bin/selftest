@@ -19,7 +19,8 @@ It works only in temporary folders, opens no window and changes nothing outside 
   and the hook: block, override, `take -- cmd` and chained commands blocked, stop tools allowed;
   bin/notes-check: each rule refuses its line and names it, good notes pass, an exception with a reason lifts one rule on
   one line and is printed, --judged asks for a product helper that was started with this text's hash and passed it,
-  --changes for the same of what a range of commits does to release notes, for the check alone of what the next commit does; and bin/route-gate refuses each write of release notes until
+  --changes for the same of what a range of commits does to release notes, for the check alone of what the next commit does, each new section of them wherever it stands;
+  and bin/route-gate refuses each write of release notes until
   the guide was opened, for each helper apart, each commit with notes that do not pass the check, each release page with notes nobody judged too, never a read, a copy,
   another commit, an unfinished one or notes that were there before;
   bin/route-gate: a routed step is held back once naming its route file, never twice, never after the file was
@@ -1353,7 +1354,23 @@ def check_notes_check(tmp):
         need(got == want, f"an exception for {rule} ({why!r}): {got}")
     got = [r for _, r in found(good.replace(after, allow.format("missing", "there is nothing to do")))[0]]
     need("missing" in got, f"an exception lifted the missing section: {got}")
+    # the last entry is seen only at the one after it: its exception counts there, and for it alone
+    last, more = "- **Also:** smaller fixes.\n", "- **Export:** works with spaces.\n"
+    lifted = allow.format("last-entry", "it has to stand here") + last
+    for new, want in ((lifted + more, []), (last + lifted.split("\n")[0] + "\n" + more, ["exception", "last-entry"]), (lifted, ["exception"]),
+                      (lifted + more + lifted.split("\n")[0] + "\n" + more.replace("Export", "Print"), ["exception"])):
+        text = good.replace(last, new)
+        got, notes = found(text)
+        need(sorted(r for _, r in got) == want and [x["line"] for x in notes.allowed] == ([text.split("\n").index(last.strip()) + 1] if lifted + more in text else []),
+             f"an exception for last-entry in {new!r}: {got}, allowed {notes.allowed}")
+    # a byte order mark is no part of the text, read from a file or from git
+    for text in (good, good.split("## Next\n")[1].split("## 1.0.0")[0], good[good.index("## Next"):]):
+        write(f, "\ufeff" + text)
+        mark = mod.hash_of(mod.section_of("\ufeff" + text)[2])
+        need(notes_check("--hash", f) == (0, mark + "\n") and mark == mod.hash_of(mod.section_of(text)[2]), f"a byte order mark gives another hash for {text[:20]!r}")
     # which section, and what cannot be judged
+    write(f, good.replace("## Next", "## Unreleased\n\n## Next"))
+    need(notes_check("--hash", f, "--section", "Next") == notes_check("--hash", f), "an empty heading on top is judged, not the notes below it")
     write(f, good)
     old = good.split("\n").index("## 1.0.0") + 1
     rc, out = notes_check(f, "--section", "## 1.0.0")
@@ -1362,6 +1379,38 @@ def check_notes_check(tmp):
     for args in ((f,), (tmp / "none.md",), (f, "--section", "9.9"), (f, "--nope"), (), ("--hash", "--judged", f)):
         rc, out = notes_check(*args)
         need(rc == 2 and out.startswith("notes-check: ERROR — ") and out.count("\n") == 1, f"{args}: exit {rc}, {out!r}")
+
+
+def check_notes_new(tmp):
+    """Which sections count as new notes: each with text that was not there before, wherever it stands; not a moved, renumbered or older one."""
+    mod = load_module("notes-check")
+    top, idle, old = "# Changelog\n\n", "## [Unreleased]\n\n", "## 1.0.0\n- anything at all\n"
+    one, two, typo = "## 1.1.0\nShared folders.\n\n", "## 1.2.0\nA faster start.\n\n", old.replace("anything", "something")
+    log, was = "CHANGELOG.md", top + idle + old
+    for before, now, want in (
+            (was, top + idle + one + old, ["1.1.0"]), (top + old, top + idle + one + old, ["1.1.0"]), (was, top + idle + two + one + old, ["1.2.0", "1.1.0"]),
+            (was, top + one + old, ["1.1.0"]), ("\ufeff" + old, "\ufeff" + one + old, ["1.1.0"]),
+            (was, top + idle + "Shared folders.\n\n" + typo, ["[Unreleased]"]),   # an older section may be mended
+            (top + idle + "Shared folders.\n\n" + old, top + idle + one + old, []),   # the notes got their number
+            (top + idle + "Shared folders.\n\n" + old, top + idle + one.replace("folders", "files") + old, ["1.1.0"]),
+            (top + idle + "Shared folders.\n\n" + old, top + idle + "A faster start.\n\n" + one + old, ["[Unreleased]"]),
+            (was, was, []), (was, top + idle + typo, []), (top + old, was, []), (was, top + old, []), (was, top + idle, []), (was, "", []),
+            ("Shared folders.\n", "Shared files.\n", [""]), (top + one + old, top + one.replace("folders", "files") + old, ["1.1.0"])):
+        got = mod.new_notes(str(tmp), [log], {log: before}.get, {log: now}.get)
+        need([mod.section_of(text)[0] for _, text in got] == want, f"{before!r} to {now!r}: {got}, not {want}")
+        for name, text in got:
+            heading, line, body = mod.section_of(text)
+            need(name == log and (not heading or mod.lines_of(now)[line - 1] == "## " + heading) and all(mod.lines_of(now)[n - 1] == row for n, row in body),
+                 f"the lines of {heading!r} are not those of the file: {got}")
+    # a first changelog brings its history along: its newest notes alone are new
+    got = mod.new_notes(str(tmp), [log], {}.get, {log: top + idle + one + old}.get)
+    need([mod.section_of(text)[0] for _, text in got] == ["1.1.0"], f"a first changelog: {got}")
+    # a file that moved keeps its older sections, mended or not; the headings of another file say nothing
+    moved, other = "docs/CHANGELOG.md", "docs/RELEASE_NOTES.md"
+    got = mod.new_notes(str(tmp), [log, moved], {log: top + idle + old}.get, {moved: top + idle + typo}.get)
+    need(got == [], f"a moved file with an older section mended: {got}")
+    got = mod.new_notes(str(tmp), [log, other], {log: top + one, other: was}.get, {log: top + one + "\n", other: top + idle + one.replace("folders", "files") + old}.get)
+    need([name for name, _ in got] == [other], f"two files with the same heading: {got}")
 
 
 def check_notes_judged(tmp):
@@ -1470,6 +1519,8 @@ def check_notes_commit(tmp):
     git("add", "-A")
     refused(shape, "git commit -m 'feat: two'")
     passes("git commit -m x -- app.py")   # git then leaves the index aside
+    refused(shape, "git commit -i app.py -m 'feat: two'", "git commit --include -m x app.py", "git commit -vi -m x -- app.py")   # and here it does not
+    passes("git commit -m x -o app.py", "git commit -m 'why -i is late' app.py")
     # an unfinished commit gets its real subject: the notes in it are looked at again
     git("commit", "-q", "-m", "wip: two")
     passes("git commit -m 'feat: three'", "git commit --amend --no-edit")
@@ -1498,6 +1549,11 @@ def check_notes_commit(tmp):
         write(log, text)
         passes("git commit -am x")
     need(notes_check("--changes", "HEAD^..HEAD", cwd=r.d)[0] == 1, "--changes passed notes without a judge")
+    # below an empty heading that always stands there
+    write(log, wrong.replace("## Next", "## Unreleased\n\n## 1.1.0"))
+    at = f":{wrong.split(chr(10)).index('- No summary here.') + 3} shape: "
+    refused(at, "git commit -am x")
+    refused(" --section 1.1.0` says OK", "git commit -am x")
     for args in (("--changes", "HEAD"), ("--changes", "a..b"), ("--changes", "--judged"), ("--changes", "..HEAD"), ("--changes", "--json", "HEAD^..HEAD")):
         rc, out = notes_check(*args, cwd=r.d)
         need(rc == 2 and "error" in out.lower(), f"{args}: exit {rc}, {out!r}")
@@ -1520,13 +1576,14 @@ def check_notes_commit(tmp):
     write(r.d / "body.json", json.dumps({"body": "- No summary here."}))
     write(r.d / "flag.json", json.dumps({"draft": False}))
     refused(unjudged, "gh release create v1 --notes-file n.md", "gh release edit v1 -F n.md", "gh -R o/r release edit v1 --notes-file=n.md", "gh release create v1 -Fn.md --title x",
+            "gh release create v1 -dF n.md", "gh release create v1 -pFn.md", "gh release create v1 -dpF=n.md", "gh api -X PATCH repos/o/r/releases/5 -iF body=@n.md",
             "gh api -X PATCH repos/o/r/releases/5 -F body=@n.md")
-    refused("opening: ", "gh release create v1 -F bad.md", "gh release create v1 --notes 'some words'", "gh release edit v1 -n 'some words'", "gh api -X PATCH repos/o/r/releases/5 -f body='some words'",
+    refused("opening: ", "gh release create v1 -F bad.md", "gh release create v1 --notes 'some words'", "gh release create v1 -pn 'some words'", "gh release edit v1 -n 'some words'", "gh api -X PATCH repos/o/r/releases/5 -f body='some words'",
             "gh api repos/o/r/releases/5 --method PATCH --input body.json")
     unread = "cannot be read before it runs"
     refused(unread, "gh release create v1 --generate-notes", 'gh release create v1 --notes "$(cat n.md)"', 'gh release create v1 --notes "$NOTES"', "gh release create v1 -F none.md", "cat n.md | gh release create v1 -F -",
             "gh release create v1 --notes-from-tag", "gh api repos/o/r/releases --input -")
-    passes("gh release view v1", "gh release create v1 --draft", "gh release edit v1 --draft=false", "gh release create v1 --notes ''", "gh release upload v1 n.md", "gh api repos/o/r/releases/latest",
+    passes("gh release view v1", "gh release create v1 --draft", "gh release create v1 -d", "gh release create v1 -dp -t n.md", "gh release create v1 -dt 'Fn.md'", "gh release edit v1 --draft=false", "gh release create v1 --notes ''", "gh release upload v1 n.md", "gh api repos/o/r/releases/latest",
            "gh api repos/o/r/releases --input flag.json", "gh api repos/o/r/issues/5 -f body='some words'", "gh issue create --body 'some words' -F n.md", "gh release list", "gh release download v1 -p '*.zip'",
            "echo gh release create v1 --notes x", "gh pr create --title 'gh release edit --notes'", "git commit -m 'gh release create v1 --notes x' -- app.py")
     judge("j2", 20, GOOD_NOTES)
@@ -6986,6 +7043,9 @@ def check_land_notes(tmp):
     r.ok("checkout", "-q", "-B", "number", "origin/main")
     put(more.replace("## Next", "## 1.1.0"))
     passes("--dry-run")
+    r.ok("checkout", "-q", "-B", "below", "origin/main")
+    put(more.replace("## Next", "## Unreleased\n\n## 1.2.0\nA new line.\n\n## 1.1.0"))
+    stops("  CHANGELOG.md:5 ", "the release notes in CHANGELOG.md do not pass the check: ")
     r.ok("checkout", "-q", "-B", "moved", "origin/main")
     (r.d / "docs").mkdir()
     r.ok("mv", "CHANGELOG.md", "docs/CHANGELOG.md")
@@ -8469,6 +8529,7 @@ CHECKS = [
     ("turn-end", check_turn_end),
     ("notes-route", check_notes_route),
     ("notes-check", check_notes_check),
+    ("notes-new", check_notes_new),
     ("notes-judged", check_notes_judged),
     ("notes-commit", check_notes_commit),
     ("wait-guard", check_wait_guard),

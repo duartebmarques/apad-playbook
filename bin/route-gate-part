@@ -151,8 +151,9 @@ def unfit(found, root, judge, more=""):
         except notes.Unfit as e:
             return {"seen": f"the release notes in {name} cannot be checked: {e}", "instead": "mend that first"}
         if seen:
+            section = f" --section {gate.quoted(heading)}" if (heading := notes.section_of(text)[0]) else ""
             way = f"have a new helper of the role product judge exactly this text, by {say(notes.JUDGING)}" if seen[0]["rule"] == "judge" else \
-                f"write them by {say(gate.NOTES_GUIDE)} until `{gate.interpreter()} {tool} {name if ' ' not in name else '<file>'}` says OK" + (", then have them judged" if judge else "")
+                f"write them by {say(gate.NOTES_GUIDE)} until `{gate.interpreter()} {tool} {name if ' ' not in name else '<file>'}{section}` says OK" + (", then have them judged" if judge else "")
             return {"seen": f"{name}:{seen[0]['line']} {seen[0]['rule']}: {' '.join(seen[0]['seen'].split())}" + (f" ({len(seen) - 1} more)" if len(seen) > 1 else ""),
                     "instead": way + more}
     return False
@@ -200,7 +201,10 @@ def commits_notes(ln, lines, control, cwd, cmd):
                 got.append(gate.absolute(folder, w))
         return got
     everything = r"-[eiopqsvz]*a|--all$"
-    only = named(ln.words[2:], r"(?!)", d)   # the commit then takes these from the folder, and nothing else from the index
+    only = named(ln.words[2:], r"(?!)", d)   # the commit then takes these from the folder, and nothing else from the index,
+    before_paths = ln.words[2:ln.words.index("--") if "--" in ln.words else None]
+    if any(re.match(r"-[aenopqsvz]*i|--inc(lude)?$", w) for w in before_paths):
+        only = []                            # but with --include all of it
     added = [x for x in lines[:lines.index(ln)] if x.words[:2] == ["git", "add"]]
     work = only or named(ln.words[2:], everything, d) + [p for x in added for p in named(x.words[2:], r"-[nvfi]*[Au]|--(all|update)$", gate.folder_of(x, lines, control, cwd) or d)]
 
@@ -237,10 +241,11 @@ def publishes_notes(ln, lines, control, cwd):
     d, i = gate.folder_of(ln, lines, control, cwd), 0
     while i < len(words):
         w, i = words[i], i + 1
-        m = re.match(r"(--[\w-]+)(?:(=)(.*))?$|(-[a-zA-Z])(=?)(.*)$", w, re.S)
+        # -d, -p and, of `gh api`, -i take no value, so they may stand before the letter that does: -dF <file>
+        m = re.match(r"(--[\w-]+)(?:(=)(.*))?$|-[dpi]*([a-zA-Z])(=?)(.*)$", w, re.S)
         if not m:
             continue
-        name, value, told = m[1] or m[4], m[3] if m[1] else m[6], bool(m[2] or m[6])
+        name, value, told = m[1] or "-" + m[4], m[3] if m[1] else m[6], bool(m[2] or m[6])
         if name not in (("-f", "-F", "--field", "--raw-field", "--input") if api else ("-n", "-F", "--notes", "--notes-file")):
             found += [None] if name in ("--generate-notes", "--notes-from-tag") and value != "false" and not api else []
             continue

@@ -482,11 +482,11 @@ def notes_pass(repo, span):
     if not bad:
         return
     say("\n".join("  " + line for name, notes in bad for line in tool.told(name, notes)))
-    wrong = [name for name, notes in bad if any(f["rule"] != "judge" for f in notes.found)]
+    wrong = list(dict.fromkeys(name for name, notes in bad if any(f["rule"] != "judge" for f in notes.found)))
     if wrong:
         raise Stop(f"the release notes in {', '.join(wrong)} do not pass the check: write them by {BIN.parent / tool.GUIDE}, commit, "
                    f"have them judged by {BIN.parent / tool.JUDGING}, and land again")
-    raise Stop(f"no judge passed the release notes in {', '.join(name for name, _ in bad)}: have a new helper of the role product judge them "
+    raise Stop(f"no judge passed the release notes in {', '.join(dict.fromkeys(name for name, _ in bad))}: have a new helper of the role product judge them "
                f"by {BIN.parent / tool.JUDGING}, after you mended and committed what an earlier one said against them, and land again")
 
 
