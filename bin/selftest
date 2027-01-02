@@ -4605,6 +4605,13 @@ def check_strays(tmp):
                 ("a root that is an interpreter", 10, [(30, mine)],
                  [reaper, [10, 5, "node", now - 9000, "node"], tool, [30, 5, "serve", now - 5, "serve", 10], [31, 30, "node", now - 5, "node"]]),
                 ("the root is another user's", 10, [(30, mine)], [reaper, tool, [30, 5, "adb", now - 5, "adb", 10]]),
+                ("a crash handler, its browser runs", 10, [], [reaper, session, tool, test, [70, 60, "chrome", now - 302, "chrome", 10],
+                                                              [30, 5, "chrome_crashpad", now - 301, "x", 10], [31, 5, "chrome_crashpad", now - 301, "x", 10]]),
+                ("a crash handler, its browser gone", 10, [(30, mine)], [reaper, session, tool, test, [30, 5, "chrome_crashpad", now - 301, "x", 10]]),
+                ("a crash handler beside a later browser", 10, [(30, mine)],
+                 [reaper, session, tool, test, [70, 60, "chrome", now - 200, "chrome", 10], [30, 5, "chrome_crashpad", now - 301, "x", 10]]),
+                ("a crash handler beside another session's browser", 10, [(30, mine)],
+                 [reaper, session, tool, test, [70, 60, "chrome", now - 302, "chrome", 40], [30, 5, "chrome_crashpad", now - 301, "x", 10]]),
                 # the seventh value: the process it says it ends with
                 ("a guard, its test runs", 10, [], [reaper, session, tool, test, [30, 5, "sh", now - 800, "sh", 10, 60], [31, 30, "sleep", now - 700, "sleep", 10, 60]]),
                 ("a guard as old as its test", 10, [], [reaper, session, tool, test, [30, 5, "sh", now - 900, "sh", 10, 60]]),

@@ -41,6 +41,8 @@ name of this session's root (unless that is an interpreter such as node, which m
 A process started with PLAYBOOK_ENDS_WITH=<pid> in its environment, such as a test's guard, is left out in any scope while
 that process runs. It is listed as ever once that is gone or its id belongs to a process that started later, and when the id is
 its own or a harness's (the session's root, what that runs under, one named in CLAUDE_PID). Linux only: see the next lines.
+A browser's crash handler cuts itself loose at the browser's start and ends with it. It is left out while a browser that started
+at most 5 seconds before it, under the same CLAUDE_PID, still runs and is not itself left behind.
 On Windows no environment can be read: only servers of the tools in SELF_STARTING are listed, whatever their age, as
 `detached server, session unknown`; it may be another session's or the user's own.
 Still not seen: on Linux a daemon started with a cleaned environment, by a harness that sets no CLAUDE_PID, or through
@@ -74,6 +76,8 @@ WRAPPERS = SHELLS | {"timeout", "env", "nohup", "nice", "stdbuf", "setsid", "tim
 SYSTEM_ROOTS = {"systemd", "init", "launchd", "explorer", "services", "wininit", "sshd", "login"}
 LOOP_RE = re.compile(r"(?<![\w-])(while|until)\s+(.*?)(?:;|\n)\s*do(?![\w-])", re.S)
 # tools whose ordinary commands start a server that detaches itself: program name -> the argument only that server has
+HANDLER = "chrome_crashpad"   # Linux cuts a program's name to 15 characters
+BROWSER = re.compile(r"chrom|headless|msedge|brave|electron")
 SELF_STARTING = {"adb": "fork-server"}
 DETACHED, LEFT, UNKNOWN = "detached from this session", "left by an ended session", "detached server, session unknown"
 SERVERS = (DETACHED, LEFT, UNKNOWN)  # the tags bin/route-gate looks at when a turn ends
@@ -365,8 +369,13 @@ def strays(procs, root, min_age_s, me, now, system, in_temp, servers, owner, end
     def guards(p):
         other = ends_with(p)
         return other in procs and other != p and other not in live | above and procs[other][2] <= procs[p][2]
+
+    def handles(p):   # a crash handler whose browser lives
+        return base(procs[p][1]).startswith(HANDLER) and any(
+            BROWSER.search(base(v[1])) and not base(v[1]).startswith(HANDLER) and 0 <= procs[p][2] - v[2] <= 5 and owner(b) == owner(p) and not found.get(b)
+            for b, v in procs.items())
     rows = [(p, now - procs[p][2], tag) for p, tag in found.items()
-            if (p in any_age or now - procs[p][2] >= min_age_s) and not guards(p)]
+            if (p in any_age or now - procs[p][2] >= min_age_s) and not guards(p) and not handles(p)]
     return scope, sorted(rows, key=lambda r: -r[1])
 
 
