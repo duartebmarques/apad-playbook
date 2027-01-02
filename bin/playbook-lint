@@ -56,7 +56,7 @@ VENDOR_END = "# playbook-lint: vendor names end"
 BUDGETS = {  # path: (max lines or None, max bytes or None); files every session loads, and other fixed files
     "CORE.md": (66, 9000),
     "README.md": (30, 3000),   # for people; agents read CORE.md
-    "CONTRIBUTING.md": (None, 4096),   # read only by a session that changes the playbook
+    "CONTRIBUTING.md": (None, 4608),   # read only by a session that changes the playbook: its own commit raised it (read per change, rarely)
     "CLAUDE.md": (4, 300),
     "templates/README.md": (None, 4096),   # read by a stamper's author, on demand
     "templates/project/CLAUDE.md": (4, None),
