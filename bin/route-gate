@@ -94,6 +94,14 @@ for the project (default: $CLAUDE_PROJECT_DIR, else that of the current folder) 
 and is kept outside git: one small file in the folder unattended beside the state folder below. Exit 0 with one line
 saying the end and the project; 2 = a time that is unreadable or past, or a bad folder. `--rows` and the session line of
 bin/breaches say it too.
+That file is a contract with a host, a program that starts sessions and may write, read and remove it itself; change its
+place, name or fields only together with the hosts. Place: <data>/agentic-pipeline-playbook/unattended/<name>.json, <data>
+being $XDG_STATE_HOME, else .local/state in the home folder (Windows: %LOCALAPPDATA%, else AppData/Local there). Name: the first 40 hex digits of
+the SHA-256 of a path in UTF-8: the project's git folder, for a worktree the one it shares (`commondir`), without git the
+folder itself; links followed, then as Python's os.path.normcase gives it on that system (Windows: small letters,
+backslashes). Content: a JSON object in UTF-8 without a byte order mark; `until` = the end in seconds since 1970, or null
+for no end; `project` = the folder, for people only; any other field is ignored. No file, an end that is past, or a file that
+cannot be read so: somebody is there. Write it beside its place and rename it, so that nobody reads half of it.
 Permissions written: an editor tool is judged by the text that is new in the file, a shell command that writes such a
 file by the words anywhere in it and by the files it reads with cat, head, tail or `git show <commit>:<file>`, a copy
 (also `git checkout <commit> -- <file>`) by the text of its source too. A
@@ -1454,7 +1462,7 @@ def guard(call, hits, root):
     if until:
         hits = [dict(r, action="deny", why=f"{r['why'].rstrip('.')}, and nobody is there to answer until {until}",
                      instead="leave this step, do not reach the same effect another way, go on with the "
-                             f"rest and name it in your report; only when the user is here and asks for it now, run `{part().ending(root)}` first")
+                             f"rest and name it in your report; only when the user is here and asks for it now, the user ends this in the program that set it, or you run `{part().ending(root)}` first")
                 if r["action"] == "ask" else r for r in hits]
     row = hits[0]
     actions = {}

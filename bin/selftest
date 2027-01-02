@@ -2778,6 +2778,28 @@ def check_guard_unattended(tmp):
         write(file, text)
         holds(proj, False)
     file.unlink()
+    # the file is a contract with a host (bin/route-gate, "Unattended"): spelled out here, not asked of the tool
+    import hashlib
+    def by_hand(folder):
+        key = os.path.normcase(os.path.realpath(folder))
+        return Path(env["XDG_STATE_HOME"]) / "agentic-pipeline-playbook" / "unattended" / (hashlib.sha256(key.encode("utf-8")).hexdigest()[:40] + ".json")
+    need(by_hand(proj / ".git") == file, f"the file's place or name changed: {file}, not {by_hand(proj / '.git')}")
+    timed, soon = end, int(time.time()) + 7200
+    for until, end in ((soon, time.strftime("%Y-%m-%d %H:%M", time.localtime(soon))), (soon + 0.5, time.strftime("%Y-%m-%d %H:%M", time.localtime(soon))), (None, "it is ended")):
+        write(file, json.dumps({"until": until, "project": "anything", "by": "a host", "later": {"more": [1]}}))
+        holds(proj, True)
+        holds(tree, True)
+        holds(other, False)
+    need(mode("--attended", tree)[0] == 0 and not file.exists(), "--attended leaves a host's file")
+    for args, until in ((["--unattended", timed, tree], time.mktime(time.strptime(timed, "%Y-%m-%dT%H:%M"))), (["--unattended", proj], None)):
+        need(mode(*args)[0] == 0, f"{args} failed")
+        got = json.loads(file.read_bytes().decode("utf-8"))
+        need(got["until"] == until and isinstance(got["project"], str), f"{args} writes another form: {got}")
+    file.unlink()
+    write(by_hand(bare), json.dumps({"until": None}))
+    need(said("git push --force origin topic", bare).startswith("deny Refused (CO6 force-push)"), "a host's file for a folder without git does not count")
+    by_hand(bare).unlink()
+    end = timed
     # without a time it holds until --attended, and says so everywhere
     timed, end = end, "it is ended"
     for args, more in ((["--unattended"], {"CLAUDE_PROJECT_DIR": str(tree)}), (["--unattended", proj], {})):
