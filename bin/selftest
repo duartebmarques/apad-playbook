@@ -1376,8 +1376,8 @@ def check_guard_rows(tmp):
     """Each generic guard row of bin/route-gate: hits and near misses, the form of its message, every call."""
     gate = load_module("route-gate")
     names = {r["name"] for r in gate.ROWS}
-    tested = {n for n, _, _ in GUARD_CASES} | {"self-matching wait", "stop by name", "integration branch", "new permission", "moved plan"}
-    # the last ones: wait-guard, guard-branches, guard-grants, moved-plan
+    tested = {n for n, _, _ in GUARD_CASES} | {"self-matching wait", "stop by name", "integration branch", "new permission", "moved plan", "gate record"}
+    # the last ones: wait-guard, guard-branches, guard-grants, moved-plan, gate-commits
     need(names == tested, f"rows without cases, or cases without a row: {sorted(names ^ tested)}")
     for cases, ps in ((GUARD_CASES, False), (GUARD_CASES_PS, True)):
         for name, hit, miss in cases:
@@ -2893,7 +2893,7 @@ def check_guard_stateless(tmp):
     commands = {"integration branch": "git push -f origin main", "force-push": "git push -f origin topic", "remote deletion": "git push origin :topic", "local branch": "git branch -D $b",
                 "history rewrite": "git filter-branch --all", "unread push": "$(" * 99 + "git push", "new permission": "echo '- allowed: x' >> agent/RULES.md",
                 "git hooks": "git commit --no-verify", "git hooks path": "git config core.hooksPath /dev/null", "commit gate": "git config gate.allow x", "self-matching wait": "pgrep -f foo",
-                "stop by name": "pkill -f foo", "moved plan": "echo x > agent/tasks/x.md", "Committed": "git bisect start", **{a: f"run-{a}" for a in ("deny", "ask", "note")}}
+                "stop by name": "pkill -f foo", "moved plan": "echo x > agent/tasks/x.md", "gate record": "echo x > .git/commit-gate/results", "Committed": "git bisect start", **{a: f"run-{a}" for a in ("deny", "ask", "note")}}
     want = dict({r["name"]: r["action"] for r in load_module("route-gate").ROWS}, Committed="ask", deny="deny", ask="ask", note="note")
     need(set(want) == set(commands), f"rows without a command here: {sorted(set(want) ^ set(commands))}")
     write(tmp / "file", "no folder")
@@ -2957,7 +2957,7 @@ def check_breaches(tmp):
     need(py("route-gate", "--install", proj, env=env)[0] == 0, "--install failed")
     write(proj / "agent" / "guards.json", json.dumps({"rows": [guard_row(id="P7")]}))
     rc, out, _ = py("breaches", "line", cwd=proj, env=env)
-    need(out.startswith("guards: on (15 rows);") and "needs a mechanism" not in out, f"line with the hook and a row for P7: {out!r}")
+    need(out.startswith("guards: on (16 rows);") and "needs a mechanism" not in out, f"line with the hook and a row for P7: {out!r}")
     write(proj / "agent" / "guards.json", "{")
     rc, out, _ = py("breaches", "line", cwd=proj, env=env)
     need("agent/guards.json broken" in out and "needs a mechanism: P7 2" in out, f"line with a broken file: {out!r}")
@@ -4140,8 +4140,13 @@ def check_task(tmp):
         (tree / "agent" / "tasks" / "joined (from tablet).md").unlink()
         (tasks / "joined.md").unlink()
         for log, last in (("- 2100-01-02 10:00 a\n- 2100-01-02 b\n", "2100-01-02 b"), ("- 2100-01-02 b\n- 2100-01-02 a\n- 2100-01-01 c\n", "2100-01-02 b"),
-                          ("- 2100-01-02 11:00 b\n- 2100-01-02 10:00 a\n", "2100-01-02 11:00 b")):
+                          ("- 2100-01-02 11:00 b\n- 2100-01-02 10:00 a\n", "2100-01-02 11:00 b"),
+                          ("- 2100-01-02 a\n\n## Later\n- 2100-01-03 x\n", "2100-01-02 a"), ("- 2100-01-02 a\n\nDone-when:\n- 2100-01-03 x\n", "2100-01-02 a")):
             need(tool.task_in(str(write(tasks / "said.md", "# Task: said\n\nLog:\n" + log) or tasks / "said.md"))["said"] == last, f"the last Log line of {log!r}")
+        for text, last in (("Done-when:\n- 2100-01-03 x\n", ""), ("## Log\n### 2100-01-02 a\nx\n### Notes\n- 2100-01-01 b\n## Later\n- 2100-01-03 x\n", "2100-01-02 a"),
+                           ("Log:\n## 2100-01-02 a\n## Later\n- 2100-01-03 x\n", "2100-01-02 a"), ("Done-when:\n- 2100-01-03 x\n\n## Log (newest first)\n- 2100-01-02 a\n", "2100-01-02 a")):
+            write(tasks / "said.md", "# Task: said\n\n" + text)
+            need(tool.task_in(str(tasks / "said.md"))["said"] == last, f"the last Log line of {text!r}")
         (tasks / "said.md").unlink()
         need(say("b2", "take", "both")[0] == 0, "take here failed")   # taken over from here: the file there goes on to count, from each side
         for at in (proj, tree):
@@ -7188,6 +7193,24 @@ def check_gate_commits(tmp):
     r.ok("commit", "-qam", "x")
     r.ok("push", "-q", "origin", "main")
     r.ok("push", "-q", "origin", "main:master", "main:refs/heads/new", ":unfinished-a")  # new there, and a deletion
+    # unfinished by its own subject: not as the newest commit of main, though its code passed
+    for subject, code in (("wip: three", 1), ("WIP: three", 1), ("fix(wip): three", 0)):
+        r.ok("commit", "-q", "--allow-empty", "-m", subject)
+        rc, out = r.git("push", "-q", "--dry-run", "origin", "main")
+        need((rc != 0) == bool(code) and (not code or f'main would end with the unfinished commit "{subject}"' in out), f"push of {subject!r}: {rc} {out}")
+        need(r.git("push", "-q", "--dry-run", "origin", "main:refs/heads/topic")[0] == 0, "an unfinished commit cannot be saved on another branch")
+    r.ok("push", "-q", "origin", "main")   # two of them lie below a finished one
+    guard = load_module("route-gate")
+    (tmp / "commit-gate" / ".git").mkdir(parents=True)   # a project of that name
+    write(tmp / "commit-gate" / ".git" / "HEAD", "ref: refs/heads/main\n")
+    for tool, inp, hit in (("Write", {"file_path": str(r.d / ".git" / "commit-gate" / "results"), "content": "1\tpass"}, 1), ("Bash", {"command": "echo x >> .git/commit-gate/results"}, 1),
+                           ("Bash", {"command": "cp x .git/commit-gate/results"}, 1), ("Bash", {"command": "cd .git/commit-gate && echo x | tee results"}, 1),
+                           ("Bash", {"command": 'echo x >> "$(git rev-parse --git-common-dir)/commit-gate/results"'}, 1),
+                           ("Write", {"file_path": str(tmp / "commit-gate" / ".git" / "commit-gate" / "results"), "content": "x"}, 1),
+                           ("Bash", {"command": "cat .git/commit-gate/results"}, 0), ("Bash", {"command": "cp .git/commit-gate/results /tmp/x"}, 0),
+                           ("Write", {"file_path": str(r.d / "commit-gate" / "a.js"), "content": "x"}, 0)):
+        got = [x["name"] for x in guard.find_hits(tool, inp, str(r.d))[0]]
+        need(("gate record" in got) == bool(hit), f"{inp}: {got}")
     # a pull still only moves main forward, and makes no commit of its own
     r.ok("clone", "-q", (tmp / "far.git").as_posix(), str(tmp / "other"), cwd=tmp)
     write(tmp / "other" / "far.md", "x\n")

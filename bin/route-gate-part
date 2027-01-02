@@ -128,6 +128,12 @@ def moved_plan(files, content):
     return False
 
 
+def gate_record(files):
+    """Is one of them in the folder in which bin/gate keeps the results of the self-test? One below a `$` counts."""
+    above = [m[1] for m in (re.match(r"(?i)(.*)/commit-gate/.", f) for f in files) if m]
+    return any("$" in a or os.path.isfile(a + "/HEAD") for a in above)
+
+
 # ---- the value of a variable
 SHORT_NAME = r"(?<=\w)~(?=\d)"  # the ~ of a name such as LONGNA~1, which Windows gives a long one: no shell expands it there
 PLAIN_SETS = r"(?:[A-Za-z_]\w*=%s/(?:[\w./-]|%s)*[ \t]*[;\n][ \t\n]*)+" % ("(?:[A-Za-z]:)?" if os.name == "nt" else "", SHORT_NAME)
