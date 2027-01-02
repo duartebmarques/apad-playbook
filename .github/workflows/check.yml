@@ -1,5 +1,6 @@
 # Hosted check, started by hand or for a fork's pull request only: Windows alone by hand, both systems for a fork's pull request.
-# Linux runs on the developer's machine (TK11, TE6). Never on a push; this repository's own pull requests start no job.
+# Linux runs on the developer's machine (TK11, TE6). Never on a push; this repository's own pull requests start no job, but
+# Dependabot's, which change the actions used here: Windows alone.
 # Read-only token, no secrets, never pull_request_target.
 name: check
 
@@ -15,8 +16,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  windows:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
+  windows: # also for an update of the actions themselves, which no local run tries
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: windows-2022
     timeout-minutes: 15
     defaults:
